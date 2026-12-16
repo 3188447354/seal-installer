@@ -216,6 +216,13 @@ class PageInitTest(unittest.TestCase):
             "plus-icon", "chev-icon", "tab-label",
             "font-variant-numeric:tabular-nums", "width:2ch",
             "align-items:baseline",
+            # 长按菜单贴行定位 + 液态玻璃 + 松手不关
+            "ctx-anchor", "--glass-menu", "menu.offsetWidth",
+            "ctxScrimPressed", '{align: "right"}',
+            # 二级抽屉不变形：标题统一、高度随内容
+            ".subdrawer h2.drawer-title", "height:auto;",
+            # 键盘态：底栏隐藏、聚焦无蓝框
+            "body.keyboard-open .tabbar-wrap", "caret-color:var(--accent)",
         ):
             self.assertIn(marker, page)
         # 动画不改布局：无 width 过渡、无 fill.style.width

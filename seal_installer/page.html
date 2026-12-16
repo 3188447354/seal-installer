@@ -1316,6 +1316,157 @@
     .muted, .stage-tip, .hero-card p { font-size:.88em; }
   }
 
+  /* ===== 长按菜单：液态玻璃（与底栏/抽屉同一套）+ 贴行定位 ===== */
+  :root { --glass-menu:rgba(250,250,253,.50); }
+  @media (prefers-color-scheme:dark) {
+    :root { --glass-menu:rgba(38,42,56,.54); }
+  }
+  .sys-scrim.menu-scrim {
+    background:rgba(20,24,36,.14);
+    backdrop-filter:blur(4px) saturate(135%);
+    -webkit-backdrop-filter:blur(4px) saturate(135%);
+  }
+  @media (prefers-color-scheme:dark) {
+    .sys-scrim.menu-scrim { background:rgba(0,0,0,.34); }
+  }
+  .ctx-menu {
+    width:max-content; min-width:232px;
+    max-width:min(302px,calc(100vw - 24px));
+    padding:6px; border-radius:24px;
+    background:
+      linear-gradient(165deg,rgba(255,255,255,.40) 0%,
+        rgba(255,255,255,.10) 42%,rgba(255,255,255,0) 72%),
+      var(--glass-menu);
+    backdrop-filter:blur(30px) saturate(200%) brightness(1.07);
+    -webkit-backdrop-filter:blur(30px) saturate(200%) brightness(1.07);
+    border:.5px solid var(--glass-edge);
+    box-shadow:
+      inset 0 1px 0 var(--glass-hi),
+      inset 0 -1px 0 var(--glass-shade),
+      inset 1px 0 0 rgba(255,255,255,.12),
+      inset -1px 0 0 rgba(255,255,255,.06),
+      0 24px 60px rgba(10,16,30,.24),
+      0 4px 16px rgba(10,16,30,.12);
+    overflow-x:hidden; overflow-y:auto;
+    transform:scale(.86) translateY(-7px);
+    transition:transform .34s var(--spring),opacity .2s var(--ease);
+  }
+  .ctx-menu.above { transform:scale(.86) translateY(7px); }
+  .ctx-menu.open { transform:scale(1) translateY(0); }
+  .ctx-menu.closing { transform:scale(.94) translateY(2px);
+    transition:transform .16s var(--ease),opacity .16s var(--ease); }
+  .ctx-menu::before { z-index:0; }
+  .ctx-menu button {
+    position:relative; z-index:1;
+    min-height:48px; padding:11px 14px; gap:18px;
+    border-radius:17px; font-size:17px; letter-spacing:-.02em;
+  }
+  .ctx-menu button + button { border-top:none; }
+  .ctx-menu button + button::before {
+    content:""; position:absolute; left:14px; right:14px; top:0;
+    height:.5px; background:var(--line); pointer-events:none;
+  }
+  .ctx-menu button:active {
+    background:rgba(120,130,150,.20); transform:scale(.985);
+  }
+  .ctx-menu button .ctx-icon { width:22px; height:22px; }
+  .ctx-menu button .ctx-check { width:22px; }
+  .ctx-anchor {
+    background:var(--press) !important; border-radius:18px;
+    transform:scale(1.015);
+    box-shadow:0 10px 30px rgba(10,16,30,.14),
+      inset 0 1px 0 var(--glass-hi);
+    transition:transform .3s var(--spring),background .2s var(--ease),
+      box-shadow .3s var(--ease);
+  }
+  @supports not ((backdrop-filter:blur(1px)) or
+                 (-webkit-backdrop-filter:blur(1px))) {
+    .ctx-menu { background:var(--card); }
+  }
+
+  /* ===== 二级抽屉变形修复 + 全 UI 视觉对齐 =====
+     根因：标题规则只写了 .drawer，二级抽屉 h2 吃浏览器默认大字号；
+     二级抽屉固定高度档，内容卡被底部双钮挤截。改为标题统一、
+     高度随内容、档位只作上限，内容一屏全展示。 */
+  .drawer h2.drawer-title, .subdrawer h2.drawer-title {
+    font-size:20px; font-weight:700; letter-spacing:-.02em;
+    line-height:1.25; margin:0 0 14px; flex:none;
+  }
+  .grabber { flex:none; }
+  .subdrawer {
+    height:auto;
+    max-height:min(640px,calc(var(--stable-height) * .82));
+  }
+  .subdrawer[data-tier="compact"] {
+    max-height:min(560px,calc(var(--stable-height) * .68)); }
+  .subdrawer[data-tier="medium"] {
+    max-height:min(680px,calc(var(--stable-height) * .80)); }
+  .subdrawer[data-tier="tall"] {
+    max-height:min(760px,calc(var(--stable-height) * .88)); }
+  body.keyboard-open .subdrawer.keyboard-aware {
+    height:auto;
+    max-height:calc(var(--visual-height) - var(--safe-top) - 8px);
+  }
+  .subdrawer .drawer-scroll { flex:0 1 auto; }
+  .subdrawer .meta-card, .subdrawer .sub-input-card {
+    border-radius:20px; margin:0;
+  }
+  .subdrawer .meta-row {
+    align-items:center; min-height:52px;
+    padding-top:12px; padding-bottom:12px;
+  }
+  .subdrawer .sub-list-main { font-size:16px; }
+  .subdrawer .sub-check { margin-left:auto; }
+  .subdrawer .sub-note { margin-top:8px; }
+  .subdrawer .sub-icon-preview {
+    width:96px; height:96px; margin:0 auto 14px;
+  }
+  .subdrawer .sub-icon-preview .app-icon {
+    width:96px; height:96px; border-radius:22px;
+  }
+  /* 主抽屉：签名八行一屏全展示，不截插件行 */
+  .drawer[data-tier="tall"] {
+    --drawer-h:min(760px,calc(var(--stable-height) * .92)); }
+  .drawer .meta-row {
+    padding-top:11px; padding-bottom:11px; min-height:46px;
+  }
+  .drawer .meta-card { border-radius:20px; padding:2px 16px; }
+  .drawer-head { margin-bottom:14px; }
+  .drawer-foot { margin-top:12px; padding-top:10px; }
+  /* 账号列表次行与邮箱左缘对齐（勾选槽 22 + 间距 12） */
+  .account-line + .account-line { padding-left:34px; }
+  .account-sub { flex:1; min-width:0; }
+
+  .sys-scrim.menu-scrim {
+    background:rgba(20,24,36,.10);
+    backdrop-filter:blur(2px) saturate(130%);
+    -webkit-backdrop-filter:blur(2px) saturate(130%);
+  }
+  .ctx-menu { border-radius:20px; }
+  .drawer[data-tier="tall"] {
+    --drawer-h:min(724px,calc(var(--stable-height) * .90)); }
+  /* 二级列表分隔线缩进不带偏内容左缘 */
+  .subdrawer .meta-row + .meta-row .sub-list-main { margin-left:-14px; }
+
+  /* ===== 键盘态：底栏不压内容、聚焦无蓝框、页面可滚到按钮 ===== */
+  input:focus, textarea:focus {
+    outline:none; box-shadow:none;
+    border-color:var(--line) !important;
+    caret-color:var(--accent);
+  }
+  .sub-input-card input:focus, .meta-row input.meta-input:focus,
+  .code-hidden-input:focus { border-color:transparent !important; }
+  .code-box.filled { border-color:var(--faint); }
+  .tabbar-wrap { transition:transform .32s var(--ease), opacity .25s var(--ease); }
+  body.keyboard-open .tabbar-wrap {
+    transform:translateY(calc(100% + 32px));
+    opacity:0; pointer-events:none;
+  }
+  body.keyboard-open {
+    padding-bottom:calc(var(--keyboard-inset) + 28px);
+  }
+  body.keyboard-open.overlay-locked { padding-bottom:0; }
+
 </style>
 </head>
 <body>
@@ -1722,8 +1873,17 @@ const CTX_ICONS = {
   check: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m4.5 12.5 5 5 10-11"/></svg>'
 };
 let ctxCloseTimer = null;
+let ctxAnchorNode = null;
+let ctxScrimPressed = false;
+function clearCtxAnchor() {
+  if (ctxAnchorNode && ctxAnchorNode.classList) {
+    ctxAnchorNode.classList.remove("ctx-anchor");
+  }
+  ctxAnchorNode = null;
+}
 function closeContextMenu() {
   const menu = $("ctx-menu");
+  clearCtxAnchor();
   if (!menu.classList.contains("open")) return;
   menu.classList.remove("open");
   menu.classList.add("closing");
@@ -1737,8 +1897,21 @@ function closeContextMenu() {
     $("sys-scrim").classList.remove("menu-scrim");
   }
 }
-function showContextMenu(items, x, y) {
+/* anchor：被长按的行/按钮元素（贴行定位）或 rect；
+   options.align="right" 时菜单右缘对齐锚点右缘（如证书菜单钮），
+   options.touchX 只决定缩放原点的横向位置。 */
+function showContextMenu(items, anchor, options) {
   const menu = $("ctx-menu");
+  const opts = options || {};
+  let anchorRect = null;
+  clearCtxAnchor();
+  if (anchor && anchor.getBoundingClientRect) {
+    anchorRect = anchor.getBoundingClientRect();
+    ctxAnchorNode = anchor;
+    if (anchor.classList) anchor.classList.add("ctx-anchor");
+  } else if (anchor && typeof anchor.left === "number") {
+    anchorRect = anchor;
+  }
   lockPage("menu");
   clearTimeout(ctxCloseTimer);
   menu.classList.remove("closing");
@@ -1765,34 +1938,73 @@ function showContextMenu(items, x, y) {
     });
     menu.appendChild(button);
   });
-  /* 先量尺寸（不可见）再定位，出现动画不闪、不溢出 */
+  /* 先量尺寸（不可见）再定位，出现动画不闪、不溢出。
+     宽高用 offsetWidth/Height：getBoundingClientRect 量到的是
+     scale(.86) 缩小后的尺寸，拿它钳制位置必然偏移。 */
   menu.style.visibility = "hidden";
   menu.style.left = "0px";
   menu.style.top = "0px";
   menu.classList.add("open");
-  const rect = menu.getBoundingClientRect();
+  const menuW = menu.offsetWidth;
+  const menuH = menu.offsetHeight;
   const margin = 12;
+  const gap = 8;
   const viewW = window.visualViewport && window.visualViewport.width
     ? window.visualViewport.width : window.innerWidth;
   const viewH = window.visualViewport && window.visualViewport.height
     ? window.visualViewport.height : window.innerHeight;
-  const left = Math.max(margin,
-    Math.min(x, viewW - rect.width - margin));
-  const top = Math.max(margin,
-    Math.min(y, viewH - rect.height - margin));
-  menu.style.transformOrigin =
-    Math.max(0, Math.min(rect.width, x - left)) + "px " +
-    Math.max(0, Math.min(rect.height, y - top)) + "px";
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(v, hi));
+  let left, top, originX, originY, above = false;
+  if (anchorRect) {
+    const wantLeft = opts.align === "right"
+      ? anchorRect.right - menuW : anchorRect.left;
+    left = clamp(wantLeft, margin, viewW - menuW - margin);
+    const belowTop = anchorRect.bottom + gap;
+    const aboveTop = anchorRect.top - menuH - gap;
+    if (belowTop + menuH <= viewH - margin) {
+      top = belowTop;
+    } else if (aboveTop >= margin) {
+      top = aboveTop; above = true;
+    } else if (viewH - anchorRect.bottom >= anchorRect.top) {
+      top = clamp(belowTop, margin, viewH - menuH - margin);
+    } else {
+      top = clamp(aboveTop, margin, viewH - menuH - margin);
+      above = true;
+    }
+    const focusX = typeof opts.touchX === "number"
+      ? opts.touchX : anchorRect.left + 28;
+    originX = clamp(focusX - left, 20, menuW - 20);
+    originY = above ? menuH : 0;
+  } else {
+    const x = typeof anchor === "number" ? anchor : margin;
+    const y = typeof opts.y === "number" ? opts.y : margin;
+    left = clamp(x, margin, viewW - menuW - margin);
+    top = clamp(y, margin, viewH - menuH - margin);
+    originX = clamp(x - left, 0, menuW);
+    originY = clamp(y - top, 0, menuH);
+  }
+  menu.classList.toggle("above", above);
+  menu.style.transformOrigin = originX + "px " + originY + "px";
   menu.style.left = left + "px";
   menu.style.top = top + "px";
   menu.classList.remove("open");
   menu.style.visibility = "";
+  ctxScrimPressed = false;
   $("sys-scrim").classList.add("menu-scrim");
   $("sys-scrim").classList.add("open");
   nextFrame(() => menu.classList.add("open"));
 }
+$("sys-scrim").addEventListener("pointerdown", () => {
+  ctxScrimPressed = true;
+});
 $("sys-scrim").addEventListener("click", () => {
-  /* 系统弹窗不点遮罩关闭；上下文菜单点遮罩关闭 */
+  /* 系统弹窗不点遮罩关闭；上下文菜单点遮罩关闭。
+     长按松手合成的 click 也落在遮罩上，但它没有在遮罩上
+     按下过（pointerdown 在行上），据此忽略，菜单松手不关；
+     真正点遮罩必先 pointerdown，照常关闭。 */
+  const pressed = ctxScrimPressed;
+  ctxScrimPressed = false;
+  if (!pressed) return;
   if (!sysAlertOpen) closeContextMenu();
 });
 
@@ -1813,7 +2025,7 @@ function attachLongPress(node, handler) {
       timer = null;
       suppressClickUntil = Date.now() + 600;
       if (navigator.vibrate) navigator.vibrate(10);
-      handler(startX, startY);
+      handler(startX, startY, node);
     }, 450);
   });
   node.addEventListener("pointermove", (event) => {
@@ -1826,7 +2038,7 @@ function attachLongPress(node, handler) {
     event.preventDefault();
     clear();
     suppressClickUntil = Date.now() + 600;
-    handler(event.clientX, event.clientY);
+    handler(event.clientX, event.clientY, node);
   });
   node.addEventListener("click", (event) => {
     if (Date.now() < suppressClickUntil) {
@@ -2100,7 +2312,8 @@ function buildAppRow(which) {
       ? {label: "删除记录", destructive: true,
          onClick: () => confirmDeleteApp(app, "installed")}
       : {label: "移除 IPA", destructive: true,
-         onClick: () => confirmDeleteApp(app, "pending")}], x, y);
+         onClick: () => confirmDeleteApp(app, "pending")}],
+      row, {touchX: x});
   });
   row.addEventListener("click", () => {
     const app = row._app;
@@ -3725,14 +3938,13 @@ function renderCert(state) {
   idRow.querySelector(".meta-val").appendChild(updown);
   idRow.addEventListener("click", () => {
     if (!accounts.length) { openAddAccount(false); return; }
-    const rect = idRow.getBoundingClientRect();
     showContextMenu(accounts.map((item) => ({
       label: item.email, checked: !!item.current,
       onClick: async () => {
         await action({action: "select_account", email: item.email});
         poll();
       }
-    })), rect.left, rect.bottom);
+    })), idRow);
   });
   card1.appendChild(idRow);
   card1.appendChild(metaRow("团队 ID",
@@ -3748,7 +3960,6 @@ function renderCert(state) {
   menuBtn.type = "button";
   menuBtn.setAttribute("aria-label", "证书操作");
   menuBtn.addEventListener("click", () => {
-    const rect = menuBtn.getBoundingClientRect();
     const items = [];
     const serial = current.cert_serial || account.cert_serial || "";
     if (serial) items.push({label: "复制证书序列号",
@@ -3759,7 +3970,7 @@ function renderCert(state) {
       items.push({label: "删除账号", destructive: true,
         onClick: () => confirmDeleteAccount(current)});
     }
-    if (items.length) showContextMenu(items, rect.left - 180, rect.bottom);
+    if (items.length) showContextMenu(items, menuBtn, {align: "right"});
   });
   nameRow.appendChild(menuBtn);
   card2.appendChild(nameRow);
@@ -3830,7 +4041,7 @@ function renderAccount(state) {
            onClick: () => openAddAccount(true, item.email)},
           {label: "删除账号", destructive: true,
            onClick: () => confirmDeleteAccount(item)}
-        ], x, y);
+        ], row, {touchX: x});
       });
       row.addEventListener("click", async () => {
         if (!item.logged_in) { openAddAccount(true, item.email); return; }
@@ -4442,6 +4653,15 @@ $("quit-button").addEventListener("click", () => {
   });
 });
 
+document.addEventListener("focusin", (event) => {
+  const t = event.target;
+  if (!t || (t.tagName !== "INPUT" && t.tagName !== "TEXTAREA")) return;
+  if (document.body.classList.contains("overlay-locked")) return;
+  setTimeout(() => {
+    try { t.scrollIntoView({block: "center", behavior: "smooth"}); }
+    catch (e) {}
+  }, 320);
+});
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) poll();
 });
