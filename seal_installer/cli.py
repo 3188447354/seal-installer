@@ -176,13 +176,10 @@ def _terminal_callbacks() -> Callbacks:
 
 def _run_installer(mode: str, use_page: bool | None = None) -> int:
     config = _installer_config()
-    if mode == "install" and not config.manifest_configured:
-        print(
-            "发布清单尚未配置（清单地址或发布公钥缺失），已停止。\n"
-            "没有签名信任链时不会让用户输入 Apple ID 密码。"
-            "先运行 seal doctor 确认环境，seal plan 查看安装步骤。"
-        )
-        return 2
+    # 内置 Seal 已去掉：install 只打开页面装用户上传的包，
+    # 不再依赖发布清单下载 Seal。
+    if mode == "install":
+        use_page = True
     vault = _open_vault(config.state_dir)
     if vault is None:
         return 2
@@ -277,7 +274,7 @@ def _cmd_version(_args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="seal", description="Seal 命令行安装器：把原生 Seal 装进手机"
+        prog="seal", description="Seal 命令行安装器：签名安装你上传的应用"
     )
     sub = parser.add_subparsers(dest="command")
 
@@ -288,13 +285,13 @@ def build_parser() -> argparse.ArgumentParser:
     plan = sub.add_parser("plan", help="打印安装步骤")
     plan.set_defaults(func=_cmd_plan)
 
-    install = sub.add_parser("install", help="安装或覆盖安装原生 Seal")
+    install = sub.add_parser("install", help="打开安装器页面，上传应用签名安装")
     install.add_argument("--dry-run", action="store_true", help="只检查环境并打印步骤")
     install.add_argument("--offline", action="store_true", help="dry-run 时跳过网络探测")
     install.add_argument("--terminal", action="store_true", help="用终端交互，不打开引导页面")
     install.set_defaults(func=_cmd_install)
 
-    refresh = sub.add_parser("refresh", help="Seal 过期时重新签名安装")
+    refresh = sub.add_parser("refresh", help="打开页面续签已安装应用")
     refresh.add_argument("--terminal", action="store_true", help="用终端交互，不打开引导页面")
     refresh.set_defaults(func=_cmd_refresh)
 

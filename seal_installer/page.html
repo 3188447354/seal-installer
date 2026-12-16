@@ -816,6 +816,9 @@
   .pager-viewport {
     overflow:hidden; touch-action:pan-y; overscroll-behavior-x:contain;
     margin:0 calc(-1 * var(--pad-x)); padding:0 var(--pad-x);
+    /* 滑动区撑满标题/页签以下整屏：列表只有一两行时，
+       下方空白处横滑也要能切页（真机曾因此滑不动） */
+    min-height:max(340px,calc(var(--stable-height,100dvh) - 330px));
   }
   .pager-track {
     display:flex; align-items:flex-start; width:100%;
@@ -2159,7 +2162,7 @@ function renderAppPane(state, which, rows) {
       const version = which === "installed"
         ? (app.installed_version || app.version) : app.version;
       setText(nodes.version,
-        version ? "v" + version : (app.source === "seal" ? "官方包" : ""));
+        version ? "v" + version : "");
       const idText = (which === "installed" && app.signed_id)
         ? app.signed_id : (app.bundle_id || "");
       setText(nodes.idLine, idText);
@@ -2176,7 +2179,7 @@ function renderAppPane(state, which, rows) {
         sub = doneCount + "/" + allSteps.length;
         subCls = "sub act";
       } else if (which === "pending") {
-        top = fmtSize(app.size) || (app.source === "seal" ? "官方包" : "");
+        top = fmtSize(app.size) || "";
         sub = fmtTime(app.imported_at) || "";
       } else {
         const days = daysLeft(app.expires);
@@ -2697,7 +2700,7 @@ function updateDrawerHead(app) {
   if (signIconPng && drawerKind === "sign") {
     setText(nodes.headName, signNameValue || app.name || "");
     const version0 = app.installed_version || app.version;
-    setText(nodes.headSub, (version0 ? "v" + version0 : "官方包") +
+    setText(nodes.headSub, (version0 ? "v" + version0 : "") +
       (app.size ? " · " + fmtSize(app.size) : ""));
     return;
   }
@@ -2708,7 +2711,7 @@ function updateDrawerHead(app) {
   }
   setText(nodes.headName, app.name || "");
   const version = app.installed_version || app.version;
-  setText(nodes.headSub, (version ? "v" + version : "官方包") +
+  setText(nodes.headSub, (version ? "v" + version : "") +
     (app.size ? " · " + fmtSize(app.size) : ""));
 }
 
@@ -4253,42 +4256,32 @@ $("tab-installed").addEventListener("click", () => setTab("installed"));
 (function attachPagerSwipe() {
   const viewport = $("pager-viewport");
   if (!viewport || !viewport.addEventListener) return;
-  let startX = 0, startY = 0, baseTx = 0, lock = "", pointerId = null;
+  let startX = 0, startY = 0, baseTx = 0, lock = "", activeId = null;
   let lastX = 0, lastT = 0, velocity = 0;
-  viewport.addEventListener("pointerdown", (event) => {
-    if (event.isPrimary === false) return;
-    if (drawerOpen || sysAlertOpen) return;
-    startX = lastX = event.clientX;
-    startY = event.clientY;
-    lastT = Date.now();
-    velocity = 0;
-    lock = "";
-    pointerId = event.pointerId;
-    const m = pagerMetrics();
-    baseTx = -(tab === "installed" ? 1 : 0) * m.step;
-  });
-  viewport.addEventListener("pointermove", (event) => {
-    if (pointerId === null || event.pointerId !== pointerId) return;
-    const dx = event.clientX - startX;
-    const dy = event.clientY - startY;
+  function begin(id, x, y) {
+    if (activeId !== null || drawerOpen || sysAlertOpen) return;
+    startX = lastX = x; startY = y; lastT = Date.now();
+    velocity = 0; lock = ""; activeId = id;
+    baseTx = -(tab === "installed" ? 1 : 0) * pagerMetrics().step;
+  }
+  function move(id, x, y, event) {
+    if (activeId === null || id !== activeId) return;
+    const dx = x - startX, dy = y - startY;
     if (!lock) {
-      if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
-      lock = Math.abs(dx) > Math.abs(dy) * 1.15 ? "x" : "y";
+      if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return;
+      lock = Math.abs(dx) >= Math.abs(dy) ? "x" : "y";
       if (lock === "x") {
         pagerDragging = true;
-        const m = pagerMetrics();
-        m.track.classList.add("dragging");
+        pagerMetrics().track.classList.add("dragging");
         $("tab-ink").classList.add("dragging");
-        try { viewport.setPointerCapture(pointerId); } catch (e) {}
       }
     }
     if (lock !== "x") return;
-    event.preventDefault();
+    if (event && event.preventDefault) event.preventDefault();
     const now = Date.now();
     if (now > lastT) {
-      velocity = (event.clientX - lastX) / (now - lastT);
-      lastX = event.clientX;
-      lastT = now;
+      velocity = (x - lastX) / (now - lastT);
+      lastX = x; lastT = now;
     }
     const m = pagerMetrics();
     let tx = baseTx + dx;
@@ -4297,9 +4290,8 @@ $("tab-installed").addEventListener("click", () => setTab("installed"));
     m.track.style.transform = "translateX(" + tx + "px)";
     const progress = m.step ? Math.max(0, Math.min(1, -tx / m.step)) : 0;
     const ink = $("tab-ink");
-    const inkW = ink.offsetWidth || 0;
     ink.style.transform =
-      "translateX(" + (progress * (inkW + 16)) + "px)";
+      "translateX(" + (progress * ((ink.offsetWidth || 0) + 16)) + "px)";
     const pendingCls = progress < 0.5 ? "sel" : "";
     const installedCls = progress >= 0.5 ? "sel" : "";
     if ($("tab-pending").className !== pendingCls) {
@@ -4308,25 +4300,51 @@ $("tab-installed").addEventListener("click", () => setTab("installed"));
     if ($("tab-installed").className !== installedCls) {
       $("tab-installed").className = installedCls;
     }
-  });
-  const finish = (event) => {
-    if (pointerId === null || event.pointerId !== pointerId) return;
+  }
+  function finish(id, x) {
+    if (activeId === null || id !== activeId) return;
     const wasX = lock === "x";
-    pointerId = null;
-    lock = "";
+    activeId = null; lock = "";
     if (!wasX) return;
     pagerDragging = false;
     pagerSuppressClickUntil = Date.now() + 350;
     const m = pagerMetrics();
     m.track.classList.remove("dragging");
-    const dx = event.clientX - startX;
+    const dx = x - startX;
     let index = tab === "installed" ? 1 : 0;
     if (velocity < -0.45 || dx < -m.step * 0.18) index = 1;
     else if (velocity > 0.45 || dx > m.step * 0.18) index = 0;
     setTab(index === 1 ? "installed" : "pending");
+  }
+  /* pointer 事件为主；a-Shell 内置 WebView 对触摸 pointermove
+     不可靠（可能直接 pointercancel），touch 事件兜底，两路去重 */
+  viewport.addEventListener("pointerdown", (event) => {
+    if (event.isPrimary === false || event.pointerType === "touch") return;
+    begin("p" + event.pointerId, event.clientX, event.clientY);
+  });
+  viewport.addEventListener("pointermove", (event) => {
+    move("p" + event.pointerId, event.clientX, event.clientY, event);
+  });
+  viewport.addEventListener("pointerup", (event) => {
+    finish("p" + event.pointerId, event.clientX);
+  });
+  viewport.addEventListener("pointercancel", (event) => {
+    finish("p" + event.pointerId, event.clientX);
+  });
+  viewport.addEventListener("touchstart", (event) => {
+    const t = event.changedTouches && event.changedTouches[0];
+    if (t) begin("t" + t.identifier, t.clientX, t.clientY);
+  }, {passive: true});
+  viewport.addEventListener("touchmove", (event) => {
+    const t = event.changedTouches && event.changedTouches[0];
+    if (t) move("t" + t.identifier, t.clientX, t.clientY, event);
+  }, {passive: false});
+  const touchEnd = (event) => {
+    const t = event.changedTouches && event.changedTouches[0];
+    if (t) finish("t" + t.identifier, t.clientX);
   };
-  viewport.addEventListener("pointerup", finish);
-  viewport.addEventListener("pointercancel", finish);
+  viewport.addEventListener("touchend", touchEnd, {passive: true});
+  viewport.addEventListener("touchcancel", touchEnd, {passive: true});
   viewport.addEventListener("click", (event) => {
     if (Date.now() < pagerSuppressClickUntil) {
       event.stopPropagation();

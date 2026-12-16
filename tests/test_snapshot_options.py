@@ -382,24 +382,8 @@ class AppDetailsTest(unittest.TestCase):
             self.assertTrue(demo["plugins_known"])
             self.assertEqual(len(demo["plugins"]), 2)
             self.assertIsNone(demo["memory_limit"])
-            seal = next(a for a in pending if a["source"] == "seal")
-            self.assertEqual(seal["extensions"], [])
-            self.assertFalse(seal["extensions_known"])
-            self.assertEqual(seal["plugins"], [])
-            self.assertFalse(seal["plugins_known"])
-            self.assertIsNone(seal["memory_limit"])
-            # 清单已知扩展回填后 known=True，插件仍 unknown
-            service.registry.update_details(
-                seal["id"],
-                extensions=[{"name": "LiveActivity",
-                             "bundle_id": "com.mjorb.seal.LiveActivity"}])
-            pending = service.snapshot_extra()["apps"]["pending"]
-            seal = next(a for a in pending if a["source"] == "seal")
-            self.assertTrue(seal["extensions_known"])
-            self.assertEqual(
-                seal["extensions"][0]["bundle_id"],
-                "com.mjorb.seal.LiveActivity")
-            self.assertFalse(seal["plugins_known"])
+            # 内置 Seal 已去掉，待安装只有上传包
+            self.assertEqual([a["source"] for a in pending], ["upload"])
 
 
 class SignOptionsTest(unittest.TestCase):
@@ -772,7 +756,7 @@ class WebInstallOptionsTest(unittest.TestCase):
                         payload, action="install_app", app_id=app_id))
                     self.assertEqual(status, 400, payload)
                 self.assertEqual(runs, [])
-                # 官方包拒绝改名/图标/内存，auto 放行
+                # 内置 Seal 已去掉：seal-official 不存在，安装被拒
                 for payload in (
                     {"app_name": "X"},
                     {"memory_limit": "on"},
@@ -782,8 +766,7 @@ class WebInstallOptionsTest(unittest.TestCase):
                     status, data = server.handle_action(dict(
                         payload, action="install_app",
                         app_id="seal-official"))
-                    self.assertEqual(status, 400, payload)
-                    self.assertIn("官方包", data["error"])
+                    self.assertIn(status, (400, 404, 409), payload)
                 self.assertEqual(runs, [])
             finally:
                 server.stop()

@@ -219,17 +219,20 @@ class WebBundleIDTest(unittest.TestCase):
     def test_snapshot_default_follows_current_account(self):
         with tempfile.TemporaryDirectory() as tmp:
             service = self._service(tmp)
+            status, _ = service.accept_upload(make_ipa(Path(tmp) / "demo.ipa"))
+            self.assertEqual(status, 200)
             pending = service.snapshot_extra()["apps"]["pending"]
-            seal = next(a for a in pending if a["source"] == "seal")
-            self.assertEqual(seal["default_bundle_id"],
-                             "com.mjorb.seal.TEAMAAAAAA")
-            self.assertTrue(seal["team_known"])
+            self.assertEqual([a["source"] for a in pending], ["upload"])
+            demo = pending[0]
+            self.assertEqual(demo["default_bundle_id"],
+                             "com.example.demo.TEAMAAAAAA")
+            self.assertTrue(demo["team_known"])
             service.select_account("b@example.com")
             pending = service.snapshot_extra()["apps"]["pending"]
-            seal = next(a for a in pending if a["source"] == "seal")
-            self.assertEqual(seal["default_bundle_id"],
-                             "com.mjorb.seal.TEAMBBBBBB")
-            self.assertEqual(seal["signing_email"], "b@example.com")
+            demo = pending[0]
+            self.assertEqual(demo["default_bundle_id"],
+                             "com.example.demo.TEAMBBBBBB")
+            self.assertEqual(demo["signing_email"], "b@example.com")
 
     def test_install_action_custom_bundle_and_account_switch(self):
         with tempfile.TemporaryDirectory() as tmp:

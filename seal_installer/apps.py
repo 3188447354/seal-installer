@@ -74,8 +74,10 @@ class AppRecord:
 
     @property
     def pending(self) -> bool:
+        # 内置 Seal 已去掉：待安装只放用户上传的包；
+        # 已装的 Seal 记录保留在已安装可续签，不再回待安装。
         if self.is_seal:
-            return True  # 官方包永远可装/更新
+            return False
         return bool(self.ipa_file) and self.imported_at >= self.installed_at
 
     @property
@@ -443,6 +445,11 @@ class AppRegistry:
                 record = AppRecord(**fields)
             except TypeError:
                 continue
+            if record.is_seal and not record.installed:
+                # 旧数据自愈：内置 Seal 待安装记录移除；
+                # 真正装成功过的 Seal 记录保留可续签。
+                healed = True
+                continue
             if record.installed_at and not record.signed_id:
                 # 旧误登记自愈：没签名身份=没真正装成功过，清掉
                 # 已安装痕迹，只保留待安装包本身。
@@ -481,10 +488,15 @@ class AppRegistry:
         team_id: str = "",
         cert_serial: str = "",
         signing_email: str = "",
-    ) -> AppRecord:
-        """Seal 官方包默认一条待安装记录；版本/大小来自清单或安装记录。"""
+    ) -> AppRecord | None:
+        """仅同步已装 Seal 的安装记录（续签用）；不再创建待安装官方包。
+
+        清单下载 Seal 逻辑停用但保留：恢复时去掉此守卫即可。
+        """
         with self._lock:
             record = self._records.get(SEAL_APP_ID)
+            if record is None and not (installed_at and signed_id):
+                return None
             if record is None:
                 record = AppRecord(
                     id=SEAL_APP_ID,
@@ -693,8 +705,6 @@ class AppRegistry:
             if record is None:
                 return False
             if which == "pending":
-                if record.is_seal:
-                    return False  # 官方包常驻待安装
                 if record.ipa_file:
                     try:
                         (self.apps_dir / Path(record.ipa_file).name).unlink()
@@ -714,7 +724,7 @@ class AppRegistry:
                 record.custom_name = ""
                 record.memory_limit_mode = "auto"
                 self._drop_icon_locked(record)
-                if not record.pending and not record.is_seal:
+                if not record.pending:
                     if record.ipa_file:
                         try:
                             (self.apps_dir / Path(record.ipa_file).name).unlink()
@@ -725,6 +735,37 @@ class AppRegistry:
                 return False
             self._save_locked()
             return True
+
+    def reconcile_installed(self, device_bundle_ids: set) -> list:
+        """与设备完整已装列表对账：登记已安装但设备上没有的
+        （桌面已卸载）移除已安装记录；待安装包保留可重装，
+        无待安装包的记录整条删。返回被移除的 app id 列表。
+        调用方必须只在确认拿到完整列表后调用。"""
+        removed = []
+        with self._lock:
+            for record in list(self._records.values()):
+                if not record.installed:
+                    continue
+                if record.signed_id in device_bundle_ids:
+                    continue
+                removed.append(record.id)
+                record.installed_at = 0
+                record.expires = 0
+                record.installed_version = ""
+                record.custom_name = ""
+                record.memory_limit_mode = "auto"
+                self._drop_icon_locked(record)
+                if not record.pending:
+                    if record.ipa_file:
+                        try:
+                            (self.apps_dir
+                             / Path(record.ipa_file).name).unlink()
+                        except OSError:
+                            pass
+                    del self._records[record.id]
+            if removed:
+                self._save_locked()
+        return removed
 
     def _backfill_details(self) -> None:
         """旧登记（详情字段出现前上传的包）首次快照时解析本地 IPA

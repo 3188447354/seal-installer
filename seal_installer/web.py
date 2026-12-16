@@ -1488,6 +1488,65 @@ class AppService:
         self._device_probe_lock = threading.Lock()
         self._device_probing = False
         self._pairing_cache: tuple[bytes, str, str] | None = None
+        # 已安装对账：后台单飞 + 节流，查不到设备不误删
+        self.installed_probe = None  # 测试可注入；None 用设备服务
+        self._reconcile_lock = threading.Lock()
+        self._reconciling = False
+        self._reconcile_at = 0.0
+
+    def _device_bundle_ids(self):
+        """设备完整已装 Bundle ID 集合；查不到返回 None（不误删）。"""
+        if self.installed_probe is not None:
+            return self.installed_probe()
+        from . import secret_store
+        from .vendor.baristore.device import services, session as session_mod
+        from .vendor.baristore.pairing import identity
+
+        raw = self.vault.get(secret_store.PAIRING_RECORD)
+        if not raw:
+            return None
+        record = identity.PairingRecord.from_bytes(bytes(raw))
+        if record is None:
+            return None
+        where = session_mod.endpoint(wait=False)
+        session = session_mod.Session(record, where)
+        try:
+            apps = services.installed_apps(session)
+        finally:
+            session.close()
+        # installed_apps 只在收到 Complete 后返回，即完整列表
+        return {
+            str(a.get("CFBundleIdentifier"))
+            for a in apps if a.get("CFBundleIdentifier")
+        }
+
+    def reconcile_installed_async(self) -> None:
+        """页面轮询时后台对账：不阻塞快照，20 秒节流，单飞。"""
+        import time as _time
+
+        if not any(r.installed for r in self.registry.records()):
+            return
+        with self._reconcile_lock:
+            if self._reconciling:
+                return
+            if _time.monotonic() - self._reconcile_at < 20:
+                return
+            self._reconciling = True
+            self._reconcile_at = _time.monotonic()
+
+        def work():
+            try:
+                ids = self._device_bundle_ids()
+                if ids is not None:
+                    self.registry.reconcile_installed(ids)
+            except Exception:
+                pass  # 隧道未连/查不到：不误删，下次轮询再试
+            finally:
+                with self._reconcile_lock:
+                    self._reconciling = False
+
+        threading.Thread(
+            target=work, name="seal-reconcile", daemon=True).start()
 
     def _installer_record(self) -> dict:
         from . import secret_store
@@ -1772,6 +1831,7 @@ class AppService:
         from .orchestration import pairing_route
 
         self._backfill_seal_details()
+        self.reconcile_installed_async()
         apps_snapshot = self.registry.snapshot()
         # 签名抽屉预填：默认原 ID 追加当前选中账号 TeamID（Seal 即
         # com.mjorb.seal.<TeamID>），切换账号默认随之变化；同一账号
@@ -1840,7 +1900,8 @@ class AppService:
         if mode == "refresh" and not record.installed:
             return None  # 没真正装成功过的不能续签，更不能续签出已安装
         if record.is_seal:
-            return record
+            # 已装 Seal 只许续签，不再走内置包安装/下载。
+            return record if mode == "refresh" else None
         # 续签沿用已装自定义图标：把图标文件路径挂到记录上给编排层
         record.icon_path = self.registry.icon_path(record)  # type: ignore[attr-defined]
         path = self.registry.ipa_path(record)
@@ -1965,11 +2026,8 @@ def install_page(
     from .orchestration import Installer
 
     app_service = AppService(config, vault)
-    threading.Thread(
-        target=app_service.refresh_manifest_version,
-        name="seal-manifest-version",
-        daemon=True,
-    ).start()
+    # 内置 Seal 已去掉：清单拉取停用（refresh_manifest_version 代码
+    # 保留，恢复内置包时重新启动此线程即可）。
 
     def runner(run_mode: str, callbacks: Callbacks,
                cancelled: threading.Event, app: Any = None,

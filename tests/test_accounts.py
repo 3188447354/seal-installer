@@ -201,10 +201,12 @@ class WebAccountActionTest(unittest.TestCase):
             extra = service.snapshot_extra()
             self.assertEqual(
                 extra["account"]["accounts"][0]["team_id"], "CT8QZ7352B")
-            pending = extra["apps"]["pending"]
-            seal = next(i for i in pending if i["source"] == "seal")
+            # 已装 Seal 只在已安装，待安装无内置包
+            self.assertEqual(extra["apps"]["pending"], [])
+            seal = next(i for i in extra["apps"]["installed"]
+                        if i["source"] == "seal")
             self.assertEqual(
-                seal["default_bundle_id"], "com.mjorb.seal.CT8QZ7352B")
+                seal["signed_id"], "com.mjorb.seal.CT8QZ7352B")
             record = service.registry.get(seal["id"])
             self.assertEqual(record.signing_email, "a@example.com")
             self.assertEqual(record.team_id, "CT8QZ7352B")

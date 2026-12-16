@@ -97,22 +97,19 @@ class RegistryTest(unittest.TestCase):
     def test_seal_official_default_and_snapshot(self):
         with tempfile.TemporaryDirectory() as tmp:
             registry = AppRegistry(Path(tmp))
-            record = registry.ensure_seal_official(version="1.1.6", size=100)
-            self.assertTrue(record.pending)
-            self.assertFalse(record.installed)
+            # 内置 Seal 已去掉：无安装记录不创建待安装官方包
+            self.assertIsNone(
+                registry.ensure_seal_official(version="1.1.6", size=100))
             snap = registry.snapshot()
-            self.assertEqual([a["name"] for a in snap["pending"]], ["Seal"])
-            self.assertEqual(snap["pending"][0]["version"], "1.1.6")
-            self.assertNotIn("signed_id", snap["pending"][0])
-            # 官方包不可删待安装
-            self.assertFalse(registry.delete(record.id, "pending"))
-            # 装完后同时出现在已安装
-            registry.mark_installed(
-                record.id, version="1.1.6", expires=int(time.time()) + 6 * 86400,
-                signed_id="com.mjorb.seal.ABC1234567", team_id="ABC1234567",
-            )
+            self.assertEqual(snap["pending"], [])
+            self.assertEqual(snap["installed"], [])
+            # 已装 Seal 记录保留在已安装可续签，不回待安装
+            record = registry.ensure_seal_official(
+                version="1.1.6", size=100, installed_at=int(time.time()),
+                expires=int(time.time()) + 6 * 86400,
+                signed_id="com.mjorb.seal.ABC1234567", team_id="ABC1234567")
             snap = registry.snapshot()
-            self.assertEqual(len(snap["pending"]), 1)
+            self.assertEqual(len(snap["pending"]), 0)
             self.assertEqual(len(snap["installed"]), 1)
             # 持久化
             again = AppRegistry(Path(tmp))
@@ -132,7 +129,7 @@ class RegistryTest(unittest.TestCase):
             temp.write_bytes(src.read_bytes())
             record = registry.add_upload(temp, info)
             self.assertTrue(registry.ipa_path(record).exists())
-            self.assertEqual(len(registry.snapshot()["pending"]), 2)
+            self.assertEqual(len(registry.snapshot()["pending"]), 1)
             # 同包名再上传覆盖同一条
             temp2 = Path(tmp) / "up2.tmp"
             make_ipa(temp2, version="2.4.0")
@@ -335,7 +332,7 @@ class UploadEndpointTest(unittest.TestCase):
                 )
                 state = json.loads(data)["state"]
                 names = [a["name"] for a in state["apps"]["pending"]]
-                self.assertEqual(names, ["Seal", "Demo"])
+                self.assertEqual(names, ["Demo"])
                 self.assertFalse(state["account"]["paired"])
                 # 点行安装 -> runner 收到 app，登记变已安装
                 status, _ = request(
@@ -384,7 +381,9 @@ class DrawerSnapshotTest(unittest.TestCase):
     def test_installed_snapshot_carries_drawer_fields(self):
         with tempfile.TemporaryDirectory() as tmp:
             registry = AppRegistry(Path(tmp))
-            record = registry.ensure_seal_official(version="1.1.6", size=100)
+            record = registry.ensure_seal_official(
+                version="1.1.6", size=100, installed_at=int(time.time()),
+                signed_id="com.mjorb.seal.ABC1234567")
             registry.mark_installed(
                 record.id, version="1.1.6",
                 expires=int(time.time()) + 6 * 86400,
@@ -396,9 +395,8 @@ class DrawerSnapshotTest(unittest.TestCase):
             self.assertEqual(installed["signed_id"], "com.mjorb.seal.ABC1234567")
             self.assertEqual(installed["cert_serial"], "00AB12CD")
             self.assertNotIn("team_id", installed)
-            # 待安装仍不带签名身份
-            self.assertNotIn("signed_id", snap["pending"][0])
-            self.assertNotIn("cert_serial", snap["pending"][0])
+            # 已装 Seal 不回待安装
+            self.assertEqual(snap["pending"], [])
 
     def test_account_snapshot_email_and_key(self):
         from seal_installer import secret_store
@@ -477,14 +475,14 @@ class InstalledProofTest(unittest.TestCase):
         registry = AppRegistry(self.dir)
         registry.ensure_seal_official(version="1.1.6", size=100)
         snap = registry.snapshot()
-        self.assertEqual([a["id"] for a in snap["pending"]], ["seal-official"])
+        self.assertEqual(snap["pending"], [])
         self.assertEqual(snap["installed"], [])
         # 保险库记录残缺：只有 installed_at 没签名身份，不误登记
         registry.ensure_seal_official(
             version="1.1.6", installed_at=1700000000, expires=1700604800)
         snap = registry.snapshot()
         self.assertEqual(snap["installed"], [])
-        self.assertEqual([a["id"] for a in snap["pending"]], ["seal-official"])
+        self.assertEqual(snap["pending"], [])
         # 真正签名安装成功（带签名身份）才进已安装
         registry.ensure_seal_official(
             version="1.1.6", installed_at=1700000000, expires=1700604800,
@@ -493,22 +491,20 @@ class InstalledProofTest(unittest.TestCase):
         self.assertEqual([a["id"] for a in snap["installed"]], ["seal-official"])
 
     def test_old_misregistered_record_heals_on_load(self):
-        registry = AppRegistry(self.dir)
-        registry.ensure_seal_official(version="1.1.6", size=100)
-        # 手工写一份旧误登记数据：installed_at 有、signed_id 空
-        data = json.loads((self.dir / "apps.json").read_text())
-        data["apps"][0]["installed_at"] = 1700000000
-        data["apps"][0]["expires"] = 1700604800
-        data["apps"][0]["installed_version"] = "1.1.6"
-        (self.dir / "apps.json").write_text(json.dumps(data))
+        # 旧数据：内置 Seal 待安装记录（installed_at 有、signed_id 空）
+        # 加载时自愈移除，待安装/已安装都不出现，落盘也清掉。
+        (self.dir / "apps.json").write_text(json.dumps({"apps": [{
+            "id": "seal-official", "source": "seal", "name": "Seal",
+            "version": "1.1.6", "bundle_id": "com.mjorb.seal",
+            "installed_at": 1700000000, "expires": 1700604800,
+            "installed_version": "1.1.6",
+        }]}))
         healed = AppRegistry(self.dir)
         snap = healed.snapshot()
         self.assertEqual(snap["installed"], [])
-        self.assertEqual([a["id"] for a in snap["pending"]], ["seal-official"])
-        # 落盘也已清理，待安装包保留
+        self.assertEqual(snap["pending"], [])
         data = json.loads((self.dir / "apps.json").read_text())
-        self.assertEqual(data["apps"][0]["installed_at"], 0)
-        self.assertEqual(data["apps"][0]["expires"], 0)
+        self.assertEqual(data["apps"], [])
 
     def test_upload_pending_not_installed_and_refresh_guard(self):
         registry = AppRegistry(self.dir)
@@ -528,6 +524,59 @@ class InstalledProofTest(unittest.TestCase):
         snap = registry.snapshot()
         self.assertEqual([a["id"] for a in snap["installed"]], [record.id])
         self.assertIsNotNone(service.prepare(record.id, "refresh"))
+
+    def test_reconcile_removes_desktop_uninstalled(self):
+        registry = AppRegistry(self.dir)
+        src = make_ipa(self.dir / "demo.ipa")
+        temp = self.dir / "up.tmp"
+        temp.write_bytes(src.read_bytes())
+        record = registry.add_upload(temp, inspect_upload(src))
+        registry.mark_installed(
+            record.id, signed_id="com.example.demo.ABC1234567",
+            team_id="ABC1234567", expires=int(time.time()) + 86400)
+        seal = registry.ensure_seal_official(
+            version="1.1.6", installed_at=int(time.time()),
+            signed_id="com.mjorb.seal.ABC1234567")
+        # 设备完整列表里只有 Seal：Demo 已桌面卸载
+        removed = registry.reconcile_installed({"com.mjorb.seal.ABC1234567"})
+        self.assertEqual(removed, [record.id])
+        snap = registry.snapshot()
+        self.assertEqual([a["id"] for a in snap["installed"]], [seal.id])
+        # 待安装包保留可重装
+        self.assertEqual([a["id"] for a in snap["pending"]], [record.id])
+        # Seal 也卸载：记录整条移除
+        removed = registry.reconcile_installed(set())
+        self.assertEqual(removed, [seal.id])
+        self.assertEqual(registry.snapshot()["installed"], [])
+        self.assertIsNone(registry.get(seal.id))
+
+    def test_reconcile_async_no_device_no_delete(self):
+        import threading as _t
+        service = AppService(
+            SimpleNamespace(state_dir=self.dir), FakeVault())
+        seal = service.registry.ensure_seal_official(
+            version="1.1.6", installed_at=int(time.time()),
+            signed_id="com.mjorb.seal.ABC1234567")
+        # 查不到设备（None / 抛错）不误删
+        for probe in (lambda: None,
+                      lambda: (_ for _ in ()).throw(OSError("no route"))):
+            service.installed_probe = probe
+            service._reconcile_at = 0.0
+            service.reconcile_installed_async()
+            for _ in range(50):
+                if not service._reconciling:
+                    break
+                _t.Event().wait(0.02)
+            self.assertIsNotNone(service.registry.get(seal.id))
+        # 查到完整列表且 Seal 不在：移除
+        service.installed_probe = lambda: {"com.other.app"}
+        service._reconcile_at = 0.0
+        service.reconcile_installed_async()
+        for _ in range(50):
+            if not service._reconciling:
+                break
+            _t.Event().wait(0.02)
+        self.assertIsNone(service.registry.get(seal.id))
 
 
 if __name__ == "__main__":

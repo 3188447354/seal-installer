@@ -553,8 +553,12 @@ class UiPolishTests(unittest.TestCase):
         for marker in ("pager-viewport", "pager-track", "list-pending",
                        "list-installed", "attachPagerSwipe",
                        "touch-action:pan-y", "tab-capsule",
+                       # 真机横滑：touch 事件兜底 + 滑动区撑满空白
+                       '"touchstart"', '"touchmove"', "{passive: false}",
+                       "min-height:max(340px",
                        "view-crossfade"):
             self.assertIn(marker, self.page)
+        self.assertNotIn("官方包", self.page)
 
     def test_liquid_glass(self):
         for marker in ("--glass-bg", "saturate(190%)",
