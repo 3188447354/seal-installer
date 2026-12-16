@@ -402,7 +402,6 @@
     transition:transform .25s var(--ease); }
   .switch.on { background:#34c759; }
   .switch.on::after { transform:translateX(20px); }
-  .refresh-list { flex:none; margin-left:auto; }
   .group-note { color:var(--muted); font-size:13px; line-height:1.45;
     margin:8px 4px 0; }
   /* 账号列表 wd CertificatesRootView：行 minHeight62、邮箱 body semibold、
@@ -643,6 +642,9 @@
     font-variant-numeric:tabular-nums; }
   .cert-apps-empty { padding:18px 0; text-align:center;
     font-size:15px; color:var(--muted); }
+  .portal-note { font-size:14px; color:var(--muted);
+    margin-top:8px; line-height:1.45; }
+  .portal-note.bad { color:var(--bad); }
   .chev-updown { color:var(--faint); font-size:13px; margin-left:6px; }
   /* 设备页四段进度 + 字段卡 */
   .hero-card { position:relative; }
@@ -736,7 +738,7 @@
   .app-icon { width:calc(52 * var(--u)); height:calc(52 * var(--u));
     border-radius:calc(13 * var(--u)); border:none; box-shadow:none; }
   img.app-icon { background:transparent; }
-  .app-row { padding:calc(16 * var(--u)) 8px; }
+  .app-row { padding:calc(20 * var(--u)) 8px; }
   .group-row { padding:calc(15 * var(--u)) 8px; }
   .meta-row, .phone-row, .account-row { padding-top:calc(13 * var(--u));
     padding-bottom:calc(13 * var(--u)); }
@@ -1072,7 +1074,7 @@
      （真机单行卡曾因此底部空一截）；空状态由 .empty 自己撑高 */
   .list { min-height:0; }
   .empty { min-height:92px; display:grid; place-items:center; padding:20px 10px; }
-  .app-row { min-height:calc(84 * var(--u)); }
+  .app-row { min-height:calc(92 * var(--u)); }
   .app-icon-box { width:calc(52 * var(--u)); height:calc(52 * var(--u));
     flex:none; display:grid; place-items:center; overflow:hidden;
     border-radius:calc(13 * var(--u)); border:none; box-shadow:none;
@@ -1635,7 +1637,6 @@
         <div class="pager-pane">
           <div class="section-head">
             <h2>已安装应用</h2>
-            <button class="pill refresh-list" id="refresh-list" type="button">刷新</button>
             <button class="pill reserve-hidden" id="refresh-all" type="button"><svg class="refresh-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 3v4h-4"/></svg><span>续签全部</span></button>
           </div>
           <p class="group-note hidden" id="reconcile-note"></p>
@@ -1823,19 +1824,96 @@ let sessionToken = "";
 const $ = (id) => document.getElementById(id);
 /* 快照字段防御：旧数据/后端少字段时按空数组处理，不许整页崩 */
 const asArray = (v) => Array.isArray(v) ? v : [];
-let view = "apps";          // apps / me / device / account
-/* 页签选择保持：首次默认已安装；之后停在上次页签。
-   localStorage 管同端口重载，服务端 ui_tab 管换端口重跑，
-   首个快照到达时以服务端为准（用户已切过则不覆盖）。 */
-let tab = "installed";
-let tabTouched = false;
+let view = "apps";          // apps / me / device / account / cert / addaccount
+/* 页面/页签保持：切后台回来停在原页面原页签，不默认回已安装。
+   a-Shell 切后台会重载页面，且 localStorage 可能被清、异步存服务端
+   的请求可能随挂起丢失，所以四路同步存：URL 参数（replaceState
+   同步写、重载同 URL 带回）+ sessionStorage + localStorage +
+   服务端 ui-state（切后台用 keepalive 补发）。恢复优先级：
+   URL > session/local > 服务端首个快照；用户切过后服务端不覆盖。 */
+const UI_VIEWS = ["apps", "me", "device", "account", "cert", "addaccount"];
+let tab = "installed";      // 首次默认已安装
+let uiTouched = false;      // 用户切过/本地恢复过，服务端旧值不覆盖
 let certAccountEmail = "";   // 账号详情看哪个账号（空=当前账号）
 let certReturnView = "me";   // 详情返回去向
-try {
-  const savedTab = window.localStorage &&
-    window.localStorage.getItem("seal-tab");
-  if (savedTab === "pending" || savedTab === "installed") tab = savedTab;
-} catch (e) {}
+let restoredUi = null;       // 本地恢复的 {view, tab}，底部初始化时应用
+(function restoreUiLocal() {
+  const pick = (obj) => {
+    if (!obj) return null;
+    const t = obj.tab, v = obj.view;
+    if (t !== "pending" && t !== "installed" &&
+        !UI_VIEWS.includes(v)) return null;
+    return {
+      tab: (t === "pending" || t === "installed") ? t : "",
+      view: UI_VIEWS.includes(v) ? v : "",
+      certEmail: typeof obj.certEmail === "string" ? obj.certEmail : "",
+      certReturn: UI_VIEWS.includes(obj.certReturn) ? obj.certReturn : ""
+    };
+  };
+  try {
+    const q = new URLSearchParams(location.search);
+    restoredUi = pick({tab: q.get("tab"), view: q.get("view")});
+  } catch (e) {}
+  if (!restoredUi) {
+    for (const store of ["sessionStorage", "localStorage"]) {
+      try {
+        const raw = window[store] &&
+          window[store].getItem("seal-ui");
+        restoredUi = pick(raw ? JSON.parse(raw) : null);
+        if (restoredUi) break;
+      } catch (e) {}
+    }
+  }
+  if (!restoredUi) {
+    try {
+      const savedTab = window.localStorage &&
+        window.localStorage.getItem("seal-tab");
+      restoredUi = pick({tab: savedTab});
+    } catch (e) {}
+  }
+  if (restoredUi) {
+    if (restoredUi.tab) tab = restoredUi.tab;
+    if (restoredUi.certEmail) certAccountEmail = restoredUi.certEmail;
+    if (restoredUi.certReturn) certReturnView = restoredUi.certReturn;
+    uiTouched = true;
+  }
+})();
+function persistUi(keepalive) {
+  const data = {view: view, tab: tab,
+                certEmail: certAccountEmail,
+                certReturn: certReturnView};
+  try {
+    if (window.sessionStorage) {
+      window.sessionStorage.setItem("seal-ui", JSON.stringify(data));
+    }
+  } catch (e) {}
+  try {
+    if (window.localStorage) {
+      window.localStorage.setItem("seal-ui", JSON.stringify(data));
+      window.localStorage.setItem("seal-tab", tab);
+    }
+  } catch (e) {}
+  try {
+    const url = new URL(location.href);
+    url.searchParams.set("tab", tab);
+    url.searchParams.set("view", view);
+    history.replaceState(null, "", url.toString());
+  } catch (e) {}
+  if (!sessionToken) return;
+  try {
+    fetch("/api/action", {
+      method: "POST",
+      credentials: "same-origin",
+      keepalive: !!keepalive,
+      headers: {"Content-Type": "application/json",
+                "X-Seal-Request": "1", "X-Seal-CSRF": csrf,
+                "X-Seal-Session": sessionToken},
+      body: JSON.stringify({action: "set_ui", tab: tab, view: view,
+                            cert_email: certAccountEmail,
+                            cert_return: certReturnView})
+    }).catch(() => {});
+  } catch (e) {}
+}
 let lastState = null;
 let lastQuestionId = "";
 let lastPairCode = "";
@@ -2428,20 +2506,15 @@ function syncPager() {
 }
 function setTab(name, fromServer) {
   if (name !== "pending" && name !== "installed") return;
-  if (!fromServer) {
-    tabTouched = true;
-    try {
-      if (window.localStorage) {
-        window.localStorage.setItem("seal-tab", name);
-      }
-    } catch (e) {}
-    if (sessionToken) {
-      action({action: "set_tab", tab: name}).catch(() => {});
-    }
+  if (!fromServer) uiTouched = true;
+  if (tab === name) {
+    syncPager();
+    if (!fromServer) persistUi();
+    return;
   }
-  if (tab === name) { syncPager(); return; }
   tab = name;
   syncPager();  /* 只滑页，不重渲染列表，位置尺寸不动 */
+  if (!fromServer) persistUi();
 }
 function renderApps(state) {
   const apps = appLists(state);
@@ -4171,11 +4244,26 @@ function renderCert(state) {
     (a) => a && (a.signing_email
       ? String(a.signing_email).toLowerCase() === ownerEmail
       : accounts.length <= 1));
+  /* Apple 服务器记录：App 签名页打开时真查门户 App ID 列表，
+     与本地登记合并显示；查不到明确提示，不冒充。 */
+  const portal = (state.portal_apps &&
+    state.portal_apps[ownerEmail]) || null;
+  if (view === "cert" && current.email) {
+    const lastAsk = renderCert.portalAskedAt || {};
+    if (!lastAsk[ownerEmail] ||
+        Date.now() - lastAsk[ownerEmail] > 30000) {
+      lastAsk[ownerEmail] = Date.now();
+      renderCert.portalAskedAt = lastAsk;
+      action({action: "refresh_portal_apps",
+              email: current.email}).catch(() => {});
+    }
+  }
   const sig = JSON.stringify([current,
     installed.map((a) => [a.id, a.name, a.custom_name,
       a.installed_version, a.version, a.expires, a.signed_id,
       a.portal_app_id, a.extensions,
       a.bundle_id, a.icon ? a.icon.length : 0, a.source]),
+    portal,
     Math.floor(Date.now() / 86400000),
     account.cert_name, account.cert_expires, account.key_ready]);
   if (renderCert.sig === sig) return;
@@ -4193,16 +4281,52 @@ function renderCert(state) {
   quota.appendChild(quotaHead);
   quota.appendChild(el("div", "quota-note",
     "已有 App ID 仍可继续签名。"));
+  if (!portal || portal.status === "checking") {
+    quota.appendChild(el("div", "portal-note",
+      "正在向 Apple 服务器查询 App ID 记录…"));
+  } else if (portal.status === "error") {
+    quota.appendChild(el("div", "portal-note bad",
+      "查不到 Apple 服务器记录：" +
+      (portal.error || "请稍后重新打开本页。") +
+      "下面是本地登记。"));
+  } else if (portal.status === "ok") {
+    quota.appendChild(el("div", "portal-note",
+      "已同步 Apple 服务器记录。"));
+  }
   stack.appendChild(quota);
 
   /* 已签名 App 卡：每项应用名/App ID(TeamID.BundleID)/
      Bundle ID/有效期至；扩展单独项「名 · 扩展」，
      App ID 与主应用相同、Bundle ID 为扩展签名 ID */
   const appsCard = el("div", "signed-apps-card");
-  if (!installed.length) {
-    appsCard.appendChild(el("div", "cert-apps-empty", "暂无已安装应用"));
+  const teamId = current.team_id ||
+    (portal && portal.team_id) || "";
+  const portalIds = (portal && portal.status === "ok")
+    ? asArray(portal.app_ids) : [];
+  const localBundles = new Set();
+  installed.forEach((app) => {
+    if (app.signed_id) localBundles.add(app.signed_id);
+    asArray(app.extensions).forEach((ext) => {
+      const original = String((ext && ext.bundle_id) || "");
+      let suffix = "";
+      if (app.bundle_id && original.startsWith(app.bundle_id + ".")) {
+        suffix = original.slice(app.bundle_id.length + 1);
+      } else if (original) {
+        suffix = original.split(".").pop();
+      }
+      if (app.signed_id && suffix) {
+        localBundles.add(app.signed_id + "." + suffix);
+      }
+    });
+  });
+  const portalOnly = portalIds.filter(
+    (a) => a && a.identifier && !localBundles.has(a.identifier));
+  if (!installed.length && !portalOnly.length) {
+    appsCard.appendChild(el("div", "cert-apps-empty",
+      portal && portal.status === "ok"
+        ? "Apple 服务器上暂无 App ID 记录"
+        : "暂无已安装应用"));
   }
-  const teamId = current.team_id || "";
   const signedField = (key, value) => {
     const row = el("div", "signed-field");
     row.appendChild(el("span", "sf-key", key));
@@ -4240,6 +4364,20 @@ function renderCert(state) {
       box.appendChild(signedField("有效期至", expiry));
       appsCard.appendChild(box);
     });
+  });
+  /* 服务器有、本地没登记的记录也显示（应用名取门户名） */
+  portalOnly.forEach((entry) => {
+    const box = el("div", "signed-app portal-only");
+    const nameNode = el("div", "ca-name",
+      entry.name || entry.identifier);
+    nameNode.title = entry.name || entry.identifier;
+    box.appendChild(nameNode);
+    box.appendChild(signedField("App ID",
+      teamId ? teamId + "." + entry.identifier : "—"));
+    box.appendChild(signedField("Bundle ID", entry.identifier));
+    box.appendChild(signedField("有效期至",
+      entry.expires ? fmtExpiry(entry.expires) : "—"));
+    appsCard.appendChild(box);
   });
   stack.appendChild(appsCard);
 }
@@ -4326,7 +4464,14 @@ function render(state) {
     return;
   }
   lastState = state;
-  if (!tabTouched && state.ui_tab) setTab(state.ui_tab, true);
+  if (!uiTouched && (state.ui_tab || state.ui_view)) {
+    uiTouched = true;
+    if (state.ui_tab) setTab(state.ui_tab, true);
+    if (state.ui_view && state.ui_view !== view &&
+        UI_VIEWS.includes(state.ui_view)) {
+      setView(state.ui_view);
+    }
+  }
   safeRender("应用列表", () => renderApps(state));
   safeRender("配对", () => renderPairing(state.pairing, state));
   safeRender("提问", () => renderQuestion(state.question));
@@ -4556,7 +4701,7 @@ function setView(next) {
         view === "cert" ? certReturnView : "me");
       setText($("nav-title"),
         view === "device" ? "设备"
-        : view === "cert" ? "签名证书" : "Apple ID 证书");
+        : view === "cert" ? "App 签名" : "Apple ID 证书");
       if (view === "account") {
         right.innerHTML = PLUS_ICON;
         right.className = "nav-right";
@@ -4567,6 +4712,13 @@ function setView(next) {
   }
   setPageScrollTop(viewScroll[view] || 0);
   syncViewport();
+  uiTouched = true;
+  persistUi();
+  /* 打开 App 签名页立即真查 Apple 服务器记录 */
+  if (view === "cert" && lastState) {
+    renderCert.sig = "";
+    renderCert(lastState);
+  }
 }
 
 $("me-device-row").addEventListener("click", () => setView("device"));
@@ -4949,8 +5101,8 @@ async function refreshList() {
   await action({action: "refresh_list"});
   poll();
 }
-$("refresh-list").addEventListener("click", refreshList);
-/* 下拉刷新：内容区滚到顶继续下拉，松手触发对账+列表更新 */
+/* 应用列表刷新只走下拉刷新（无刷新按钮）：内容区滚到顶继续下拉，
+   松手触发对账+列表更新 */
 let pullStartY = null;
 document.addEventListener("touchstart", (event) => {
   if (view !== "apps" || drawerOpen) { pullStartY = null; return; }
@@ -5002,8 +5154,13 @@ document.addEventListener("focusin", (event) => {
   scrollFieldIntoView(t);
 });
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) poll();
+  /* 切后台前同步存页面/页签（keepalive 补发服务端），
+     回来停在原处并刷新数据，不回已安装 */
+  if (document.hidden) persistUi(true);
+  else { syncPager(); poll(); }
 });
+window.addEventListener("pagehide", () => persistUi(true));
+window.addEventListener("pageshow", () => { syncPager(); poll(); });
 
 async function bootstrapSession() {
   const code = new URLSearchParams(location.search).get("code") || location.hash.replace(/^#/, "");
@@ -5023,6 +5180,10 @@ async function bootstrapSession() {
   poll();
 }
 
+/* 本地恢复原页面/页签（切后台重载后停在原处） */
+if (restoredUi && restoredUi.view && restoredUi.view !== "apps") {
+  setView(restoredUi.view);
+}
 /* 更新刷新后恢复原页面/页签/滚动位 */
 try {
   const saved = JSON.parse(
@@ -5030,7 +5191,7 @@ try {
   if (saved) {
     window.sessionStorage.removeItem("seal-restore");
     if (saved.tab === "pending" || saved.tab === "installed") {
-      tab = saved.tab; tabTouched = true;
+      tab = saved.tab; uiTouched = true;
     }
     if (saved.view && saved.view !== "apps") {
       setTimeout(() => {

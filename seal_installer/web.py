@@ -50,10 +50,12 @@ ALLOWED_ACTIONS = frozenset({
     "start", "answer", "cancel", "quit",
     "install_app", "refresh_app", "refresh_all", "delete_app",
     "pair_only", "login_only", "check_connection",
-    "select_account", "delete_account", "set_tab",
+    "select_account", "delete_account", "set_tab", "set_ui",
     "set_remember_passphrase", "refresh_list", "clear_log",
+    "refresh_portal_apps",
 })
 RUN_MODES = ("install", "refresh", "pair", "login", "check")
+UI_VIEWS = ("apps", "me", "device", "account", "cert", "addaccount")
 COOKIE_NAME = "seal_session"
 
 _STEP_TITLES = {step.step_id: step.title for step in INSTALL_STEPS}
@@ -309,9 +311,11 @@ class GuideBridge:
                 "account": {},
                 "device": default_device,
                 "ui_tab": "installed",
+                "ui_view": "apps",
                 "installer_version": _disk_version(),
                 "remember_passphrase": False,
                 "reconcile": {"status": "idle", "at": 0, "message": ""},
+                "portal_apps": {},
             }
         try:
             extra = self.extra_provider() or {}
@@ -325,12 +329,18 @@ class GuideBridge:
             "ui_tab": extra.get("ui_tab")
             if extra.get("ui_tab") in ("pending", "installed")
             else "installed",
+            # 页面保持同理：ui_view 透传，切后台回来停在原页面
+            "ui_view": extra.get("ui_view")
+            if extra.get("ui_view") in UI_VIEWS else "apps",
             # 实时刷新：页面盯版本号，更新完成自动刷到新版
             "installer_version": str(extra.get("installer_version") or "")
             or _disk_version(),
             "remember_passphrase": extra.get("remember_passphrase") is True,
             "reconcile": extra.get("reconcile") or
             {"status": "idle", "at": 0, "message": ""},
+            # App 签名页服务器记录：必须透传，漏掉页面永远只有本地登记
+            "portal_apps": extra.get("portal_apps")
+            if isinstance(extra.get("portal_apps"), dict) else {},
         }
 
     # ---------- 编排回调 ----------
@@ -942,12 +952,25 @@ class GuideServer:
         action = payload.get("action")
         if action not in ALLOWED_ACTIONS:
             return 400, {"ok": False, "error": "未知动作"}
-        if action == "set_tab":
+        if action in ("set_tab", "set_ui"):
             tab = payload.get("tab")
-            if tab not in ("pending", "installed") or \
-                    self.app_service is None:
+            view = payload.get("view")
+            if self.app_service is None or (
+                    tab not in ("pending", "installed")
+                    and view not in UI_VIEWS):
                 return 400, {"ok": False, "error": "页签无效"}
-            self.app_service.set_ui_tab(tab)
+            self.app_service.set_ui(
+                tab if tab in ("pending", "installed") else None,
+                view if view in UI_VIEWS else None,
+                cert_email=payload.get("cert_email"),
+                cert_return=payload.get("cert_return"))
+            return 200, {"ok": True}
+        if action == "refresh_portal_apps":
+            email = str(payload.get("email") or "").strip()
+            if not email or self.app_service is None:
+                return 400, {"ok": False, "error": "账号无效"}
+            self.app_service.refresh_portal_app_ids_async(
+                email, force=True)
             return 200, {"ok": True}
         if action == "set_remember_passphrase":
             enabled = payload.get("enabled")
@@ -1635,8 +1658,13 @@ class AppService:
         self._cert_meta_lock = threading.Lock()
         self._cert_meta_running = False
         self._cert_meta_at = 0.0
-        # 页签选择持久化：页面重载/切底栏/重跑都停在上次页签
-        self._ui_tab = self._load_ui_tab()
+        # App 签名页服务器记录：按账号缓存门户 App ID 列表查询状态
+        self.portal_app_ids_probe = None  # 测试可注入；None 用编排层
+        self._portal_apps_lock = threading.Lock()
+        self._portal_apps_running: set[str] = set()
+        self._portal_apps: dict[str, dict] = {}
+        # 页面/页签持久化：重载/切后台/重跑都停在原页面原页签
+        self._ui_tab, self._ui_view = self._load_ui_state()
 
     def _device_bundle_ids(self):
         """设备完整已装信息 {Bundle ID: {version, build}}；
@@ -1750,33 +1778,129 @@ class AppService:
     def _ui_state_path(self) -> Path:
         return Path(self.config.state_dir) / "ui-state.json"
 
-    def _load_ui_tab(self) -> str:
+    def _load_ui_state(self) -> tuple[str, str]:
         try:
             data = json.loads(
                 self._ui_state_path().read_text(encoding="utf-8"))
-            if data.get("tab") in ("pending", "installed"):
-                return str(data["tab"])
+            tab = data.get("tab")
+            view = data.get("view")
+            return (
+                str(tab) if tab in ("pending", "installed")
+                else "installed",  # 首次默认已安装
+                str(view) if view in UI_VIEWS else "apps")
         except Exception:
-            pass
-        return "installed"  # 首次默认已安装
+            return "installed", "apps"
 
     def ui_tab(self) -> str:
         return self._ui_tab
 
+    def ui_view(self) -> str:
+        return self._ui_view
+
     def set_ui_tab(self, tab: str) -> None:
-        if tab not in ("pending", "installed"):
-            return
-        self._ui_tab = tab
+        self.set_ui(tab=tab)
+
+    def set_ui(self, tab: str | None = None,
+               view: str | None = None,
+               cert_email: object = None,
+               cert_return: object = None) -> None:
+        if tab in ("pending", "installed"):
+            self._ui_tab = tab
+        if view in UI_VIEWS:
+            self._ui_view = view
         try:
             path = self._ui_state_path()
             path.parent.mkdir(parents=True, exist_ok=True)
             tmp = path.with_suffix(".tmp")
-            tmp.write_text(json.dumps({"tab": tab}), encoding="utf-8")
+            tmp.write_text(json.dumps({
+                "tab": self._ui_tab, "view": self._ui_view}),
+                encoding="utf-8")
             tmp.replace(path)
         except Exception:
             pass
 
     # -- 证书到期补记 -----------------------------------------------------
+
+    def refresh_portal_app_ids_async(self, email: str,
+                                     force: bool = False) -> None:
+        """App 签名页打开时真查 Apple 服务器 App ID 列表。
+
+        后台单飞（按账号）、30 秒节流（force 绕过）；签名运行中
+        不抢会话，明确记 error 让页面提示。结果进快照
+        portal_apps，失败带原因，不拿本地登记冒充。"""
+        email = str(email or "").strip()
+        if not email:
+            return
+        key = email.lower()
+        now = time.monotonic()
+        with self._portal_apps_lock:
+            if key in self._portal_apps_running:
+                return
+            prev = self._portal_apps.get(key) or {}
+            if (not force and prev.get("status") in ("ok", "error")
+                    and now - float(prev.get("checked_at") or 0) < 30):
+                return
+            if self.busy_provider is not None and self.busy_provider():
+                self._portal_apps[key] = {
+                    "status": "error", "at": int(time.time()),
+                    "checked_at": now, "team_id": "", "app_ids": [],
+                    "error": "正在签名或续签，完成后重新打开本页查询。",
+                }
+                return
+            self._portal_apps_running.add(key)
+            self._portal_apps[key] = {
+                "status": "checking", "at": int(time.time()),
+                "checked_at": now,
+                "team_id": str(prev.get("team_id") or ""),
+                "app_ids": list(prev.get("app_ids") or []),
+                "error": "",
+            }
+
+        def work() -> None:
+            try:
+                if self.portal_app_ids_probe is not None:
+                    result = self.portal_app_ids_probe(email)
+                else:
+                    from .orchestration import VendorCore
+
+                    result = VendorCore().fetch_portal_app_ids(
+                        self.config, self.vault, email)
+                if not isinstance(result, dict):
+                    result = {"ok": False, "error": "服务器没有返回记录。"}
+                with self._portal_apps_lock:
+                    if result.get("ok"):
+                        self._portal_apps[key] = {
+                            "status": "ok", "at": int(time.time()),
+                            "checked_at": time.monotonic(),
+                            "team_id": str(result.get("team_id") or ""),
+                            "app_ids": [
+                                a for a in result.get("app_ids") or []
+                                if isinstance(a, dict)
+                                and a.get("identifier")],
+                            "error": "",
+                        }
+                    else:
+                        self._portal_apps[key] = {
+                            "status": "error", "at": int(time.time()),
+                            "checked_at": time.monotonic(),
+                            "team_id": "", "app_ids": [],
+                            "error": str(result.get("error")
+                                         or "查不到 Apple 服务器记录。"),
+                        }
+            except Exception as exc:
+                with self._portal_apps_lock:
+                    self._portal_apps[key] = {
+                        "status": "error", "at": int(time.time()),
+                        "checked_at": time.monotonic(),
+                        "team_id": "", "app_ids": [],
+                        "error": "查不到 Apple 服务器记录：%s" % exc,
+                    }
+            finally:
+                with self._portal_apps_lock:
+                    self._portal_apps_running.discard(key)
+
+        threading.Thread(
+            target=work, name="seal-portal-apps", daemon=True).start()
 
     def _refresh_cert_meta_async(self) -> None:
         """有证书（私钥在）但到期没记录的账号，后台补记。
@@ -2178,10 +2302,16 @@ class AppService:
         return {
             "apps": apps_snapshot,
             "ui_tab": self._ui_tab,
+            "ui_view": self._ui_view,
             "installer_version": _disk_version(),
             "remember_passphrase": _remember.is_remembered(
                 self.config.state_dir),
             "reconcile": dict(self._reconcile_state),
+            "portal_apps": {
+                key: {k: v for k, v in value.items()
+                      if k != "checked_at"}
+                for key, value in list(self._portal_apps.items())
+            },
             "device": device,
             "account": {
                 "ios_version": ios_version,

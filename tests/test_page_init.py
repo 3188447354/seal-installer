@@ -75,7 +75,16 @@ function makeEl(tag) {
 }
 const byId = {};
 global.document = {
-  getElementById: (id) => byId[id] || (byId[id] = makeEl()),
+  getElementById: (id) => {
+    if (!byId[id]) {
+      byId[id] = makeEl();
+      // 模拟 HTML 初始 hidden：非应用页默认隐藏
+      if (id.startsWith("view-") && id !== "view-apps") {
+        byId[id]._classes.add("hidden");
+      }
+    }
+    return byId[id];
+  },
   createElement: (tag) => makeEl(tag),
   createTextNode: (t) => ({textContent: t}),
   body: makeEl("body"), documentElement: makeEl("html"),
@@ -83,14 +92,25 @@ global.document = {
   addEventListener() {},
   querySelector() { return makeEl(); },
 };
+const storeStub = () => {
+  const m = {};
+  return {getItem: (k) => (k in m ? m[k] : null),
+          setItem: (k, v) => { m[k] = String(v); },
+          removeItem: (k) => { delete m[k]; }, _m: m};
+};
 global.window = {
   addEventListener() {}, scrollTo() {}, scrollBy() {}, scrollY: 0,
+  localStorage: storeStub(), sessionStorage: storeStub(),
   innerWidth: 430, innerHeight: 932,
   visualViewport: {width: 430, height: 932, offsetTop: 0,
                    addEventListener() {}},
   getSelection: () => ({removeAllRanges() {}, addRange() {}}),
 };
-global.location = {search: "?code=test", hash: ""};
+global.location = {search: "?code=test", hash: "",
+                   href: "http://127.0.0.1:9/?code=test"};
+global.history = {replaceState(a, b, url) {
+  global.__replacedUrl = String(url);
+}};
 global.navigator = {};
 global.setInterval = () => 0;
 global.fetch = async (path) => ({
@@ -110,13 +130,20 @@ eval(js);
     listRows: byId["list-installed"].children.length,
     listTitle: byId["tab-installed"].className,
   };
+  out.initialMeShown =
+    !document.getElementById("view-me")._classes.has("hidden");
+  out.initialPendingSel = byId["tab-pending"].className;
+  out.initialInstalledSel = byId["tab-installed"].className;
   const installedRow = byId["list-installed"].children[0];
   byId["tab-pending"].fire("click", {});
   out.titleAfterTab = byId["tab-pending"].className;
   out.rowsAfterTab = byId["list-pending"].children.length;
   out.rowReused = byId["list-installed"].children[0] === installedRow;
   out.bodyLocked = document.body._classes.has("overlay-locked");
+  out.savedUi = window.localStorage.getItem("seal-ui") || "";
+  out.replacedUrl = global.__replacedUrl || "";
   byId["nav-me"].fire("click", {});
+  out.savedUiAfterMe = window.localStorage.getItem("seal-ui") || "";
   out.meShown = !byId["view-me"]._classes.has("hidden");
   out.appsHidden = byId["view-apps"]._classes.has("hidden");
   byId["nav-apps"].fire("click", {});
@@ -255,8 +282,20 @@ class PageInitTest(unittest.TestCase):
             # 键盘根治：overlays-content + stable 高度只增不缩
             "interactive-widget=overlays-content", "stableHeightPx",
             "stableHeightPx - visualHeight",
-            # 页签保持：localStorage + 服务端 ui_tab
-            "seal-tab", "ui_tab", "set_tab", "tabTouched",
+            # 页面/页签保持：URL+session/local+服务端 ui-state，
+            # 切后台 keepalive 补发，回来停在原页面原页签
+            "seal-ui", "ui_tab", "ui_view", "set_ui", "uiTouched",
+            "persistUi(true)", "pagehide", "pageshow",
+            "history.replaceState", "keepalive: !!keepalive",
+            # 账号详情页标题 App 签名
+            'view === "cert" ? "App 签名"',
+            # 下拉刷新是应用列表唯一刷新入口
+            "应用列表刷新只走下拉刷新", "refresh_list",
+            # App 签名页真查 Apple 服务器记录并合并显示
+            "refresh_portal_apps", "portal_apps", "portalOnly",
+            "正在向 Apple 服务器查询 App ID 记录",
+            "查不到 Apple 服务器记录", "已同步 Apple 服务器记录",
+            "Apple 服务器上暂无 App ID 记录",
             # 我的页不叠加边距缩窄，与应用页同 20 边距全宽
             "--pad-x:20px;",
             "#view-me { padding-left:0; padding-right:0; }",
@@ -275,9 +314,9 @@ class PageInitTest(unittest.TestCase):
             'signedField("有效期至", expiry)',
             'displayName + " · 扩展"',
             "pickSignAccount",
-            # 应用行高透气 84（上下间距16）、图标无黑边
-            ".app-row { min-height:calc(84 * var(--u)); }",
-            ".app-row { padding:calc(16 * var(--u)) 8px; }",
+            # 应用行高透气 92（上下间距20）、图标无黑边
+            ".app-row { min-height:calc(92 * var(--u)); }",
+            ".app-row { padding:calc(20 * var(--u)) 8px; }",
             "img.app-icon { background:transparent; }",
             # 卡片贴合行内容：无 min-height 撑高、无上下 padding 空白
             ".list { min-height:0; }",
@@ -315,6 +354,9 @@ class PageInitTest(unittest.TestCase):
         self.assertNotIn("window.scrollTo", page)
         # 日志不再内联展开、复制行合并进抽屉
         self.assertNotIn('id="copy-log-row"', page)
+        # 应用列表无刷新按钮，只下拉刷新
+        self.assertNotIn('id="refresh-list"', page)
+        self.assertNotIn(".refresh-list", page)
         # 悬浮报错/结果卡片已删，不许再压列表
         # 换图标不用 createObjectURL（a-Shell WebView 读不出），
         # FileReader + createImageBitmap，HEIC 给明确提示
@@ -340,6 +382,46 @@ class PageInitTest(unittest.TestCase):
         # 字形图标已全部换成居中 SVG
         for glyph in ("›", "✓", "···", "⇅", "ⓘ", "◉", "↻"):
             self.assertNotIn(glyph, page)
+
+    def test_restores_view_and_tab_from_server(self):
+        # 切后台重载、本地存储全丢时，首个快照 ui_view/ui_tab
+        # 把页面恢复到原页面原页签，不默认回已安装
+        snap = dict(OLD_SNAPSHOT, ui_tab="pending", ui_view="me")
+        out = self.run_page(snap)
+        self.assertTrue(out["initialMeShown"])
+        self.assertEqual(out["initialPendingSel"], "sel")
+        self.assertEqual(out["initialInstalledSel"], "")
+
+    def test_persists_view_and_tab_locally(self):
+        out = self.run_page(OLD_SNAPSHOT)
+        # 切到待安装后本地 + URL 都同步存了 tab/view
+        self.assertIn('"tab":"pending"', out["savedUi"])
+        self.assertIn("tab=pending", out["replacedUrl"])
+        # 切到我的页后 view 同步保存
+        self.assertIn('"view":"me"', out["savedUiAfterMe"])
+
+    def test_cert_page_shows_portal_only_records(self):
+        # 本地没登记、Apple 服务器有的 App ID 也要显示
+        import copy
+        snap = copy.deepcopy(OLD_SNAPSHOT)
+        snap["account"]["accounts"] = [{
+            "email": "mjorb@foxmail.com", "current": True,
+            "logged_in": True, "team_id": "CT8QZ7352B",
+            "team_name": "Wan", "can_sign": 8, "signed_count": 1}]
+        snap["portal_apps"] = {"mjorb@foxmail.com": {
+            "status": "ok", "team_id": "CT8QZ7352B",
+            "app_ids": [
+                {"id": "A1",
+                 "identifier": "com.mjorb.seal.CT8QZ7352B",
+                 "name": "Seal", "expires": 1999999999},
+                {"id": "A2", "identifier": "com.example.other",
+                 "name": "OtherApp", "expires": 1893456000}]}}
+        out = self.run_page(snap)
+        self.assertIn("已同步 Apple 服务器记录", out["certText"])
+        self.assertIn("OtherApp", out["certText"])
+        self.assertIn("com.example.other", out["certText"])
+        self.assertIn("CT8QZ7352B.com.example.other",
+                      out["certText"])
 
     def test_broken_snapshot_does_not_kill_page(self):
         out = self.run_page(BROKEN_SNAPSHOT)

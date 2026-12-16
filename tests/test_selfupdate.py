@@ -254,14 +254,16 @@ class SnapshotVersionTest(unittest.TestCase):
         for marker in ("remember-switch", "set_remember_passphrase",
                        "knownInstallerVersion", "seal-restore",
                        "记住保险库口令", "同一容器里的其他脚本也能读到",
-                       "padding:calc(16 * var(--u)) 8px",
-                       "min-height:calc(84 * var(--u))", "sawRunning",
+                       "padding:calc(20 * var(--u)) 8px",
+                       "min-height:calc(92 * var(--u))", "sawRunning",
                        "outcomeInDrawer", "outcomeBaseline", "App ID 名额",
-                       "refresh-list", "refresh_list", "reconcile-note"):
+                       "refresh_list", "reconcile-note", "App 签名"):
             self.assertIn(marker, html)
         # 账号详情上方签名证书信息卡已移除
         self.assertNotIn('const card1 = el("div", "cert-card")', html)
         self.assertNotIn('const card2 = el("div", "cert-card")', html)
+        # 应用列表无刷新按钮，只下拉刷新
+        self.assertNotIn('id="refresh-list"', html)
 
 
 if __name__ == "__main__":

@@ -962,6 +962,77 @@ class VendorCore:
         account = ctx.accounts.get(email) or {}
         return bool(account.get("cert_expires"))
 
+    def fetch_portal_app_ids(self, config: Any, vault: Any,
+                             email: str) -> dict:
+        """App 签名页打开时真查 Apple 服务器 App ID 列表。
+
+        用已保存会话（不走密码登录）查门户 listAppIds，返回
+        服务器记录（id/identifier/name/expires），页面与本地登记
+        合并显示；查不到明确报错，不拿本地登记冒充服务器记录。
+        顺带回写名额已用数与本地登记的门户 App ID。"""
+        email = accounts_mod.normalize_email(email)
+        if not email:
+            return {"ok": False, "error": "没有选中的 Apple ID。"}
+        ctx = Context(config=config, callbacks=Callbacks(), vault=vault,
+                      mode="login", target_email=email)
+        ctx.email = email
+        ctx.accounts = accounts_mod.AccountRegistry(vault)
+        try:
+            with self._guard(ctx):
+                if not self._resume_session(ctx):
+                    return {"ok": False,
+                            "error": "登录已失效，请重新验证 Apple ID。"}
+                from .vendor.baristore.apple import portal as portal_mod
+
+                portal = portal_mod.Portal(ctx.gs, ctx.account)
+                team = self._select_team(ctx, portal)
+                ctx.team = team
+                try:
+                    entries = portal.app_ids(team.id)
+                except Exception as exc:
+                    return {"ok": False, "error":
+                            "读取 App ID 列表失败："
+                            + _redact_text(str(exc))}
+                app_ids = [{
+                    "id": str(getattr(a, "id", "") or ""),
+                    "identifier": str(
+                        getattr(a, "identifier", "") or ""),
+                    "name": str(getattr(a, "name", "") or ""),
+                    "expires": int(getattr(a, "expires", 0) or 0),
+                } for a in entries
+                    if getattr(a, "identifier", "")]
+                # 名额与本地登记门户 ID 顺带对齐服务器真实值
+                try:
+                    self._registry(ctx).update_meta(
+                        email,
+                        team_id=str(getattr(team, "id", "") or ""),
+                        team_name=str(getattr(team, "name", "") or ""),
+                        appid_used=(
+                            count_main_app_ids(
+                                a["identifier"] for a in app_ids)
+                            if getattr(team, "free", True) else None))
+                    from .apps import AppRegistry
+
+                    AppRegistry(ctx.config.state_dir)\
+                        .update_portal_app_ids(
+                            email,
+                            {a["identifier"]: a["id"] for a in app_ids
+                             if a["id"]})
+                except Exception:
+                    pass
+                _log("portal app ids: %s lists %d records"
+                     % (email, len(app_ids)))
+                return {"ok": True,
+                        "team_id": str(getattr(team, "id", "") or ""),
+                        "app_ids": app_ids}
+        except StepError as exc:
+            return {"ok": False, "error": _redact_text(str(exc))}
+        except Exception as exc:
+            _log("portal app ids failed: %s" % _redact_text(str(exc)))
+            return {"ok": False,
+                    "error": "查不到 Apple 服务器记录："
+                             + _redact_text(str(exc))}
+
     @staticmethod
     def _cert_name_expires(cert_der: bytes) -> tuple[str, int]:
         """证书本体 → (CN 名字, 到期 epoch)；解析不到 ("", 0)。"""

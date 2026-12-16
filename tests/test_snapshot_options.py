@@ -308,6 +308,56 @@ class AccountSnapshotTest(unittest.TestCase):
             bridge = GuideBridge("install")
             bridge.extra_provider = service2.snapshot_extra
             self.assertEqual(bridge.snapshot()["ui_tab"], "pending")
+            # 页面保持同理：view 持久化 + 快照透传 ui_view，
+            # 切后台回来停在原页面，不默认回应用页已安装
+            service.set_ui(tab="pending", view="me")
+            service3 = service_with_probe(tmp, vault)
+            self.assertEqual(service3.ui_tab(), "pending")
+            self.assertEqual(service3.ui_view(), "me")
+            self.assertEqual(
+                service3.snapshot_extra()["ui_view"], "me")
+            bridge.extra_provider = service3.snapshot_extra
+            self.assertEqual(bridge.snapshot()["ui_view"], "me")
+            self.assertEqual(bridge.snapshot()["ui_tab"], "pending")
+            # App 签名页真查 Apple 服务器 App ID 列表：成功进快照、
+            # 失败带原因，桥透传 portal_apps 不被白名单丢掉
+            service3.portal_app_ids_probe = lambda email: {
+                "ok": True, "team_id": TEAM,
+                "app_ids": [{
+                    "id": "APPID1",
+                    "identifier": "com.example.other",
+                    "name": "OtherApp", "expires": 1893456000}]}
+            service3.refresh_portal_app_ids_async(
+                "a@example.com", force=True)
+            deadline = time.time() + 5
+            portal_state = {}
+            while time.time() < deadline:
+                portal_state = service3.snapshot_extra()[
+                    "portal_apps"].get("a@example.com") or {}
+                if portal_state.get("status") == "ok":
+                    break
+                time.sleep(0.02)
+            self.assertEqual(portal_state["status"], "ok")
+            self.assertEqual(
+                portal_state["app_ids"][0]["identifier"],
+                "com.example.other")
+            bridge.extra_provider = service3.snapshot_extra
+            self.assertEqual(
+                bridge.snapshot()["portal_apps"]["a@example.com"]
+                ["status"], "ok")
+            service3.portal_app_ids_probe = lambda email: {
+                "ok": False, "error": "登录已失效，请重新验证 Apple ID。"}
+            service3.refresh_portal_app_ids_async(
+                "a@example.com", force=True)
+            deadline = time.time() + 5
+            while time.time() < deadline:
+                portal_state = service3.snapshot_extra()[
+                    "portal_apps"].get("a@example.com") or {}
+                if portal_state.get("status") == "error":
+                    break
+                time.sleep(0.02)
+            self.assertEqual(portal_state["status"], "error")
+            self.assertIn("登录已失效", portal_state["error"])
 
 
 class DeviceSnapshotTest(unittest.TestCase):
