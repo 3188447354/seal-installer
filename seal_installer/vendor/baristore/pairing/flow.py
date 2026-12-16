@@ -14,7 +14,7 @@ from .. import ashell, state
 from ..log import line as log
 from . import announcer, identity, ways
 
-DISPLAY_NAME = "Seal"
+DISPLAY_NAME = "Seal Installer"
 TRIES = 3
 WAIT_FOR_DEVICE = 10 * 60
 # The first sends happen with a-Shell in front (the tap on Pair), where iOS

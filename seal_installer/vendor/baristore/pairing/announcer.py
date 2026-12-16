@@ -1,5 +1,5 @@
 """One pairing: announce Seal as a pairable host, wait for the device to
-tap "Pair with Seal", run pair-setup, save the pairing file.
+tap "Pair with Seal Installer", run pair-setup, save the pairing file.
 
 What every rule here is for (each one was a failure on the owner's iPhone
 before it was a rule; PAIRING.md tells the whole story):
@@ -70,7 +70,7 @@ class Announcer:
     """state: starting → announcing → connected → code → paired, or failed /
     stopped. Callbacks: on_state(state, text), on_log(text)."""
 
-    def __init__(self, data_dir, name="Seal", way_ids=ways.DEFAULT, ttl=120, interval=3.0,
+    def __init__(self, data_dir, name="Seal Installer", way_ids=ways.DEFAULT, ttl=120, interval=3.0,
                  on_state=None, on_log=None, net_info=None):
         self.dir = data_dir
         self.name = name

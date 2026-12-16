@@ -353,20 +353,20 @@ class VendorCore:
             ctx.event(
                 "pair",
                 "info",
-                "在 iPhone 设置 → 隐私与安全性 → 开发者模式里点「Pair with Seal」，"
+                "在 iPhone 设置 → 隐私与安全性 → 开发者模式里点「Pair with Seal Installer」，"
                 "输入锁屏密码后，把这里显示的 6 位配对码填进去。"
                 "配对期间保持 a-Shell 在前台或画中画运行。",
             )
 
             def on_event(kind, value):
                 if kind == "waiting":
-                    ctx.event("pair", "progress", "等待在设置里点 Pair with Seal…")
+                    ctx.event("pair", "progress", "等待在设置里点 Pair with Seal Installer…")
                 elif kind == "code":
                     code, attempt = value
                     ctx.callbacks.show_pairing_code(str(code), int(attempt))
                 elif kind == "wrong":
                     ctx.event(
-                        "pair", "progress", f"配对码不对，还剩 {value} 次机会，重新点 Pair with Seal"
+                        "pair", "progress", f"配对码不对，还剩 {value} 次机会，重新点 Pair with Seal Installer"
                     )
                 elif kind == "paired":
                     ctx.event("pair", "progress", "配对成功，正在验证连接…")
@@ -1288,7 +1288,7 @@ def _pair_message(error: str) -> str:
     if "Wi-Fi" in text:
         return "配对需要 Wi-Fi：连接 Wi-Fi 后重试。"
     if "10 minutes" in text:
-        return "等了 10 分钟设置里还没点 Pair with Seal，已停止。确认开发者模式已打开后重试。"
+        return "等了 10 分钟设置里还没点 Pair with Seal Installer，已停止。确认开发者模式已打开后重试。"
     if "three tries" in text:
         return "配对码输错三次，已停止。重新运行 seal install 再配对。"
     return _redact_text(text)

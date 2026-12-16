@@ -106,7 +106,7 @@
   <section class="card pair-card hidden" id="pair-card">
     <h2>配对码</h2>
     <div class="pair-code" id="pair-code">------</div>
-    <p class="muted" id="pair-hint">在设置 → 隐私与安全性 → 开发者模式里点 Pair with Seal，输入上面的码。</p>
+    <p class="muted" id="pair-hint">在设置 → 隐私与安全性 → 开发者模式里点 Pair with Seal Installer，输入上面的码。</p>
     <video class="pip" id="pip-video" muted autoplay playsinline></video>
     <canvas class="pip-source" id="pip-canvas" width="640" height="360"></canvas>
     <button class="primary" id="pip-button" type="button">开启画中画保活</button>
@@ -288,7 +288,7 @@ function renderPairing(pairing, state) {
       card.classList.remove("hidden");
       $("pair-code").textContent = "------";
       $("pair-hint").textContent =
-        "先点下面开启画中画保活，再去设置 → 隐私与安全性 → 开发者模式点 Pair with Seal；" +
+        "先点下面开启画中画保活，再去设置 → 隐私与安全性 → 开发者模式点 Pair with Seal Installer；" +
         "输锁屏密码后配对码会显示在这里和画中画里。";
       if (lastPairCode !== "waiting") {
         lastPairCode = "waiting";
@@ -304,7 +304,7 @@ function renderPairing(pairing, state) {
   card.classList.remove("hidden");
   $("pair-code").textContent = pairing.code;
   $("pair-hint").textContent =
-    "在设置 → 隐私与安全性 → 开发者模式里点 Pair with Seal，输入上面的码" +
+    "在设置 → 隐私与安全性 → 开发者模式里点 Pair with Seal Installer，输入上面的码" +
     (pairing.attempt > 1 ? "（第 " + pairing.attempt + " 次）" : "") + "。";
   lastPairAttempt = pairing.attempt || 1;
   if (pairing.code !== lastPairCode) {
