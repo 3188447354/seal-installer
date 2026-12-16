@@ -64,3 +64,25 @@ def independent_extensions(
         if extra:
             result.add(bundle_id)
     return result
+
+
+def mapped_bundle_id(original_id: str, team_id: str) -> str:
+    """任意应用的签名身份：原 Bundle ID + TeamID 后缀（与 Seal 同规则）。"""
+    team = team_id.strip()
+    if not _TEAM_RE.match(team):
+        raise ValueError(f"TeamID 格式无效：{team_id!r}")
+    original = original_id.strip()
+    if not original or original.lower().endswith("." + team.lower()):
+        return original
+    return f"{original}.{team}"
+
+
+def mapped_extension_id(original: str, original_main: str, mapped_main: str) -> str:
+    """扩展映射到已映射主 ID 之下；不在主 ID 之下的扩展保持原样加后缀。"""
+    if original.lower().startswith(original_main.lower() + "."):
+        return mapped_main + original[len(original_main):]
+    if original.lower() == mapped_main.lower() or original.lower().startswith(
+        mapped_main.lower() + "."
+    ):
+        return original
+    return original

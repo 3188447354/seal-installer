@@ -1,0 +1,367 @@
+"""独立入口测试：pair/login/check 模式、配对文件导入导出、iOS 版本门槛。"""
+
+from __future__ import annotations
+
+import http.client
+import json
+import plistlib
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from seal_installer import secret_store
+from seal_installer.manifest import load_manifest, select_release
+from seal_installer.orchestration import (
+    Callbacks,
+    Context,
+    Installer,
+    InstallerConfig,
+    StepError,
+    VendorCore,
+    darwin_to_ios_major,
+    new_pairing_supported,
+    pairing_route,
+    parse_pairing_file,
+)
+from seal_installer.vendor.baristore.pairing import identity
+from seal_installer.web import GuideServer
+from tests.test_orchestration import FakeCore, FakeVault, make_installer
+
+
+def pairing_bytes() -> bytes:
+    host = identity.HostIdentity.generate()
+    peer = identity.Peer("00008110-001234567890ABCD", "peer-id", "iPhone", "iPhone15,2")
+    return identity.PairingRecord(host, peer).to_xml()
+
+
+class ModeStepsTest(unittest.TestCase):
+    def test_pair_login_check_step_subsets(self):
+        for mode, expected in (
+            ("pair", ["doctor", "pair"]),
+            ("login", ["login"]),
+            ("check", ["doctor"]),
+        ):
+            with tempfile.TemporaryDirectory() as tmp:
+                core, events = FakeCore(), []
+                result = make_installer(tmp, core, events).run(mode)
+                self.assertEqual(core.calls, expected, mode)
+                self.assertEqual(result.mode, mode)
+
+    def test_options_reach_context_and_secrets_cleared(self):
+        seen = {}
+
+        class Core(FakeCore):
+            def login(self, ctx):
+                seen["force_login"] = ctx.force_login
+                seen["email"] = ctx.preset_email
+                seen["password"] = ctx.preset_password
+                super().login(ctx)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            options = {
+                "force_login": True,
+                "email": "user@example.com",
+                "password": "hunter2-secret",
+            }
+            make_installer(tmp, Core(), []).run("login", options=options)
+            self.assertTrue(seen["force_login"])
+            self.assertEqual(seen["email"], "user@example.com")
+            self.assertEqual(seen["password"], "hunter2-secret")
+            self.assertIsNone(options["password"])
+
+
+class VersionGateTest(unittest.TestCase):
+    def test_new_pairing_needs_27(self):
+        self.assertFalse(new_pairing_supported("17.4"))
+        self.assertFalse(new_pairing_supported("26.9"))
+        self.assertTrue(new_pairing_supported("27.0"))
+        self.assertTrue(new_pairing_supported("27.2"))
+        # 版本读不到不误挡
+        self.assertTrue(new_pairing_supported(""))
+        self.assertTrue(new_pairing_supported("unknown"))
+
+    def test_manifest_default_min_ios_is_174(self):
+        text = json.dumps({
+            "schema": 1,
+            "releases": [{
+                "version": "1.1.6", "build": 1, "size": 10,
+                "sha256": "a" * 64,
+                "urls": ["https://example.com/Seal.ipa"],
+            }],
+        })
+        releases = load_manifest(text)
+        self.assertEqual(releases[0].min_ios, "17.4")
+        self.assertEqual(select_release(releases, "17.4").version, "1.1.6")
+        # 版本读不到不挡下载
+        self.assertEqual(select_release(releases, "").version, "1.1.6")
+
+
+class PairingRouteTest(unittest.TestCase):
+    def test_darwin_mapping(self):
+        self.assertEqual(darwin_to_ios_major(23), 17)
+        self.assertEqual(darwin_to_ios_major(24), 18)
+        self.assertEqual(darwin_to_ios_major(25), 26)
+        self.assertEqual(darwin_to_ios_major(26), 27)
+
+    def test_route_by_version(self):
+        self.assertEqual(pairing_route("27.2"), "broadcast")
+        self.assertEqual(pairing_route("17.4"), "import")
+        self.assertEqual(pairing_route("26.0"), "import")
+        self.assertEqual(pairing_route(""), "both")
+        self.assertEqual(pairing_route("unknown"), "both")
+
+    def test_low_version_new_pairing_guides_to_import(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx = Context(
+                config=InstallerConfig(
+                    state_dir=Path(tmp), offline_doctor=True,
+                    ios_version="17.4",
+                ),
+                callbacks=Callbacks(),
+                vault=FakeVault(),
+                mode="install",
+            )
+            from seal_installer.vendor.baristore.device import session as sm
+
+            original = sm.route
+            sm.route = lambda: None
+            try:
+                with self.assertRaisesRegex(StepError, "导入配对文件"):
+                    VendorCore().pair(ctx)
+            finally:
+                sm.route = original
+
+
+class PairingFileTest(unittest.TestCase):
+    def test_valid_remote_pairing_file(self):
+        normalized = parse_pairing_file(pairing_bytes())
+        record = identity.PairingRecord.from_bytes(normalized)
+        self.assertIsNotNone(record)
+        # 二进制 plist 同样接受
+        binary = plistlib.dumps(
+            plistlib.loads(pairing_bytes()), fmt=plistlib.FMT_BINARY
+        )
+        self.assertIsNotNone(
+            identity.PairingRecord.from_bytes(parse_pairing_file(binary))
+        )
+        # 只有 RemotePairing 四键（Seal 导出形态）也接受
+        host = identity.HostIdentity.generate()
+        remote_only = identity.remote_only_xml(host)
+        self.assertIsNotNone(
+            identity.PairingRecord.from_bytes(parse_pairing_file(remote_only))
+        )
+
+    def test_bad_files_rejected(self):
+        for bad in (b"", b"not a plist", plistlib.dumps({"a": 1})):
+            with self.assertRaises(ValueError):
+                parse_pairing_file(bad)
+        # 旧式 lockdown 配对文件明确拒绝
+        lockdown = plistlib.dumps({
+            "HostID": "x", "HostPrivateKey": b"k" * 100,
+            "SystemBUID": "y",
+        })
+        with self.assertRaisesRegex(ValueError, "旧式"):
+            parse_pairing_file(lockdown)
+        # 公私钥对不上
+        data = plistlib.loads(pairing_bytes())
+        data["public_key"] = b"\x00" * 32
+        with self.assertRaises(ValueError):
+            parse_pairing_file(plistlib.dumps(data))
+        # 超上限
+        with self.assertRaisesRegex(ValueError, "1 MB"):
+            parse_pairing_file(b"x" * (1024 * 1024 + 1))
+
+    def _ctx(self, tmp, vault, candidate):
+        return Context(
+            config=InstallerConfig(state_dir=Path(tmp), offline_doctor=True),
+            callbacks=Callbacks(),
+            vault=vault,
+            mode="pair",
+            candidate_pairing=candidate,
+        )
+
+    def test_import_verify_failure_keeps_old_pairing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = FakeVault()
+            old = pairing_bytes()
+            vault.set(secret_store.PAIRING_RECORD, old)
+            core = VendorCore()
+            core._open_session = lambda ctx, record: (_ for _ in ()).throw(
+                StepError("pair", "配对文件与本机不匹配")
+            )
+            # route() 在本机可能无回环；绕过它只测候选验证/回滚逻辑
+            from seal_installer.vendor.baristore.device import session as sm
+
+            original = sm.route
+            sm.route = lambda: None
+            try:
+                with self.assertRaises(StepError):
+                    core.pair(self._ctx(tmp, vault, pairing_bytes()))
+            finally:
+                sm.route = original
+            self.assertEqual(vault.get(secret_store.PAIRING_RECORD), old)
+
+    def test_import_verify_success_stores_candidate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = FakeVault()
+            vault.set(secret_store.PAIRING_RECORD, pairing_bytes())
+            candidate = pairing_bytes()
+            core = VendorCore()
+
+            def fake_open(ctx, record):
+                ctx.device_name = "iPhone"
+                ctx.udid = record.peer.udid
+
+            core._open_session = fake_open
+            from seal_installer.vendor.baristore.device import session as sm
+
+            original = sm.route
+            sm.route = lambda: None
+            try:
+                core.pair(self._ctx(tmp, vault, candidate))
+            finally:
+                sm.route = original
+            stored = identity.PairingRecord.from_bytes(
+                vault.get(secret_store.PAIRING_RECORD)
+            )
+            expected = identity.PairingRecord.from_bytes(candidate)
+            self.assertEqual(stored.host.identifier, expected.host.identifier)
+
+
+class FakeAppService:
+    def __init__(self, pairing=None):
+        self.pairing = pairing
+
+    def snapshot_extra(self):
+        return {
+            "apps": {"pending": [], "installed": []},
+            "account": {"paired": bool(self.pairing), "logged_in": False,
+                        "email": "", "key_ready": False,
+                        "cert_serial": "", "cert_ready": False},
+        }
+
+    def export_pairing(self):
+        return self.pairing
+
+
+def wait_for(predicate, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        value = predicate()
+        if value:
+            return value
+        time.sleep(0.02)
+    return predicate()
+
+
+class WebEntryTest(unittest.TestCase):
+    def setUp(self):
+        self.servers = []
+
+    def tearDown(self):
+        for server in self.servers:
+            server.stop()
+
+    def make(self, runner, app_service=None):
+        server = GuideServer(
+            runner, "install", log_provider=lambda: [],
+            app_service=app_service,
+        ).start()
+        self.servers.append(server)
+        code = urlsplit(server.url).query.split("=", 1)[1]
+        conn = http.client.HTTPConnection("127.0.0.1", server.port, timeout=5)
+        conn.request(
+            "POST", "/api/bootstrap",
+            body=json.dumps({"code": code}).encode(),
+            headers={"Content-Type": "application/json", "X-Seal-Request": "1"},
+        )
+        data = json.loads(conn.getresponse().read())
+        conn.close()
+        return server, data["session"], data["csrf"]
+
+    def post(self, server, session, csrf, path, body, raw=False):
+        conn = http.client.HTTPConnection("127.0.0.1", server.port, timeout=5)
+        payload = body if raw else json.dumps(body).encode()
+        conn.request("POST", path, body=payload, headers={
+            "Content-Type": "application/octet-stream" if raw else "application/json",
+            "X-Seal-Request": "1", "X-Seal-Session": session,
+            "X-Seal-CSRF": csrf,
+        })
+        response = conn.getresponse()
+        data = response.read()
+        conn.close()
+        return response.status, data
+
+    def test_pair_login_check_actions(self):
+        calls = []
+
+        def runner(mode, callbacks, cancelled, app=None, options=None):
+            calls.append((mode, dict(options or {})))
+            return {"mode": mode, "version": "", "expires": 0}
+
+        server, session, csrf = self.make(runner)
+        for payload in (
+            {"action": "pair_only", "force": True},
+            {"action": "check_connection"},
+            {"action": "login_only", "email": "user@example.com",
+             "password": "hunter2-secret"},
+        ):
+            status, _ = self.post(server, session, csrf, "/api/action", payload)
+            self.assertEqual(status, 200, payload["action"])
+            wait_for(lambda: server.bridge.phase == "done")
+        self.assertEqual([c[0] for c in calls], ["pair", "check", "login"])
+        self.assertTrue(calls[0][1]["force_pair"])
+        self.assertTrue(calls[2][1]["force_login"])
+        # 密码不进快照
+        snapshot = json.dumps(server.bridge.snapshot(), ensure_ascii=False)
+        self.assertNotIn("hunter2-secret", snapshot)
+        # 缺邮箱/密码拒绝
+        status, _ = self.post(server, session, csrf, "/api/action",
+                              {"action": "login_only", "email": "", "password": "x"})
+        self.assertEqual(status, 400)
+
+    def test_export_pairing_requires_confirm(self):
+        raw = pairing_bytes()
+        server, session, csrf = self.make(
+            lambda *a: {}, app_service=FakeAppService(raw)
+        )
+        status, _ = self.post(server, session, csrf, "/api/export-pairing", {})
+        self.assertEqual(status, 400)
+        status, body = self.post(
+            server, session, csrf, "/api/export-pairing", {"confirmed": True}
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(body, raw)
+
+    def test_import_pairing_bad_and_valid(self):
+        calls = []
+
+        def runner(mode, callbacks, cancelled, app=None, options=None):
+            calls.append((mode, bool((options or {}).get("candidate_pairing"))))
+            return {"mode": mode, "version": "", "expires": 0}
+
+        server, session, csrf = self.make(runner)
+        status, body = self.post(
+            server, session, csrf, "/api/import-pairing", b"junk", raw=True
+        )
+        self.assertEqual(status, 400)
+        self.assertIn("不是配对文件", body.decode())
+        status, _ = self.post(
+            server, session, csrf, "/api/import-pairing",
+            b"x" * (1024 * 1024 + 1), raw=True,
+        )
+        self.assertEqual(status, 413)
+        status, _ = self.post(
+            server, session, csrf, "/api/import-pairing",
+            pairing_bytes(), raw=True,
+        )
+        self.assertEqual(status, 200)
+        wait_for(lambda: server.bridge.phase == "done")
+        self.assertEqual(calls, [("pair", True)])
+
+
+if __name__ == "__main__":
+    unittest.main()

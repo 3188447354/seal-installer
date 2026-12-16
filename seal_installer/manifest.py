@@ -76,7 +76,9 @@ def parse_manifest(data: dict) -> list[SealRelease]:
             _check_url(url)
         version = str(item.get("version", ""))
         _version_key(version)
-        min_ios = str(item.get("min_ios", "27.0"))
+        # 清单没写 min_ios 时按 Seal 本体最低系统 17.4，不硬编码 27：
+        # 已有配对记录的低版本设备不许被清单默认值挡在下载外。
+        min_ios = str(item.get("min_ios", "17.4"))
         _version_key(min_ios)
         extensions = tuple(
             str(e) for e in item.get("extensions", []) if isinstance(e, str)
@@ -111,7 +113,10 @@ def load_manifest(text: str) -> list[SealRelease]:
 
 
 def select_release(releases: list[SealRelease], ios_version: str) -> SealRelease:
-    """选当前系统能装的最高版本。"""
+    """选当前系统能装的最高版本；系统版本读不到时选最高版本不拦截，
+    真装不上由安装阶段如实报错，不在下载前误挡。"""
+    if not ios_version:
+        return max(releases, key=lambda r: (_version_key(r.version), r.build))
     ios_key = _version_key(ios_version)
     usable = [r for r in releases if _version_key(r.min_ios) <= ios_key]
     if not usable:

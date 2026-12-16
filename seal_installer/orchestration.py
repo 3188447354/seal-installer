@@ -24,7 +24,7 @@ from urllib.parse import urlparse
 
 from . import bootstrap_package, secret_store
 from .doctor import has_failure, render, run_doctor
-from .identity import seal_bundle_id
+from .identity import mapped_bundle_id, seal_bundle_id
 from .manifest import (
     ManifestError,
     SealRelease,
@@ -35,7 +35,13 @@ from .manifest import (
 )
 from .plan import INSTALL_STEPS
 from .release import ReleaseError, verify_signed_manifest
-from .seal_package import PackageError, PackageInfo, ProfileInfo, inspect_ipa
+from .seal_package import (
+    PackageError,
+    PackageInfo,
+    ProfileInfo,
+    inspect_any_ipa,
+    inspect_ipa,
+)
 from .state import default_state_dir
 
 STEP_IDS = tuple(step.step_id for step in INSTALL_STEPS)
@@ -105,8 +111,22 @@ class Context:
     config: InstallerConfig
     callbacks: Callbacks
     vault: Any
-    mode: str = "install"  # install / refresh
+    mode: str = "install"  # install / refresh / pair / login / check
     cancelled: threading.Event = field(default_factory=threading.Event)
+    # 独立入口：重新配对 / 重新登录（切换账号）时跳过已有状态复用；
+    # preset_* 是添加账号页表单预填，密码只在内存里过一手。
+    force_pair: bool = False
+    force_login: bool = False
+    preset_email: str = ""
+    preset_password: str | None = None
+    # 导入配对文件：候选记录先验证连接，成功才写保险库（失败不覆盖旧配对）
+    candidate_pairing: bytes | None = None
+    # 目标应用：Seal 官方包（全链含交接）或用户上传包（不交接）
+    app_id: str = ""
+    app_source: str = "seal"  # seal / upload
+    app_name: str = "Seal"
+    app_record: dict = field(default_factory=dict)
+    preset_ipa_path: Path | None = None
     # pair
     session: Any = None
     pairing_record: Any = None
@@ -140,6 +160,10 @@ class Context:
     bootstrap_url: str = ""
     record: dict = field(default_factory=dict)
 
+    @property
+    def is_seal(self) -> bool:
+        return self.app_source == "seal"
+
     def event(self, step: str, status: str, message: str = "", progress=None) -> None:
         _log(f"[{step}] {status} {message}".rstrip())
         self.callbacks.on_event(Event(step, status, message, progress))
@@ -169,6 +193,21 @@ class InstallResult:
     version: str
     expires: int
     profile_only: bool = False
+    app_id: str = ""
+    app_name: str = ""
+    team_id: str = ""
+    cert_serial: str = ""
+
+
+#: 各模式实际执行的步骤。pair/login/check 是「我的」页独立入口，
+#: 只跑对应步，不装应用。
+MODE_STEPS: dict[str, tuple[str, ...]] = {
+    "install": STEP_IDS,
+    "refresh": STEP_IDS,
+    "pair": ("doctor", "pair"),
+    "login": ("login",),
+    "check": ("doctor",),
+}
 
 
 class Installer:
@@ -187,13 +226,18 @@ class Installer:
         self.core: Core = core or VendorCore()
 
     def run(
-        self, mode: str = "install", cancelled: threading.Event | None = None
+        self,
+        mode: str = "install",
+        cancelled: threading.Event | None = None,
+        app: Any = None,
+        options: dict | None = None,
     ) -> InstallResult:
-        if mode not in ("install", "refresh"):
+        if mode not in MODE_STEPS:
             raise ConfigError(f"未知模式：{mode}")
         if self.vault is None:
             raise ConfigError("保险库未解锁：先设置或输入保险库口令。")
-        if mode == "install" and not self.config.manifest_configured:
+        is_seal = app is None or getattr(app, "source", "seal") == "seal"
+        if mode == "install" and is_seal and not self.config.manifest_configured:
             raise ConfigError(
                 "发布清单尚未配置（清单地址或发布公钥缺失），已停止。"
                 "没有签名信任链时不会让用户输入 Apple ID 密码。"
@@ -205,11 +249,34 @@ class Installer:
             mode=mode,
             cancelled=cancelled or threading.Event(),
         )
+        if options:
+            ctx.force_pair = bool(options.get("force_pair"))
+            ctx.force_login = bool(options.get("force_login"))
+            ctx.preset_email = str(options.get("email") or "")
+            ctx.preset_password = options.get("password") or None
+            candidate = options.get("candidate_pairing")
+            ctx.candidate_pairing = bytes(candidate) if candidate else None
+            # 密码/候选配对只在内存里过一手，调用方字典立即清空引用
+            options["password"] = None
+            options["candidate_pairing"] = None
+        if app is not None:
+            ctx.app_id = str(getattr(app, "id", "") or "")
+            ctx.app_source = str(getattr(app, "source", "seal") or "seal")
+            ctx.app_name = str(getattr(app, "name", "Seal") or "Seal")
+            ctx.app_record = {
+                "signed_id": getattr(app, "signed_id", ""),
+                "team_id": getattr(app, "team_id", ""),
+                "cert_serial": getattr(app, "cert_serial", ""),
+                "expires": getattr(app, "expires", 0),
+                "version": getattr(app, "version", ""),
+            }
+            preset = getattr(app, "ipa_path", None)
+            ctx.preset_ipa_path = Path(preset) if preset else None
         ctx.record = secret_store.vault_get_json(
             self.vault, secret_store.INSTALLER_RECORD
         ) or {}
         try:
-            for step_id in STEP_IDS:
+            for step_id in MODE_STEPS[mode]:
                 ctx.check_cancelled(step_id)
                 if ctx.profile_refreshed and step_id in (
                     "sign",
@@ -218,11 +285,14 @@ class Installer:
                 ):
                     ctx.event(step_id, "skipped", "描述文件已刷新，无需重新签名安装")
                     continue
+                if not ctx.is_seal and step_id in ("handoff", "open"):
+                    ctx.event(step_id, "skipped", "上传的应用不需要交接")
+                    continue
                 if ctx.download_skipped and step_id == "sign":
                     raise StepError(
                         "sign",
-                        "没有可用的 Seal 安装包且描述文件刷新未成功，"
-                        "需要发布清单配置后完整重装。",
+                        "没有可用的安装包且描述文件刷新未成功，"
+                        "请重新上传安装包后完整重装。",
                         retryable=False,
                     )
                 ctx.event(step_id, "start")
@@ -234,18 +304,39 @@ class Installer:
                     raise StepError(step_id, _friendly(step_id, exc)) from exc
                 ctx.check_cancelled(step_id)
                 ctx.event(step_id, "done")
+            version = (
+                ctx.release.version
+                if ctx.release
+                else (
+                    ctx.package.main.version
+                    if ctx.package
+                    else str(ctx.record.get("version") or "")
+                )
+            )
+            if mode == "pair":
+                ctx.app_name = ctx.device_name or "本机"
+            elif mode == "login":
+                ctx.app_name = bootstrap_package.mask_email(ctx.email) if ctx.email else "Apple ID"
             return InstallResult(
                 mode=mode,
                 main_id=ctx.main_id or str(ctx.record.get("main_id") or ""),
-                version=ctx.release.version if ctx.release else str(ctx.record.get("version") or ""),
+                version=version,
                 expires=ctx.expires or ctx.profile_expires,
                 profile_only=ctx.profile_refreshed,
+                app_id=ctx.app_id,
+                app_name=ctx.app_name,
+                team_id=str(getattr(ctx.team, "id", "") or ctx.record.get("team_id") or ""),
+                cert_serial=str(
+                    getattr(ctx.cert, "serial", "") or ctx.record.get("cert_serial") or ""
+                ),
             )
         except StepError as exc:
             ctx.event(exc.step or mode, "failed", exc.message)
             raise
         finally:
             ctx.password = None
+            ctx.preset_password = None
+            ctx.candidate_pairing = None
             try:
                 self.core.close(ctx)
             except Exception:
@@ -282,6 +373,94 @@ def _log(text: str) -> None:
         pass
 
 
+#: 新配对（设置里点 Pair with Seal Installer）需要 iOS 27+；
+#: 已有配对记录（已配对/导入）时 17.4 起走同一设备会话路径，不拦。
+NEW_PAIRING_MIN_IOS = (27,)
+
+
+def _ios_version_key(version: str) -> tuple[int, ...] | None:
+    parts = str(version or "").strip().split(".")
+    if not parts or not all(part.isdigit() for part in parts):
+        return None
+    return tuple(int(part) for part in parts)
+
+
+def new_pairing_supported(ios_version: str) -> bool:
+    """能否在这台设备上新配对。版本读不到时放行尝试，不误挡。"""
+    key = _ios_version_key(ios_version)
+    if key is None:
+        return True
+    return key >= NEW_PAIRING_MIN_IOS
+
+
+def darwin_to_ios_major(darwin_major: int) -> int:
+    """Darwin 内核大版本 → iOS 大版本（vendor ashell.ios_version 同映射）。
+
+    依据：Darwin 23=iOS 17、24=iOS 18；苹果跳过 19–25 编号后
+    Darwin 25=iOS 26、26=iOS 27，故 25 起 +1、之前 -6。
+    主探测走 SystemVersion.plist 的 ProductVersion，Darwin 只是兜底。
+    """
+    return darwin_major + 1 if darwin_major >= 25 else darwin_major - 6
+
+
+def pairing_route(ios_version: str) -> str:
+    """按系统版本选配对路线：broadcast / import / both。
+
+    iOS 27+ 广播配对；27 以下注定广播不了，直接走导入配对文件；
+    版本探测不到时两个入口都呈现，不误判堵死用户。
+    """
+    key = _ios_version_key(ios_version)
+    if key is None:
+        return "both"
+    return "broadcast" if key >= NEW_PAIRING_MIN_IOS else "import"
+
+MAX_PAIRING_FILE_BYTES = 1024 * 1024
+
+
+def parse_pairing_file(data: bytes) -> bytes:
+    """校验导入的配对文件，返回规范化 XML；格式不对抛 ValueError（人话）。
+
+    支持 RemotePairing 格式 plist（XML/二进制）：public_key/private_key
+    各 32 字节、identifier 字符串，alt_irk 可选 16 字节，peer_* 可选。
+    Seal 导出的 .mobiledevicepairing 与 SideStore/StikDebug 导入的是
+    同一种。旧式 lockdown 配对文件（HostPrivateKey 等）连不上现在的
+    设备服务，明确拒绝而不是存进去装成功。
+    """
+    if not data:
+        raise ValueError("配对文件是空的。")
+    if len(data) > MAX_PAIRING_FILE_BYTES:
+        raise ValueError("配对文件太大了（上限 1 MB），这不像配对文件。")
+    try:
+        parsed = plistlib.loads(data)
+    except Exception:
+        raise ValueError("这个文件不是配对文件（读不出配对记录）。") from None
+    if not isinstance(parsed, dict):
+        raise ValueError("这个文件不是配对文件（读不出配对记录）。")
+    if "HostPrivateKey" in parsed or "HostID" in parsed:
+        raise ValueError(
+            "这是旧式配对文件，连不上现在的设备服务。"
+            "请导出 Seal 的配对文件，或直接在这里重新配对。"
+        )
+    for key in ("public_key", "private_key"):
+        value = parsed.get(key)
+        if not isinstance(value, (bytes, bytearray)) or len(value) != 32:
+            raise ValueError(f"配对文件缺 {key} 或长度不对，不是有效的配对文件。")
+    identifier = parsed.get("identifier")
+    if not isinstance(identifier, str) or not identifier.strip():
+        raise ValueError("配对文件缺 identifier，不是有效的配对文件。")
+    alt_irk = parsed.get("alt_irk")
+    if alt_irk is not None and (
+        not isinstance(alt_irk, (bytes, bytearray)) or len(alt_irk) != 16
+    ):
+        raise ValueError("配对文件的 alt_irk 长度不对，不是有效的配对文件。")
+    from .vendor.baristore.pairing import identity
+
+    record = identity.PairingRecord.from_bytes(data)
+    if record is None:
+        raise ValueError("配对文件的公钥和私钥对不上，不是有效的配对文件。")
+    return record.to_xml()
+
+
 class VendorCore:
     """用 vendor 下层核心实现每一步；秘密经 secret_store 守卫进保险库。"""
 
@@ -315,6 +494,10 @@ class VendorCore:
                 + (f"（{result.fix}）" if result.fix and result.status != "ok" else ""),
             )
         if has_failure(results):
+            if ctx.mode == "check":
+                # 检查设备连接：结果逐项已发给页面，不算流程失败。
+                ctx.event("doctor", "info", "有项目未通过，按上面的提示处理。")
+                return
             raise StepError(
                 "doctor",
                 "环境检查未通过：\n" + render(results),
@@ -331,18 +514,30 @@ class VendorCore:
             route_error = session_mod.route()
             if route_error:
                 raise StepError("pair", _route_message(route_error))
+            if ctx.candidate_pairing:
+                # 导入配对文件：先真实连一次，成功才存；失败旧配对原样保留。
+                candidate = identity.PairingRecord.from_bytes(ctx.candidate_pairing)
+                if candidate is None:
+                    raise StepError("pair", "配对文件格式不对，导入已取消，原有配对没有动。")
+                ctx.event("pair", "progress", "正在验证导入的配对文件能不能连上这台设备…")
+                self._open_session(ctx, candidate)
+                ctx.vault.set(secret_store.PAIRING_RECORD, candidate.to_xml())
+                ctx.pairing_record = candidate
+                ctx.event("pair", "info", "导入的配对文件验证通过，已保存。")
+                return
             raw = ctx.vault.get(secret_store.PAIRING_RECORD)
             record = identity.PairingRecord.from_bytes(raw) if raw else None
             if raw and record is None:
                 ctx.event("pair", "info", "保险库里的配对记录不可读，重新配对")
                 ctx.vault.delete(secret_store.PAIRING_RECORD)
-            if record is not None:
+                raw = None
+            if record is not None and not ctx.force_pair:
                 try:
                     self._open_session(ctx, record)
                     ctx.pairing_record = record
                     return
                 except StepError as exc:
-                    if "不再接受" not in exc.message and "not paired" not in exc.message:
+                    if "不匹配" not in exc.message and "not paired" not in exc.message:
                         raise
                     if not ctx.callbacks.ask_confirm(
                         "重新配对",
@@ -350,6 +545,18 @@ class VendorCore:
                     ):
                         raise CancelledError("pair")
                     ctx.vault.delete(secret_store.PAIRING_RECORD)
+            ios_version = (
+                ctx.config.ios_version or ctx.ios_version
+                or _device_ios_version() or ""
+            )
+            if not new_pairing_supported(ios_version):
+                raise StepError(
+                    "pair",
+                    f"这台设备是 iOS {ios_version}，新配对需要 iOS 27 或更高。"
+                    "低版本请在「我的 → 设备」导入配对文件，"
+                    "导入后安装和续签都能用。",
+                    retryable=False,
+                )
             ctx.event(
                 "pair",
                 "info",
@@ -371,9 +578,13 @@ class VendorCore:
                 elif kind == "paired":
                     ctx.event("pair", "progress", "配对成功，正在验证连接…")
 
+            old_raw = raw if ctx.force_pair else None
             try:
                 record = flow.run(on_event, ctx.cancelled)
             except flow.Failed as exc:
+                if old_raw:
+                    # 重新配对失败：旧配对恢复，不让用户两头落空。
+                    ctx.vault.set(secret_store.PAIRING_RECORD, old_raw)
                 if ctx.cancelled.is_set():
                     raise CancelledError("pair")
                 raise StepError("pair", _pair_message(str(exc))) from exc
@@ -393,7 +604,12 @@ class VendorCore:
             where = session_mod.endpoint(searching, True)
             session = session_mod.Session(record, where)
         except session_mod.NotPaired as exc:
-            raise StepError("pair", "这台设备不再接受旧配对记录，需要重新配对。") from exc
+            raise StepError(
+                "pair",
+                "配对文件与本机不匹配：这台设备不认这份配对记录。"
+                "确认导入的是这台设备的配对文件；"
+                "iOS 27 或更高也可以直接重新配对。",
+            ) from exc
         except session_mod.NoRoute as exc:
             raise StepError("pair", _route_message(str(exc))) from exc
         except Exception as exc:
@@ -423,17 +639,25 @@ class VendorCore:
 
     def login(self, ctx: Context) -> None:
         with self._guard(ctx):
-            if self._resume_session(ctx):
+            # 添加账号页重新登录/切换账号：跳过已存会话，成功后覆盖。
+            if not ctx.force_login and self._resume_session(ctx):
                 return
-            email = ctx.callbacks.ask_text("Apple ID 邮箱", False)
+            email = ctx.preset_email or ctx.callbacks.ask_text("Apple ID 邮箱", False)
             if not email or not email.strip():
                 raise CancelledError("login")
-            password = ctx.callbacks.ask_text("Apple ID 密码（只做 SRP 登录证明，不保存）", True)
+            password = ctx.preset_password or ctx.callbacks.ask_text(
+                "Apple ID 密码（只用来登录，不保存）", True
+            )
+            ctx.preset_password = None
             if not password:
                 raise CancelledError("login")
             ctx.email = email.strip()
             ctx.password = password
-            self._fresh_login(ctx, ctx.email, password)
+            try:
+                self._fresh_login(ctx, ctx.email, password)
+            finally:
+                ctx.password = None
+                password = ""
 
     def _resume_session(self, ctx: Context) -> bool:
         """用保险库里的会话续登；会话被 Apple 拒绝时返回 False 走密码登录。"""
@@ -509,12 +733,11 @@ class VendorCore:
                     continue
                 self._inject_anisette_identity(ctx, gs)
                 attempts += 1
-                host = server.removeprefix("https://")
                 ctx.event(
                     "login",
                     "progress",
-                    f"正在向 Apple 登录（anisette：{host}）"
-                    + (f"，第 {attempts} 次尝试" if attempts > 1 else ""),
+                    "正在向 Apple 登录…"
+                    + (f"（第 {attempts} 次尝试）" if attempts > 1 else ""),
                 )
                 try:
                     account = gsa.login_on(gs, email, password, ask)
@@ -568,7 +791,7 @@ class VendorCore:
                 return
         raise StepError(
             "login",
-            "Apple 登录失败：" + _redact_text(str(last) if last else "anisette 服务器无响应"),
+            "Apple 登录失败：" + _redact_text(str(last) if last else "登录服务无响应"),
         )
 
     def _save_session(self, ctx: Context) -> None:
@@ -620,6 +843,31 @@ class VendorCore:
     # -- download ----------------------------------------------------------
 
     def download(self, ctx: Context) -> None:
+        if not ctx.is_seal:
+            if ctx.preset_ipa_path is None or not ctx.preset_ipa_path.exists():
+                if ctx.mode == "refresh":
+                    ctx.download_skipped = True
+                    ctx.event(
+                        "download", "info",
+                        "安装包不在了，先尝试只刷新描述文件",
+                    )
+                    return
+                raise StepError(
+                    "download",
+                    "上传的安装包不在了，请重新上传。",
+                    retryable=False,
+                )
+            ctx.ipa_path = ctx.preset_ipa_path
+            try:
+                ctx.package = inspect_any_ipa(ctx.ipa_path)
+            except PackageError as exc:
+                raise StepError("download", str(exc), retryable=False) from exc
+            ctx.event(
+                "download",
+                "info",
+                f"{ctx.app_name} {ctx.package.main.version}，安装包已就绪",
+            )
+            return
         cache_dir = ctx.config.state_dir / "cache"
         if not ctx.config.manifest_configured:
             cached = self._cached_release(ctx, cache_dir)
@@ -641,7 +889,7 @@ class VendorCore:
             ctx.config.ios_version or ctx.ios_version or _device_ios_version() or ""
         )
         if not ios_version:
-            raise StepError("download", "读不到 iOS 版本，无法选择 Seal 版本。")
+            ctx.event("download", "info", "读不到 iOS 版本，按最高版本下载")
         try:
             release = select_release(parse_manifest(manifest), ios_version)
         except ManifestError as exc:
@@ -665,6 +913,7 @@ class VendorCore:
                 "ipa_sha256": release.sha256,
                 "ipa_size": release.size,
                 "ipa_filename": release.filename,
+                "min_ios": release.min_ios,
             }
         )
         self._save_record(ctx)
@@ -681,7 +930,7 @@ class VendorCore:
         release = SealRelease(
             version=str(record.get("version") or ""),
             build=int(record.get("build") or 0),
-            min_ios="27.0",
+            min_ios=str(record.get("min_ios") or "17.4"),
             size=size,
             sha256=sha256,
             urls=("https://cache.invalid/" + filename,),
@@ -731,7 +980,14 @@ class VendorCore:
             portal = portal_mod.Portal(ctx.gs, ctx.account)
             ctx.team = self._select_team(ctx, portal)
             team_id = ctx.team.id
-            ctx.main_id = seal_bundle_id(team_id)
+            if ctx.is_seal:
+                ctx.main_id = seal_bundle_id(team_id)
+            elif ctx.package is not None:
+                ctx.main_id = mapped_bundle_id(
+                    ctx.package.main.original_id, team_id
+                )
+            else:
+                ctx.main_id = str(ctx.app_record.get("signed_id") or "")
             try:
                 portal.ensure_device(team_id, ctx.udid, ctx.device_name)
             except Exception as exc:
@@ -747,14 +1003,14 @@ class VendorCore:
             if ctx.package is None:
                 raise StepError(
                     "portal",
-                    "描述文件刷新不成功，且没有 Seal 安装包可完整重装。"
-                    "配置发布清单后运行 seal install。",
+                    "描述文件刷新不成功，且没有安装包可完整重装。"
+                    + ("配置发布清单后运行 seal install。" if ctx.is_seal else "请重新上传安装包。"),
                     retryable=False,
                 )
 
             from .seal_package import independent_extension_dirs, mapped_ids
 
-            ids = mapped_ids(ctx.package, team_id)
+            ids = mapped_ids(ctx.package, team_id, seal=ctx.is_seal)
             ctx.ids = ids
             independent = independent_extension_dirs(ctx.package)
             own_dirs = [ctx.package.main.dir] + [
@@ -777,15 +1033,17 @@ class VendorCore:
                     )
                     raise StepError(
                         "portal",
-                        f"免费账号 App ID 名额不足：Seal 需要 {len(missing)} 个新的，"
+                        f"免费账号 App ID 名额不足：{ctx.app_name} 需要 {len(missing)} 个新的，"
                         f"只剩 {left} 个。下一个名额 {when} 释放，"
                         "或删掉不用的自签 App 后重试。安装器不会替你删 App、"
-                        "也不会借用别的 App 的 App ID（Seal 身份必须固定）。",
+                        "也不会借用别的 App 的 App ID（签名身份必须固定）。",
                         retryable=False,
                     )
-            names = {ctx.package.main.dir: "Seal"}
+            names = {ctx.package.main.dir: ctx.app_name}
             for ext in ctx.package.extensions:
-                names[ext.dir] = "Seal " + ext.original_id.rsplit(".", 1)[-1]
+                names[ext.dir] = (
+                    ctx.app_name + " " + ext.original_id.rsplit(".", 1)[-1]
+                )
             profiles: dict[str, tuple[bytes, ProfileInfo]] = {}
             app_id_identifiers: list[str] = []
             for directory in own_dirs:
@@ -802,6 +1060,10 @@ class VendorCore:
                         ) from exc
                     by_identifier[identifier] = app_id
                 app_id_identifiers.append(identifier)
+                if not ctx.is_seal and directory == ctx.package.main.dir:
+                    self._register_app_groups(
+                        ctx, portal, team_id, by_identifier, ids
+                    )
                 ctx.event("portal", "progress", f"获取描述文件：{identifier}")
                 try:
                     profile = portal.profile(team_id, app_id)
@@ -827,16 +1089,44 @@ class VendorCore:
             ctx.profiles = profiles
             ctx.app_id_identifiers = app_id_identifiers
             ctx.expires = min(info.expires for _, info in profiles.values())
-            ctx.record.update(
-                {
-                    "team_id": team_id,
-                    "team_name": ctx.team.name,
-                    "is_free_team": bool(getattr(ctx.team, "free", True)),
-                    "main_id": ctx.main_id,
-                    "cert_serial": ctx.cert.serial,
-                }
+            if ctx.is_seal:
+                ctx.record.update(
+                    {
+                        "team_id": team_id,
+                        "team_name": ctx.team.name,
+                        "is_free_team": bool(getattr(ctx.team, "free", True)),
+                        "main_id": ctx.main_id,
+                        "cert_serial": ctx.cert.serial,
+                    }
+                )
+                self._save_record(ctx)
+
+    def _register_app_groups(self, ctx, portal, team_id, by_identifier, ids) -> None:
+        """上传应用带 App Group 时尽量注册并绑定；失败只降级不阻断安装。"""
+        wanted = set()
+        for bundle in ctx.package.bundles:
+            groups = bundle.entitlements.get(
+                "com.apple.security.application-groups"
             )
-            self._save_record(ctx)
+            if isinstance(groups, list):
+                wanted.update(g for g in groups if isinstance(g, str))
+        if not wanted:
+            return
+        main_app_id = by_identifier.get(ids[ctx.package.main.dir])
+        if main_app_id is None:
+            return
+        mapped_group = "group." + ctx.main_id
+        try:
+            group_id = portal.group_id(team_id, mapped_group)
+            if group_id and portal.assign_group(team_id, main_app_id, group_id):
+                ctx.event("portal", "info", "已为这个应用准备共享容器")
+            else:
+                ctx.event(
+                    "portal", "info",
+                    "这个账号开不了共享容器，应用内共享功能可能不可用",
+                )
+        except Exception as exc:
+            _log("portal: app group failed: %s" % _redact_text(str(exc)))
 
     def _select_team(self, ctx: Context, portal: Any) -> Any:
         try:
@@ -857,7 +1147,7 @@ class VendorCore:
             f"{t.name}（{'免费' if t.free else t.kind or '付费'}）" for t in teams
         ]
         pick = ctx.callbacks.ask_choice(
-            "选择 Team", "用哪个 Team 签名 Seal？选定后固定使用，换 Team 会变成另一个 App。", labels
+            "选择 Team", "用哪个 Team 签名？选定后固定使用，换 Team 会变成另一个 App。", labels
         )
         if pick not in labels:
             raise CancelledError("portal")
@@ -980,11 +1270,19 @@ class VendorCore:
         from .vendor.baristore.device import services
         from .seal_package import validate_profile
 
-        record = ctx.record
+        if ctx.is_seal:
+            record = ctx.record
+            saved_main = record.get("main_id")
+            saved_serial = record.get("cert_serial")
+            saved_team = record.get("team_id")
+        else:
+            saved_main = ctx.app_record.get("signed_id")
+            saved_serial = ctx.app_record.get("cert_serial")
+            saved_team = ctx.app_record.get("team_id")
         if (
-            record.get("main_id") != ctx.main_id
-            or record.get("cert_serial") != ctx.cert.serial
-            or record.get("team_id") != ctx.team.id
+            saved_main != ctx.main_id
+            or saved_serial != ctx.cert.serial
+            or saved_team != ctx.team.id
         ):
             return False
         try:
@@ -1021,12 +1319,13 @@ class VendorCore:
         ctx.profile_refreshed = True
         ctx.profile_expires = info.expires
         ctx.expires = info.expires
-        ctx.record["expires"] = info.expires
-        self._save_record(ctx)
+        if ctx.is_seal:
+            ctx.record["expires"] = info.expires
+            self._save_record(ctx)
         ctx.event(
             "portal",
             "info",
-            "描述文件已刷新，Seal 可继续使用到 "
+            f"描述文件已刷新，{ctx.app_name} 可继续使用到 "
             + time.strftime("%Y-%m-%d", time.localtime(info.expires)),
         )
         return True
@@ -1034,16 +1333,18 @@ class VendorCore:
     # -- sign --------------------------------------------------------------
 
     def sign(self, ctx: Context) -> None:
-        from .seal_package import sign_seal_ipa
+        from .seal_package import sign_ipa
 
-        if ctx.package is None or ctx.release is None:
-            raise StepError("sign", "没有已校验的 Seal 安装包。", retryable=False)
-        # 签名前再次校验下载文件未被替换。
-        try:
-            verify_file(ctx.package.path, ctx.release)
-        except ManifestError as exc:
-            raise StepError("sign", str(exc), retryable=False) from exc
-        out_path = ctx.config.state_dir / "work" / "Seal-signed.ipa"
+        if ctx.package is None or (ctx.is_seal and ctx.release is None):
+            raise StepError("sign", "没有已校验的安装包。", retryable=False)
+        if ctx.is_seal and ctx.release is not None:
+            # 签名前再次校验下载文件未被替换。
+            try:
+                verify_file(ctx.package.path, ctx.release)
+            except ManifestError as exc:
+                raise StepError("sign", str(exc), retryable=False) from exc
+        out_name = "Seal-signed.ipa" if ctx.is_seal else "app-signed.ipa"
+        out_path = ctx.config.state_dir / "work" / out_name
         ctx.signed_path = out_path
 
         def progress(done, total):
@@ -1051,7 +1352,7 @@ class VendorCore:
             ctx.event("sign", "progress", f"签名中 {done}/{total}", pct)
 
         try:
-            result = sign_seal_ipa(
+            result = sign_ipa(
                 ctx.package,
                 team_id=ctx.team.id,
                 cert_der=ctx.cert.der,
@@ -1059,6 +1360,7 @@ class VendorCore:
                 profiles=ctx.profiles,
                 out_path=out_path,
                 progress=progress,
+                seal=ctx.is_seal,
             )
         except PackageError as exc:
             raise StepError("sign", str(exc)) from exc
@@ -1094,17 +1396,18 @@ class VendorCore:
                 a.get("CFBundleIdentifier") == ctx.main_id for a in installed
             ):
                 raise StepError(
-                    "install", "安装完成但设备上找不到 Seal，请重试或看日志。"
+                    "install", f"安装完成但设备上找不到 {ctx.app_name}，请重试或看日志。"
                 )
-        ctx.record.update(
-            {
-                "main_id": ctx.main_id,
-                "ids": ctx.ids,
-                "expires": ctx.expires,
-                "installed_at": int(time.time()),
-            }
-        )
-        self._save_record(ctx)
+        if ctx.is_seal:
+            ctx.record.update(
+                {
+                    "main_id": ctx.main_id,
+                    "ids": ctx.ids,
+                    "expires": ctx.expires,
+                    "installed_at": int(time.time()),
+                }
+            )
+            self._save_record(ctx)
 
     def _check_app_slots(self, ctx: Context, services: Any) -> None:
         if not getattr(ctx.team, "free", True):
@@ -1273,11 +1576,21 @@ class VendorCore:
 
 
 def _route_message(error: str) -> str:
+    """连接失败分清原因：回环没开 / 没 Wi-Fi / 设备服务没响应。"""
     text = str(error)
-    if "Wi-Fi" in text or "wifi" in text.lower():
+    lowered = text.lower()
+    if "loopback vpn is not connected" in lowered or "connect the loopback" in lowered:
+        return "回环没开：打开 Clash Mi 回环配置或 LocalDevVPN 后重试。"
+    if "no connection to the device" in lowered:
+        return "连不上这台设备：确认 Wi-Fi 已连、回环 VPN 已打开，再重试。"
+    if "pairing service does not answer" in lowered:
+        return "设备配对服务没响应：重启这台设备后再试。"
+    if "stopped answering" in lowered:
+        return "设备没响应了：把回环 VPN 关掉再打开，然后重试。"
+    if "wi-fi" in lowered or "wifi" in lowered:
         return "没有连 Wi-Fi：连接 Wi-Fi 后重试（蜂窝网络下设备服务不可达）。"
-    if "VPN" in text or "loopback" in text.lower():
-        return "回环 VPN 没连上：打开 Clash Mi 回环配置或 LocalDevVPN 后重试。"
+    if "vpn" in lowered or "loopback" in lowered:
+        return "回环没开：打开 Clash Mi 回环配置或 LocalDevVPN 后重试。"
     return _redact_text(text)
 
 

@@ -43,19 +43,25 @@ QUESTION_TIMEOUT = 10 * 60  # 提问等待上限（秒），配对等待与此�
 MAX_BODY = 16 * 1024
 MAX_LOG_LINES = 200
 MAX_MESSAGES = 80
-ALLOWED_ACTIONS = frozenset({"start", "answer", "cancel", "quit"})
+ALLOWED_ACTIONS = frozenset({
+    "start", "answer", "cancel", "quit",
+    "install_app", "refresh_app", "refresh_all", "delete_app",
+    "pair_only", "login_only", "check_connection",
+})
+RUN_MODES = ("install", "refresh", "pair", "login", "check")
 COOKIE_NAME = "seal_session"
 
 _STEP_TITLES = {step.step_id: step.title for step in INSTALL_STEPS}
 _STEP_FIXES = {
     "doctor": "按提示打开 Wi-Fi 与回环 VPN（Clash Mi / LocalDevVPN），再重试。",
-    "pair": "确认已开开发者模式、Wi-Fi 与回环 VPN 都通，再重新配对。",
+    "pair": "确认已开开发者模式、Wi-Fi 与回环 VPN 都通，再重新配对；"
+            "iOS 27 以下不能新配对，去「我的 → 设备」导入配对文件。",
     "login": "确认 Apple ID 与密码无误；双重认证码过期就重新获取，不要反复试密码。",
     "download": "检查网络后重试；校验失败的包不会被使用。",
     "portal": "证书或 App ID 名额不足时，按页面提示选择处理方式，安装器不会自动撤销。",
     "sign": "重新运行安装；签名失败不会动已装好的 Seal。",
     "install": "免费名额已满时先删掉一个不用的自签 App，再重试。",
-    "handoff": "Seal 已装好；回到 a-Shell mini 再运行一次 seal refresh 补交接。",
+    "handoff": "Seal 已装好；回到这里点 Seal 续签一次补交接。",
     "open": "在桌面手动点 Seal 图标打开。",
     "config": "发布清单未配置时不会索要 Apple ID 密码，等待新版安装器。",
 }
@@ -140,6 +146,9 @@ class GuideBridge:
         self._result: dict | None = None
         self._error: dict | None = None
         self._started_at = 0.0
+        self.running_app_id = ""
+        self.running_app_name = ""
+        self.extra_provider = None  # () -> dict，应用列表/账号状态
 
     # ---------- 状态 ----------
 
@@ -148,11 +157,13 @@ class GuideBridge:
         with self._lock:
             return self._phase
 
-    def begin(self, mode: str) -> bool:
+    def begin(self, mode: str, app_id: str = "", app_name: str = "") -> bool:
         with self._lock:
             if self._phase == "running":
                 return False
             self.mode = mode
+            self.running_app_id = app_id
+            self.running_app_name = app_name
             self.cancelled = threading.Event()
             self._phase = "running"
             self._current_step = ""
@@ -171,6 +182,8 @@ class GuideBridge:
     def finish(self, result: Any) -> None:
         with self._lock:
             self._phase = "done"
+            self.running_app_id = ""
+            self.running_app_name = ""
             self._pairing = None
             self._question = None
             self._result = _result_snapshot(result)
@@ -178,6 +191,8 @@ class GuideBridge:
     def fail(self, step: str, message: str, *, cancelled: bool = False) -> None:
         with self._lock:
             self._phase = "cancelled" if cancelled else "failed"
+            self.running_app_id = ""
+            self.running_app_name = ""
             self._pairing = None
             self._question = None
             self._error = {
@@ -218,7 +233,22 @@ class GuideBridge:
                 "error": dict(self._error) if self._error else None,
                 "can_start": self._phase != "running",
                 "can_cancel": self._phase == "running",
+                "running_app_id": self.running_app_id,
+                "running_app_name": self.running_app_name,
+                **self._extra(),
             }
+
+    def _extra(self) -> dict:
+        if self.extra_provider is None:
+            return {"apps": {"pending": [], "installed": []}, "account": {}}
+        try:
+            extra = self.extra_provider() or {}
+        except Exception:
+            extra = {}
+        return {
+            "apps": extra.get("apps") or {"pending": [], "installed": []},
+            "account": extra.get("account") or {},
+        }
 
     # ---------- 编排回调 ----------
 
@@ -304,7 +334,30 @@ class GuideBridge:
 
     def _ask_code(self, message: str,
                   options: list[tuple[str, str]]) -> str | None:
-        pairs = [(str(value), str(label)) for value, label in options]
+        # vendor 双重认证文案是英文，页面上翻成人话（尾号保留）。
+        text = str(message)
+        text = text.replace(
+            "Enter the code Apple sent to your Apple devices.",
+            "输入 Apple 发到你其他 Apple 设备上的验证码。")
+        text = re.sub(
+            r"Enter the code Apple texted to (.+?)\.",
+            r"输入 Apple 短信发到 \1 的验证码。", text)
+        text = re.sub(
+            r"Apple is calling (.+?): enter the code it reads out\.",
+            r"Apple 正在拨打 \1，输入电话里读出的验证码。", text)
+        text = re.sub(
+            r"Apple did not send it that way \((.+?)\): choose another\.",
+            r"刚才那种方式没发出去（\1），换一种。", text)
+        pairs = []
+        for value, label in options:
+            shown = str(label)
+            shown = re.sub(r"^Text (.+)$", r"短信发到 \1", shown)
+            shown = re.sub(r"^Call (.+)$", r"电话拨打 \1", shown)
+            shown = shown.replace(
+                "Send it to my Apple devices", "发到我的 Apple 设备")
+            shown = shown.replace("Send the code again", "重新发送验证码")
+            pairs.append((str(value), shown))
+        message = text
         answer = self._ask(
             _Question("code", "双重认证", message, options=pairs)
         )
@@ -366,6 +419,9 @@ def _result_snapshot(result: Any) -> dict:
     expires = data.get("expires") or 0
     return {
         "mode": str(data.get("mode") or ""),
+        "app_name": redact_text(
+            data.get("app_name") or getattr(result, "app_name", "") or ""
+        ),
         "version": redact_text(data.get("version") or ""),
         "expires": int(expires) if isinstance(expires, (int, float)) else 0,
         "profile_only": bool(data.get("profile_only")),
@@ -430,11 +486,15 @@ class GuideServer:
         *,
         log_provider: LogProvider | None = None,
         port: int = 0,
+        app_service: Any = None,
     ):
         if mode not in ("install", "refresh"):
             raise ValueError(f"未知模式：{mode}")
         self.runner = runner
+        self.app_service = app_service
         self.bridge = GuideBridge(mode)
+        if app_service is not None:
+            self.bridge.extra_provider = app_service.snapshot_extra
         self.log_provider = log_provider or (lambda: default_log_lines())
         self._requested_port = port
         self.port = port
@@ -601,28 +661,114 @@ class GuideServer:
 
     # ---------- 动作 ----------
 
-    def _start_run(self, mode: str) -> bool:
-        if mode not in ("install", "refresh"):
+    def _call_runner(self, mode, callbacks, cancelled, app, options=None):
+        import inspect
+
+        try:
+            params = inspect.signature(self.runner).parameters
+            variadic = any(
+                p.kind == inspect.Parameter.VAR_POSITIONAL
+                for p in params.values()
+            )
+            accepts_app = len(params) >= 4 or variadic
+            accepts_options = len(params) >= 5 or variadic
+        except (TypeError, ValueError):
+            accepts_app = app is not None
+            accepts_options = options is not None
+        if accepts_options:
+            return self.runner(mode, callbacks, cancelled, app, options)
+        if accepts_app:
+            return self.runner(mode, callbacks, cancelled, app)
+        return self.runner(mode, callbacks, cancelled)
+
+    def _start_run(self, mode: str, app: Any = None,
+                   options: dict | None = None) -> bool:
+        return self._start_queue([(mode, app, options)])
+
+    def _start_queue(self, jobs: list) -> bool:
+        jobs = [
+            (job[0], job[1] if len(job) > 1 else None,
+             job[2] if len(job) > 2 else None)
+            for job in jobs
+        ]
+        if not jobs or any(m not in RUN_MODES for m, _a, _o in jobs):
             return False
-        if not self.bridge.begin(mode):
+        first_mode, first_app, _first_options = jobs[0]
+        if not self.bridge.begin(
+            first_mode,
+            str(getattr(first_app, "id", "") or ""),
+            str(getattr(first_app, "name", "") or ""),
+        ):
             return False
         cancelled = self.bridge.cancelled
         callbacks = self.bridge.callbacks()
 
         def run() -> None:
-            try:
-                result = self.runner(mode, callbacks, cancelled)
-            except CancelledError as exc:
-                self.bridge.fail(exc.step or mode, exc.message, cancelled=True)
-            except StepError as exc:
-                self.bridge.fail(exc.step or mode, exc.message)
-            except Exception as exc:  # 不把异常原文（含秘密）给页面
-                self.bridge.fail(mode, f"安装失败：{redact_text(exc)}")
-            else:
+            failures: list[str] = []
+            last_result = None
+            for job_mode, job_app, job_options in jobs:
                 if cancelled.is_set():
-                    self.bridge.fail(mode, "已取消。", cancelled=True)
-                else:
-                    self.bridge.finish(result)
+                    break
+                if len(jobs) > 1:
+                    # 续签全部：逐个跑，单个失败不挡后面的。
+                    self.bridge.mode = job_mode
+                    self.bridge.running_app_id = str(
+                        getattr(job_app, "id", "") or ""
+                    )
+                    self.bridge.running_app_name = str(
+                        getattr(job_app, "name", "") or ""
+                    )
+                    with self.bridge._lock:
+                        self.bridge._steps = {
+                            step.step_id: {
+                                "status": "pending",
+                                "message": "",
+                                "progress": None,
+                            }
+                            for step in INSTALL_STEPS
+                        }
+                try:
+                    result = self._call_runner(
+                        job_mode, callbacks, cancelled, job_app, job_options
+                    )
+                except CancelledError as exc:
+                    self.bridge.fail(
+                        exc.step or job_mode, exc.message, cancelled=True
+                    )
+                    return
+                except StepError as exc:
+                    if len(jobs) == 1:
+                        self.bridge.fail(exc.step or job_mode, exc.message)
+                        return
+                    failures.append(
+                        f"{getattr(job_app, 'name', '应用')}：{exc.message}"
+                    )
+                    continue
+                except Exception as exc:  # 不把异常原文（含秘密）给页面
+                    if len(jobs) == 1:
+                        self.bridge.fail(
+                            job_mode, f"安装失败：{redact_text(exc)}"
+                        )
+                        return
+                    failures.append(
+                        f"{getattr(job_app, 'name', '应用')}：{redact_text(exc)}"
+                    )
+                    continue
+                last_result = result
+                if self.app_service is not None and job_app is not None:
+                    try:
+                        self.app_service.on_installed(job_app, result)
+                    except Exception:
+                        pass
+            if cancelled.is_set():
+                self.bridge.fail(first_mode, "已取消。", cancelled=True)
+            elif failures:
+                self.bridge.fail(
+                    first_mode,
+                    "有应用没续签成功：" + "；".join(failures),
+                )
+            else:
+                self.bridge.finish(last_result)
 
         self._runner_thread = threading.Thread(
             target=run, name="seal-guide-runner", daemon=True
@@ -638,6 +784,59 @@ class GuideServer:
             mode = payload.get("mode") or self.bridge.mode
             if not isinstance(mode, str) or not self._start_run(mode):
                 return 409, {"ok": False, "error": "安装正在进行或模式无效"}
+            return 200, {"ok": True}
+        if action in ("install_app", "refresh_app", "refresh_all", "delete_app"):
+            if self.app_service is None:
+                return 400, {"ok": False, "error": "应用列表未就绪"}
+            if action == "refresh_all":
+                jobs = self.app_service.refresh_jobs()
+                if not jobs:
+                    return 409, {"ok": False, "error": "没有已安装应用可续签"}
+                if not self._start_queue(jobs):
+                    return 409, {"ok": False, "error": "正在运行中"}
+                return 200, {"ok": True}
+            app_id = payload.get("app_id")
+            if not isinstance(app_id, str) or not app_id:
+                return 400, {"ok": False, "error": "缺少应用"}
+            if action == "delete_app":
+                which = payload.get("which")
+                if which not in ("pending", "installed"):
+                    return 400, {"ok": False, "error": "删除类型无效"}
+                if self.bridge.phase == "running":
+                    return 409, {"ok": False, "error": "运行中不能删除"}
+                if not self.app_service.delete(app_id, which):
+                    return 409, {"ok": False, "error": "这个记录删不掉"}
+                return 200, {"ok": True}
+            mode = "install" if action == "install_app" else "refresh"
+            app = self.app_service.prepare(app_id, mode)
+            if app is None:
+                return 409, {"ok": False, "error": "应用不存在或安装包不在了"}
+            if not self._start_run(mode, app):
+                return 409, {"ok": False, "error": "正在运行中"}
+            return 200, {"ok": True}
+        if action == "pair_only":
+            force = payload.get("force") is True
+            if not self._start_run("pair", options={"force_pair": force}):
+                return 409, {"ok": False, "error": "正在运行中，等当前任务结束"}
+            return 200, {"ok": True}
+        if action == "check_connection":
+            if not self._start_run("check"):
+                return 409, {"ok": False, "error": "正在运行中，等当前任务结束"}
+            return 200, {"ok": True}
+        if action == "login_only":
+            email = payload.get("email")
+            password = payload.get("password")
+            if not isinstance(email, str) or not email.strip() or len(email) > 254:
+                return 400, {"ok": False, "error": "请输入 Apple ID 邮箱或手机号"}
+            if not isinstance(password, str) or not password or len(password) > 512:
+                return 400, {"ok": False, "error": "请输入密码"}
+            # 重新登录/切换账号：跳过已存会话，成功后覆盖；密码只进内存。
+            if not self._start_run("login", options={
+                "force_login": True,
+                "email": email.strip(),
+                "password": password,
+            }):
+                return 409, {"ok": False, "error": "正在运行中，等当前任务结束"}
             return 200, {"ok": True}
         if action == "answer":
             question_id = payload.get("question_id")
@@ -813,6 +1012,15 @@ def _make_handler(guide: GuideServer) -> type[BaseHTTPRequestHandler]:
                     "csrf": guide._csrf_token,
                 })
                 return
+            if path == "/api/upload":
+                self._handle_upload()
+                return
+            if path == "/api/export-pairing":
+                self._handle_export_pairing()
+                return
+            if path == "/api/import-pairing":
+                self._handle_import_pairing()
+                return
             if path != "/api/action":
                 self._error(404, "不存在")
                 return
@@ -852,6 +1060,191 @@ def _make_handler(guide: GuideServer) -> type[BaseHTTPRequestHandler]:
             status, data = guide.handle_action(payload)
             self._json(status, data)
 
+        def _post_auth_ok(self) -> bool:
+            """状态变更 POST 的统一校验：会话/Origin/自定义头/CSRF。"""
+            if not self._session_ok():
+                self._error(401, "会话无效，请重新运行 seal install")
+                return False
+            if not self._origin_ok():
+                self._error(403, "Origin 不允许")
+                return False
+            if self.headers.get("X-Seal-Request") != "1":
+                self._error(403, "缺少自定义请求头")
+                return False
+            if not guide._check_csrf(self.headers.get("X-Seal-CSRF")):
+                self._error(403, "CSRF 校验失败")
+                return False
+            return True
+
+        def _read_json_body(self) -> dict | None:
+            try:
+                length = int(self.headers.get("Content-Length") or "")
+            except ValueError:
+                self._error(400, "Content-Length 无效")
+                return None
+            if length < 0 or length > MAX_BODY:
+                self._error(413, "请求过大")
+                return None
+            raw = self.rfile.read(length) if length else b""
+            try:
+                payload = json.loads(raw.decode("utf-8") or "{}")
+            except (ValueError, UnicodeDecodeError):
+                self._error(400, "JSON 无效")
+                return None
+            if not isinstance(payload, dict):
+                self._error(400, "JSON 必须是对象")
+                return None
+            return payload
+
+        def _handle_export_pairing(self) -> None:
+            """导出配对文件（含私钥）：必须二次确认，警告在页面先讲清。"""
+            if not self._post_auth_ok():
+                return
+            payload = self._read_json_body()
+            if payload is None:
+                return
+            if payload.get("confirmed") is not True:
+                self._error(400, "导出前需要确认风险")
+                return
+            if guide.app_service is None:
+                self._error(400, "应用列表未就绪")
+                return
+            raw = guide.app_service.export_pairing()
+            if not raw:
+                self._error(409, "还没有配对记录，先配对再导出")
+                return
+            self._send(
+                200, raw, "application/octet-stream",
+                {"Content-Disposition":
+                 'attachment; filename="SealPairing.mobiledevicepairing"'},
+            )
+
+        def _handle_import_pairing(self) -> None:
+            """导入配对文件：原始字节，上限 1 MB，同上传通道校验。
+
+            解析通过后启动 pair 模式真实验证连接；验证成功才存保险库，
+            失败原有配对不动（见 orchestration candidate_pairing）。
+            """
+            from .orchestration import MAX_PAIRING_FILE_BYTES, parse_pairing_file
+
+            def reject(status: int, message: str) -> None:
+                self.close_connection = True
+                self._json(status, {"ok": False, "error": message},
+                           {"Connection": "close"})
+
+            if not self._session_ok():
+                reject(401, "会话无效，请重新运行 seal install")
+                return
+            if not self._origin_ok():
+                reject(403, "Origin 不允许")
+                return
+            if self.headers.get("X-Seal-Request") != "1":
+                reject(403, "缺少自定义请求头")
+                return
+            if not guide._check_csrf(self.headers.get("X-Seal-CSRF")):
+                reject(403, "CSRF 校验失败")
+                return
+            if guide.bridge.phase == "running":
+                reject(409, "运行中不能导入，等当前任务结束")
+                return
+            try:
+                length = int(self.headers.get("Content-Length") or "")
+            except ValueError:
+                reject(400, "Content-Length 无效")
+                return
+            if length <= 0:
+                reject(400, "文件是空的")
+                return
+            if length > MAX_PAIRING_FILE_BYTES:
+                reject(413, "配对文件太大了（上限 1 MB），这不像配对文件")
+                return
+            raw = self.rfile.read(length)
+            if len(raw) != length:
+                reject(400, "上传中断，请重试")
+                return
+            try:
+                candidate = parse_pairing_file(raw)
+            except ValueError as exc:
+                self._json(400, {"ok": False, "error": str(exc)})
+                return
+            if not guide._start_run(
+                "pair", options={"candidate_pairing": candidate}
+            ):
+                self._json(409, {"ok": False, "error": "正在运行中"})
+                return
+            self._json(200, {"ok": True, "verifying": True})
+
+        def _handle_upload(self) -> None:
+            """上传 IPA：原始字节流式写盘，不进内存；同 session/CSRF 校验。"""
+            from .apps import MAX_UPLOAD_BYTES
+
+            def reject(status: int, message: str) -> None:
+                # 没读完请求体就拒绝时关连接，避免污染 keep-alive。
+                self.close_connection = True
+                self._json(
+                    status,
+                    {"ok": False, "error": message},
+                    {"Connection": "close"},
+                )
+
+            if guide.app_service is None:
+                reject(400, "应用列表未就绪")
+                return
+            if not self._session_ok():
+                reject(401, "会话无效，请重新运行 seal install")
+                return
+            if not self._origin_ok():
+                reject(403, "Origin 不允许")
+                return
+            if self.headers.get("X-Seal-Request") != "1":
+                reject(403, "缺少自定义请求头")
+                return
+            if not guide._check_csrf(self.headers.get("X-Seal-CSRF")):
+                reject(403, "CSRF 校验失败")
+                return
+            if guide.bridge.phase == "running":
+                reject(409, "运行中不能上传，等当前任务结束")
+                return
+            try:
+                length = int(self.headers.get("Content-Length") or "")
+            except ValueError:
+                reject(400, "Content-Length 无效")
+                return
+            if length <= 0:
+                reject(400, "文件是空的")
+                return
+            if length > MAX_UPLOAD_BYTES:
+                reject(413, "文件太大了（上限 2 GB）")
+                return
+            try:
+                temp_path = guide.app_service.new_upload_temp()
+            except Exception:
+                reject(500, "存不下这个文件，检查剩余空间")
+                return
+            remaining = length
+            try:
+                with open(temp_path, "wb") as handle:
+                    while remaining > 0:
+                        chunk = self.rfile.read(min(1 << 20, remaining))
+                        if not chunk:
+                            raise OSError("上传中断")
+                        handle.write(chunk)
+                        remaining -= len(chunk)
+            except OSError:
+                try:
+                    temp_path.unlink()
+                except OSError:
+                    pass
+                self.close_connection = True
+                self._json(
+                    400,
+                    {"ok": False, "error": "上传中断，请重试"},
+                    {"Connection": "close"},
+                )
+                return
+            status, data = guide.app_service.accept_upload(temp_path)
+            self._json(status, data)
+
         def _method_not_allowed(self) -> None:
             self._error(405, "方法不允许")
 
@@ -872,13 +1265,17 @@ def serve(
     opener: Callable[[str], bool] | None = None,
     log_provider: LogProvider | None = None,
     port: int = 0,
+    app_service: Any = None,
 ) -> int:
     """启动页面并阻塞到用户点退出/完成；返回进程退出码语义。
 
     0 = 安装完成，1 = 失败，130 = 取消。打开页面失败时打印
     一次性地址让用户手动打开（地址只出现在这一次终端输出里）。
     """
-    guide = GuideServer(runner, mode, log_provider=log_provider, port=port)
+    guide = GuideServer(
+        runner, mode, log_provider=log_provider, port=port,
+        app_service=app_service,
+    )
     guide.start()
     try:
         if open_browser:
@@ -899,6 +1296,195 @@ def serve(
     return 1 if phase == "failed" else 0
 
 
+class AppService:
+    """页面应用列表的后端：登记表 + 保险库真实状态 + 上传接收。"""
+
+    def __init__(self, config: Any, vault: Any):
+        from .apps import AppRegistry
+
+        self.config = config
+        self.vault = vault
+        self.registry = AppRegistry(config.state_dir)
+        self._sync_seal_record()
+
+    def _installer_record(self) -> dict:
+        from . import secret_store
+
+        try:
+            return secret_store.vault_get_json(
+                self.vault, secret_store.INSTALLER_RECORD
+            ) or {}
+        except Exception:
+            return {}
+
+    def _sync_seal_record(self) -> None:
+        record = self._installer_record()
+        self.registry.ensure_seal_official(
+            version=str(record.get("version") or ""),
+            size=int(record.get("ipa_size") or 0),
+            installed_at=int(record.get("installed_at") or 0),
+            expires=int(record.get("expires") or 0),
+            signed_id=str(record.get("main_id") or ""),
+            team_id=str(record.get("team_id") or ""),
+            cert_serial=str(record.get("cert_serial") or ""),
+        )
+
+    def refresh_manifest_version(self) -> None:
+        """后台拉签名清单更新官方包版本/大小；失败保持原样并如实标注。"""
+        if not getattr(self.config, "manifest_configured", False):
+            return
+        try:
+            from .manifest import parse_manifest
+            from .orchestration import _fetch_text_restricted
+            from .release import verify_signed_manifest
+
+            record = self._installer_record()
+            min_sequence = max(
+                int(getattr(self.config, "min_manifest_sequence", 0) or 0),
+                int(record.get("manifest_sequence") or 0),
+            )
+            for url in self.config.manifest_urls:
+                try:
+                    text = _fetch_text_restricted(
+                        url, getattr(self.config, "manifest_timeout", 30.0)
+                    )
+                    manifest = verify_signed_manifest(
+                        text,
+                        self.config.release_public_key or b"",
+                        min_sequence,
+                    )
+                    releases = parse_manifest(manifest)
+                    latest = max(
+                        releases,
+                        key=lambda r: (
+                            tuple(int(x) for x in r.version.split(".")),
+                            r.build,
+                        ),
+                    )
+                    self.registry.ensure_seal_official(
+                        version=latest.version, size=latest.size
+                    )
+                    return
+                except Exception:
+                    continue
+        except Exception:
+            pass
+
+    def snapshot_extra(self) -> dict:
+        from . import secret_store
+
+        names: set[str] = set()
+        try:
+            names = set(self.vault.names())
+        except Exception:
+            names = set()
+        record = self._installer_record()
+        # 签名账户邮箱：用户自己的账号，只给本机会话页面显示抽屉字段，
+        # 不进日志（日志走 redact）。拿不到就空，页面显示「未登录」。
+        email = ""
+        if secret_store.APPLE_SESSION in names:
+            try:
+                session = secret_store.vault_get_json(
+                    self.vault, secret_store.APPLE_SESSION
+                ) or {}
+                email = str(session.get("email") or "")
+            except Exception:
+                email = ""
+        ios_version = str(getattr(self.config, "ios_version", "") or "")
+        if not ios_version:
+            try:
+                from .orchestration import _device_ios_version
+
+                ios_version = _device_ios_version() or ""
+            except Exception:
+                ios_version = ""
+        from .orchestration import pairing_route
+
+        return {
+            "apps": self.registry.snapshot(),
+            "account": {
+                "ios_version": ios_version,
+                "pairing_route": pairing_route(ios_version),
+                "paired": secret_store.PAIRING_RECORD in names,
+                "logged_in": secret_store.APPLE_SESSION in names,
+                "email": email,
+                "key_ready": secret_store.SIGNING_KEY in names,
+                "cert_serial": str(record.get("cert_serial") or ""),
+                "cert_ready": bool(record.get("cert_serial"))
+                or secret_store.SIGNING_KEY in names,
+            },
+        }
+
+    def prepare(self, app_id: str, mode: str) -> Any:
+        record = self.registry.get(app_id)
+        if record is None:
+            return None
+        if record.is_seal:
+            return record
+        path = self.registry.ipa_path(record)
+        if path is None:
+            # 已安装但包被删：续签走描述文件刷新捷径仍可试。
+            if mode == "refresh" and record.installed:
+                record.ipa_path = None  # type: ignore[attr-defined]
+                return record
+            return None
+        record.ipa_path = path  # type: ignore[attr-defined]
+        return record
+
+    def refresh_jobs(self) -> list:
+        jobs = []
+        for record in self.registry.records():
+            if not record.installed:
+                continue
+            prepared = self.prepare(record.id, "refresh")
+            if prepared is not None:
+                jobs.append(("refresh", prepared))
+        return jobs
+
+    def delete(self, app_id: str, which: str) -> bool:
+        return self.registry.delete(app_id, which)
+
+    def on_installed(self, app: Any, result: Any) -> None:
+        self.registry.mark_installed(
+            str(getattr(app, "id", "") or ""),
+            version=str(getattr(result, "version", "") or ""),
+            expires=int(getattr(result, "expires", 0) or 0),
+            signed_id=str(getattr(result, "main_id", "") or ""),
+            team_id=str(getattr(result, "team_id", "") or ""),
+            cert_serial=str(getattr(result, "cert_serial", "") or ""),
+        )
+        if getattr(app, "source", "") == "seal":
+            self._sync_seal_record()
+
+    def export_pairing(self) -> bytes | None:
+        """导出配对记录原文（含私钥）；调用方必须先二次确认+警告。"""
+        from . import secret_store
+
+        try:
+            raw = self.vault.get(secret_store.PAIRING_RECORD)
+        except Exception:
+            return None
+        return bytes(raw) if raw else None
+
+    def new_upload_temp(self) -> Path:
+        self.registry.apps_dir.mkdir(parents=True, exist_ok=True)
+        return self.registry.apps_dir / f".upload-{secrets.token_hex(8)}.tmp"
+
+    def accept_upload(self, temp_path: Path) -> tuple[int, dict]:
+        from .apps import AppError, inspect_upload
+
+        try:
+            info = inspect_upload(temp_path)
+        except AppError as exc:
+            try:
+                temp_path.unlink()
+            except OSError:
+                pass
+            return 400, {"ok": False, "error": str(exc)}
+        record = self.registry.add_upload(temp_path, info)
+        return 200, {"ok": True, "app": record.public()}
+
+
 def install_page(
     config: Any,
     vault: Any,
@@ -909,17 +1495,25 @@ def install_page(
     opener: Callable[[str], bool] | None = None,
     port: int = 0,
 ) -> int:
-    """真实安装入口：用编排层 Installer 作 runner 打开引导页面。
+    """真实入口：应用列表页 + 编排层 Installer 作 runner。
 
     cli 接线时调用本函数即可；保险库解锁仍由 cli 负责，
     页面不接触保险库口令。
     """
     from .orchestration import Installer
 
+    app_service = AppService(config, vault)
+    threading.Thread(
+        target=app_service.refresh_manifest_version,
+        name="seal-manifest-version",
+        daemon=True,
+    ).start()
+
     def runner(run_mode: str, callbacks: Callbacks,
-               cancelled: threading.Event) -> Any:
+               cancelled: threading.Event, app: Any = None,
+               options: dict | None = None) -> Any:
         return Installer(config, callbacks, vault, core=core).run(
-            run_mode, cancelled=cancelled
+            run_mode, cancelled=cancelled, app=app, options=options
         )
 
     state_dir = getattr(config, "state_dir", None)
@@ -930,4 +1524,5 @@ def install_page(
         opener=opener,
         log_provider=lambda: default_log_lines(state_dir),
         port=port,
+        app_service=app_service,
     )

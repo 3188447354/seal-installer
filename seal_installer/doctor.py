@@ -177,11 +177,11 @@ def check_remote_pairing_port(timeout: float = 1.5) -> CheckResult:
         sock.settimeout(timeout)
         sock.connect((LOOPBACK_HOST, REMOTE_PAIRING_PORT))
         return CheckResult(
-            "RemotePairing", "ok", f"{LOOPBACK_HOST}:{REMOTE_PAIRING_PORT} 可达"
+            "设备配对服务", "ok", f"{LOOPBACK_HOST}:{REMOTE_PAIRING_PORT} 可达"
         )
     except OSError:
         return CheckResult(
-            "RemotePairing",
+            "设备配对服务",
             "warn",
             f"{LOOPBACK_HOST}:{REMOTE_PAIRING_PORT} 未响应",
             "重启设备后端口会回到 49152；或由安装器自动搜索端口",

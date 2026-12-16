@@ -254,7 +254,7 @@ def main() -> int:
     build.add_argument("--ipa", required=True, help="未签名 Seal IPA 路径")
     build.add_argument("--ipa-version", required=True)
     build.add_argument("--ipa-build", type=int, required=True)
-    build.add_argument("--min-ios", default="27.0")
+    build.add_argument("--min-ios", default="17.4")
     build.add_argument("--ipa-url", action="append", required=True, help="Seal IPA 镜像地址，可重复")
     build.add_argument("--tarball-url", help="安装包 https 地址，默认 base-url 下")
     build.add_argument("--private-key", required=True)

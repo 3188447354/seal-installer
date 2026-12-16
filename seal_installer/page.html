@@ -5,174 +5,485 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="seal-csrf" content="__CSRF_TOKEN__">
 <meta name="seal-mode" content="__MODE__">
-<title>Seal 安装器</title>
+<title>Seal</title>
 <style nonce="__CSP_NONCE__">
+  /* 配色对齐 wd SealBackdrop.swift */
   :root {
     color-scheme: light dark;
-    --bg:#eef1f7; --card:rgba(255,255,255,.72); --card-solid:#fff;
-    --text:#10141c; --muted:#626b7a; --line:rgba(60,72,96,.14);
-    --accent:#0a6cff; --accent2:#7b5cff; --accent-text:#fff;
-    --ok:#0f9d6c; --bad:#e0311d; --warn:#b54708;
-    --shadow:0 12px 32px rgba(31,45,76,.10),0 2px 8px rgba(31,45,76,.06);
-    --inset:inset 0 1px 0 rgba(255,255,255,.75);
+    --bg:rgb(246,248,251); --card:rgba(255,255,255,.96); --text:#000000;
+    --muted:#8e8e93; --faint:#c7c7cc; --line:rgba(0,0,0,.12);
+    --accent:#0a84ff; --accent-bg:#e3f0ff;
+    --ok:#12805c; --ok-bright:#34c759; --bad:#ff3b30;
+    --tabbar:rgba(255,255,255,.92); --tab-sel:#e9e9ee;
+    --shadow:0 8px 24px rgba(0,0,0,.08);
+    --scrim:rgba(0,0,0,.38);
   }
   @media (prefers-color-scheme: dark) {
     :root {
-      --bg:#0a0d13; --card:rgba(28,34,46,.68); --card-solid:#171d28;
-      --text:#f2f5fa; --muted:#9aa5b5; --line:rgba(180,196,224,.16);
-      --accent:#2f83ff; --accent2:#9a7bff;
-      --shadow:0 14px 36px rgba(0,0,0,.42),0 2px 8px rgba(0,0,0,.3);
-      --inset:inset 0 1px 0 rgba(255,255,255,.09);
+      --bg:rgb(9,12,19); --card:rgba(23,27,37,.96); --text:#ffffff;
+      --muted:#98989f; --faint:#48484a; --line:rgba(255,255,255,.14);
+      --accent:#0a84ff; --accent-bg:#12325e;
+      --ok:#30d158; --ok-bright:#30d158;
+      --tabbar:rgba(23,27,37,.92); --tab-sel:#2c3444;
+      --shadow:0 8px 24px rgba(0,0,0,.5);
+      --scrim:rgba(0,0,0,.55);
     }
   }
   * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
   body {
-    margin:0; min-height:100vh; color:var(--text);
-    padding:calc(18px + env(safe-area-inset-top)) calc(16px + env(safe-area-inset-right))
-            calc(44px + env(safe-area-inset-bottom)) calc(16px + env(safe-area-inset-left));
+    margin:0; min-height:100vh; background:var(--bg); color:var(--text);
+    padding:calc(14px + env(safe-area-inset-top)) calc(16px + env(safe-area-inset-right))
+            calc(110px + env(safe-area-inset-bottom)) calc(16px + env(safe-area-inset-left));
     font-family:-apple-system,"SF Pro Text","PingFang SC","Helvetica Neue",sans-serif;
     -webkit-text-size-adjust:100%;
-    background:
-      radial-gradient(560px 380px at 12% -6%, rgba(10,108,255,.28), transparent 62%),
-      radial-gradient(520px 360px at 96% 2%, rgba(123,92,255,.24), transparent 60%),
-      radial-gradient(460px 340px at 50% 108%, rgba(15,157,108,.14), transparent 62%),
-      var(--bg);
-    background-attachment:fixed;
   }
   main { max-width:560px; margin:0 auto; }
-  header {
-    position:relative; overflow:hidden; margin:4px 0 16px; padding:22px 20px 20px;
-    border-radius:26px; color:#fff;
-    background:linear-gradient(135deg,#0a4fd6 0%,#0a6cff 42%,#7b5cff 100%);
-    box-shadow:0 18px 40px rgba(10,80,220,.32), inset 0 1px 0 rgba(255,255,255,.35);
-  }
-  header::after {
-    content:""; position:absolute; width:230px; height:230px; right:-84px; top:-104px;
-    border-radius:50%; background:radial-gradient(circle,rgba(255,255,255,.34),transparent 68%);
-  }
-  .brand { display:flex; align-items:center; gap:14px; position:relative; z-index:1; }
-  .seal-mark {
-    flex:0 0 54px; width:54px; height:54px; border-radius:17px;
-    display:grid; place-items:center;
-    background:linear-gradient(145deg,rgba(255,255,255,.34),rgba(255,255,255,.10));
-    border:1px solid rgba(255,255,255,.48);
-    box-shadow:inset 0 1px 0 rgba(255,255,255,.55),0 8px 18px rgba(0,30,90,.22);
-    backdrop-filter:blur(14px) saturate(160%); -webkit-backdrop-filter:blur(14px) saturate(160%);
-  }
-  .seal-mark svg { width:34px; height:34px; display:block; }
-  h1 { font-size:29px; line-height:1.12; margin:0 0 5px; letter-spacing:.2px; font-weight:800; }
-  .subtitle { color:rgba(255,255,255,.88); font-size:14.5px; line-height:1.55; margin:0; position:relative; z-index:1; }
-  .card {
-    background:var(--card); border:1px solid var(--line); border-radius:24px;
-    padding:18px; margin:0 0 14px; box-shadow:var(--shadow),var(--inset);
-    backdrop-filter:blur(22px) saturate(165%); -webkit-backdrop-filter:blur(22px) saturate(165%);
-  }
-  .card h2 { font-size:17px; margin:0 0 12px; font-weight:750; letter-spacing:.1px; }
-  .muted { color:var(--muted); font-size:14px; line-height:1.6; }
   .hidden { display:none !important; }
-  ol.steps { list-style:none; margin:0; padding:0; }
-  ol.steps li { position:relative; display:flex; gap:12px; padding:10px 0; align-items:flex-start; }
-  ol.steps li::before {
-    content:""; position:absolute; left:13px; top:40px; bottom:-8px; width:2px;
-    border-radius:2px; background:var(--line);
+  .muted { color:var(--muted); font-size:14px; line-height:1.6; }
+
+  @keyframes fade-in { from { opacity:0; } to { opacity:1; } }
+  @keyframes fade-up {
+    from { opacity:0; transform:translateY(8px); }
+    to { opacity:1; transform:translateY(0); }
   }
-  ol.steps li:last-child::before { display:none; }
-  ol.steps li.done::before { background:linear-gradient(var(--ok),var(--line)); }
-  .dot {
-    position:relative; z-index:1; flex:0 0 28px; width:28px; height:28px; border-radius:50%;
-    border:2px solid var(--line); background:var(--card-solid); color:var(--muted);
-    font-size:12.5px; font-weight:700; line-height:24px; text-align:center;
-    transition:all .25s ease;
+  @keyframes spin { to { transform:rotate(360deg); } }
+  @keyframes seg-pulse {
+    0% { opacity:.45; } 50% { opacity:1; } 100% { opacity:.45; }
   }
-  li.running .dot {
-    border-color:var(--accent); color:var(--accent);
-    box-shadow:0 0 0 0 rgba(10,108,255,.45); animation:pulse 1.5s ease-out infinite;
+  .view-enter { animation:fade-up .28s ease both; }
+  @keyframes slide-in {
+    from { opacity:0; transform:translateX(26px); }
+    to { opacity:1; transform:translateX(0); }
   }
-  li.running .step-title { color:var(--accent); }
-  li.done .dot { background:linear-gradient(145deg,#17b67e,#0f9d6c); border-color:transparent; color:#fff; box-shadow:0 5px 12px rgba(15,157,108,.32); }
-  li.failed .dot { background:linear-gradient(145deg,#f0523a,#e0311d); border-color:transparent; color:#fff; box-shadow:0 5px 12px rgba(224,49,29,.3); }
-  li.skipped { opacity:.5; }
-  @keyframes pulse {
-    0% { box-shadow:0 0 0 0 rgba(10,108,255,.42); }
-    70% { box-shadow:0 0 0 10px rgba(10,108,255,0); }
-    100% { box-shadow:0 0 0 0 rgba(10,108,255,0); }
+  .sub-enter { animation:slide-in .3s cubic-bezier(.32,.72,.24,1) both; }
+  .back {
+    width:44px; height:44px; border-radius:50%; flex:none; cursor:pointer;
+    background:var(--card); border:1px solid var(--line); color:var(--accent);
+    display:grid; place-items:center; font-size:24px; line-height:1;
+    font-family:inherit; margin-right:12px;
+    transition:transform .15s ease, opacity .2s ease;
   }
-  .step-body { flex:1; min-width:0; padding-top:3px; }
-  .step-title { font-size:15.5px; font-weight:650; }
-  .step-msg { color:var(--muted); font-size:13px; line-height:1.5; margin-top:2px; overflow-wrap:anywhere; }
-  .bar { height:7px; background:var(--line); border-radius:99px; margin-top:9px; overflow:hidden; }
-  .bar > div {
-    height:100%; border-radius:99px; transition:width .35s ease;
-    background:linear-gradient(90deg,var(--accent),var(--accent2));
+  .back:active { transform:scale(.92); }
+  .topbar-left { display:flex; align-items:center; min-width:0; }
+  .steps { margin:6px 0 0; padding:0; list-style:none; counter-reset:step; }
+  .steps li {
+    counter-increment:step; display:flex; gap:12px; align-items:flex-start;
+    padding:9px 0; font-size:15.5px; line-height:1.55;
+    border-bottom:1px solid var(--line);
   }
-  button {
-    appearance:none; border:1px solid var(--line); background:var(--card-solid);
-    color:var(--text); border-radius:16px; padding:14px 16px; min-height:52px;
-    font-size:16px; font-family:inherit; width:100%; margin:9px 0 0; cursor:pointer;
-    box-shadow:0 3px 10px rgba(31,45,76,.06),var(--inset);
-    transition:transform .12s ease,opacity .12s ease;
+  .steps li:last-child { border-bottom:none; }
+  .steps li::before {
+    content:counter(step); flex:none; width:24px; height:24px;
+    border-radius:50%; background:var(--accent-bg); color:var(--accent);
+    display:grid; place-items:center; font-size:13px; font-weight:700;
+    margin-top:1px;
   }
-  button:active { transform:scale(.982); }
-  button.primary {
-    background:linear-gradient(135deg,var(--accent),var(--accent2));
-    border-color:transparent; color:var(--accent-text); font-weight:700;
-    box-shadow:0 10px 22px rgba(10,90,255,.30),inset 0 1px 0 rgba(255,255,255,.35);
+  .status-big { font-size:21px; font-weight:700; }
+  .status-big.ok { color:var(--ok); }
+  .warn {
+    color:var(--bad); font-size:14px; line-height:1.6; margin:12px 4px 0;
   }
-  button.danger { color:var(--bad); font-weight:650; }
-  button:disabled { opacity:.5; }
+  .check-line {
+    display:flex; gap:10px; padding:10px 0; font-size:15px; line-height:1.55;
+    border-bottom:1px solid var(--line); overflow-wrap:anywhere;
+  }
+  .check-line:last-child { border-bottom:none; }
+  h2.account-title { font-size:22px; font-weight:600; margin:18px 2px 4px; }
+  button.big:disabled { opacity:.45; }
+  .card-in { animation:fade-in .25s ease both; }
+
+  /* 顶栏：大标题 + 圆形 + */
+  .topbar { display:flex; justify-content:space-between; align-items:center; }
+  h1 { font-size:34px; font-weight:800; margin:6px 0; letter-spacing:.2px; }
+  .plus {
+    width:44px; height:44px; border-radius:50%; flex:none; cursor:pointer;
+    background:var(--card); border:1px solid var(--line); color:var(--accent);
+    display:grid; place-items:center; font-size:28px; font-weight:400; line-height:1;
+    box-shadow:0 2px 8px rgba(0,0,0,.05);
+    transition:transform .15s ease, opacity .2s ease;
+  }
+  .plus:active { transform:scale(.92); }
+  .plus.disabled { opacity:.4; pointer-events:none; }
+  #subtitle { color:var(--muted); font-size:13px; margin:2px 2px 0; }
+
+  /* 页签：wd CaterpillarSegmentedTabs——等分、17 medium、计数 13、
+     下划线高 3、间距 16，下划线滑动 */
+  .tabs {
+    position:relative; display:flex; gap:16px; text-align:center;
+    margin-top:16px; border-bottom:1px solid var(--line);
+  }
+  .tabs > div {
+    flex:1; cursor:pointer; padding-bottom:9px; color:var(--muted);
+    font-size:17px; font-weight:500; transition:color .25s ease;
+    user-select:none; -webkit-user-select:none;
+  }
+  .tabs > div:active { opacity:.6; }
+  .tabs > div.sel { color:var(--accent); }
+  .tabs .count { font-size:13px; font-weight:500; margin-left:5px; }
+  .tab-ink {
+    position:absolute; bottom:-1px; left:0; height:3px; border-radius:99px;
+    background:var(--accent); width:calc((100% - 16px) / 2);
+    transition:transform .32s cubic-bezier(.32,.72,.24,1);
+  }
+  .tab-ink.right { transform:translateX(calc(100% + 16px)); }
+
+  .section-head {
+    display:flex; justify-content:space-between; align-items:center;
+    margin:22px 2px 10px;
+  }
+  .section-head h2 { font-size:22px; font-weight:600; margin:0; }
+  .pill {
+    background:var(--accent-bg); color:var(--accent); border:none; cursor:pointer;
+    border-radius:99px; padding:7px 14px; font-size:13px; font-weight:600;
+    font-family:inherit; transition:transform .15s ease, opacity .2s ease;
+  }
+  .pill:active { transform:scale(.94); }
+  .pill:disabled { opacity:.45; }
+
+  /* 应用列表 */
+  .list { background:var(--card); border-radius:22px; padding:6px 16px; }
+  .app-row {
+    display:flex; gap:14px; align-items:center; padding:14px 0; cursor:pointer;
+    border-bottom:1px solid var(--line);
+    transition:opacity .15s ease, transform .15s ease;
+  }
+  .app-row:last-child { border-bottom:none; }
+  .app-row:active { opacity:.6; transform:scale(.99); }
+  .app-icon {
+    width:58px; height:58px; border-radius:16px; flex:none; object-fit:cover;
+    background:linear-gradient(160deg,#7dd3fc,#2563eb);
+  }
+  .app-icon.letter {
+    display:grid; place-items:center; color:#fff; font-size:28px; font-weight:800;
+    background:linear-gradient(160deg,#aeaeb2,#636366);
+  }
+  .app-main { flex:1; min-width:0; }
+  .app-name { font-size:17px; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .app-name .ver { color:var(--muted); font-size:13.5px; font-weight:400; margin-left:6px; }
+  .app-id {
+    color:var(--faint); font-size:12.5px; margin-top:3px;
+    font-family:ui-monospace,"SF Mono",Menlo,monospace;
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+  }
+  .app-right { text-align:right; color:var(--muted); font-size:15px; flex:none; }
+  .app-right .sub { font-size:12px; color:var(--faint); margin-top:3px; }
+  .app-right .sub.act { color:var(--accent); }
+  .app-right .sub.bad { color:var(--bad); }
+  .del {
+    flex:none; width:30px; height:30px; border-radius:50%; border:none; cursor:pointer;
+    background:var(--bg); color:var(--muted); font-size:16px; line-height:1;
+    font-family:inherit; transition:transform .15s ease, background .2s ease;
+  }
+  .del:active { transform:scale(.9); }
+  .del.armed { background:var(--bad); color:#fff; width:auto; border-radius:99px; padding:0 10px; font-size:12.5px; font-weight:600; }
+  .row-progress { padding:0 0 14px 72px; }
+  .bar { height:6px; background:var(--line); border-radius:99px; overflow:hidden; }
+  .bar > div { height:100%; background:var(--accent); border-radius:99px; transition:width .4s ease; }
+  .empty { color:var(--muted); font-size:15px; text-align:center; padding:28px 10px; line-height:1.7; white-space:pre-line; }
+
+  /* 卡片（配对/提问/结果/错误） */
+  .card { background:var(--card); border-radius:22px; padding:18px; margin:14px 0 0; }
+  .card h2 { font-size:17px; margin:0 0 10px; font-weight:700; }
+  .pair-card { border:1.5px dashed rgba(10,132,255,.55); text-align:center; }
+  .pair-code {
+    font-size:52px; font-weight:800; letter-spacing:10px; text-indent:10px;
+    font-family:ui-monospace,"SF Mono",Menlo,monospace; font-variant-numeric:tabular-nums;
+    margin:10px 0 6px; color:var(--text);
+  }
+  video.pip { width:100%; max-height:180px; border-radius:16px; background:#0a2a5e; margin-top:12px; }
+  canvas.pip-source { display:none; }
+  .error-card h2 { color:var(--bad); }
+  .ok-card h2 { color:var(--ok); }
+  #error-message,#result-message { line-height:1.6; overflow-wrap:anywhere; margin:0; }
+
+  button.action {
+    appearance:none; border:none; background:var(--card); color:var(--text);
+    border-radius:16px; padding:15px 16px; min-height:52px; width:100%;
+    font-size:16px; font-family:inherit; margin:10px 0 0; cursor:pointer;
+    transition:transform .15s ease, opacity .2s ease;
+  }
+  button.action.primary { background:var(--accent); color:#fff; font-weight:700; }
+  button.action.danger { color:var(--bad); font-weight:600; }
+  button.action:active { transform:scale(.98); opacity:.85; }
   .row { display:flex; gap:10px; }
-  .row button { flex:1; }
+  .row button.action { flex:1; }
   input[type="text"], input[type="password"] {
     width:100%; padding:14px 15px; min-height:54px; font-size:17px; font-family:inherit;
     border-radius:16px; border:1.5px solid var(--line);
-    background:var(--card-solid); color:var(--text); margin-top:8px; outline:none;
+    background:var(--bg); color:var(--text); margin-top:8px; outline:none;
+    transition:border-color .2s ease;
   }
-  input:focus { border-color:var(--accent); box-shadow:0 0 0 4px rgba(10,108,255,.16); }
+  input:focus { border-color:var(--accent); }
   input.code {
     font-size:32px; letter-spacing:9px; text-align:center; font-weight:700;
     font-family:ui-monospace,"SF Mono",Menlo,monospace; font-variant-numeric:tabular-nums;
   }
-  .pair-card { border-color:rgba(10,108,255,.45); }
-  .pair-code {
-    font-size:58px; font-weight:800; letter-spacing:12px; text-indent:12px; text-align:center;
-    font-family:ui-monospace,"SF Mono",Menlo,monospace; font-variant-numeric:tabular-nums;
-    margin:12px 0 8px; padding:16px 4px; border-radius:20px; color:var(--accent);
-    background:linear-gradient(145deg,rgba(10,108,255,.12),rgba(123,92,255,.10));
-    border:1px dashed rgba(10,108,255,.38);
+
+  /* 我的页：wd SettingsRootView——分组标题 14 semibold、
+     行标题/值 16 medium、图标 18 */
+  .group-label { color:var(--muted); font-size:14px; font-weight:600; margin:22px 4px 8px; }
+  .group { background:var(--card); border-radius:22px; padding:4px 16px; }
+  .group-row {
+    display:flex; align-items:center; gap:14px; padding:16px 0;
+    border-bottom:1px solid var(--line);
+    font-size:16px; font-weight:500;
+    transition:opacity .15s ease;
   }
-  video.pip {
-    width:100%; max-height:190px; border-radius:18px; background:#0a2a5e;
-    margin-top:12px; box-shadow:0 10px 24px rgba(10,42,94,.28);
+  .group-row:last-child { border-bottom:none; }
+  .group-row .ic { color:var(--accent); font-size:18px; width:24px; text-align:center; flex:none; }
+  .group-row .grow { flex:1; }
+  .group-row .val {
+    color:var(--muted); font-size:16px; font-weight:500;
+    max-width:55%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
   }
-  canvas.pip-source { display:none; }
-  .error-card { border-color:rgba(224,49,29,.5); background:linear-gradient(160deg,rgba(224,49,29,.10),var(--card) 55%); }
-  .error-card h2 { color:var(--bad); }
-  .ok-card { border-color:rgba(15,157,108,.5); background:linear-gradient(160deg,rgba(15,157,108,.12),var(--card) 55%); }
-  .ok-card h2 { color:var(--ok); }
-  #error-message,#result-message { line-height:1.6; overflow-wrap:anywhere; }
+  .group-row .val.ok { color:var(--ok); }
+  .group-row.clickable { cursor:pointer; }
+  .group-row.clickable:active { opacity:.6; }
   pre.log {
     white-space:pre-wrap; overflow-wrap:anywhere; font-size:11.5px; line-height:1.55;
     max-height:340px; overflow:auto; margin:12px 0 0; padding:14px;
     border-radius:16px; background:#0b101b; color:#a9c3e8;
     font-family:ui-monospace,"SF Mono",Menlo,monospace;
-    box-shadow:inset 0 1px 0 rgba(255,255,255,.08);
     -webkit-user-select:text; user-select:text;
   }
-  .messages { font-size:13px; color:var(--muted); line-height:1.65; margin-top:10px; }
-  .messages div { overflow-wrap:anywhere; padding:2px 0; }
+
+  /* 抽屉（wd SealDrawer / InstalledAppActionSheet / SigningProgressView） */
+  .scrim {
+    position:fixed; inset:0; background:var(--scrim); z-index:20;
+    opacity:0; pointer-events:none; transition:opacity .3s ease;
+  }
+  .scrim.open { opacity:1; pointer-events:auto; }
+  .drawer {
+    position:fixed; left:0; right:0; bottom:0; z-index:21;
+    max-width:560px; margin:0 auto;
+    background:var(--bg); border-radius:28px 28px 0 0;
+    padding:10px 20px calc(20px + env(safe-area-inset-bottom));
+    max-height:92vh; overflow-y:auto; -webkit-overflow-scrolling:touch;
+    transform:translateY(105%);
+    transition:transform .38s cubic-bezier(.32,.72,.24,1);
+    box-shadow:0 -12px 40px rgba(0,0,0,.18);
+  }
+  .drawer.open { transform:translateY(0); }
+  .grabber {
+    width:40px; height:5px; border-radius:99px; background:var(--faint);
+    margin:2px auto 14px; opacity:.7;
+  }
+  .drawer h2.drawer-title { font-size:22px; font-weight:700; margin:0 0 16px; }
+  .drawer-head { display:flex; gap:14px; align-items:center; margin-bottom:16px; }
+  .drawer-head .app-icon { width:56px; height:56px; border-radius:15px; }
+  .drawer-head .d-name {
+    font-size:20px; font-weight:600; white-space:nowrap;
+    overflow:hidden; text-overflow:ellipsis;
+  }
+  .drawer-head .d-sub { color:var(--muted); font-size:15px; font-weight:500; margin-top:4px; }
+  .meta-card { background:var(--card); border-radius:20px; padding:4px 16px; }
+  .meta-row {
+    display:flex; align-items:baseline; gap:12px; padding:15px 0;
+    font-size:16px;
+  }
+  .meta-row + .meta-row { border-top:1px solid var(--line); margin-left:14px; padding-left:0; }
+  .meta-row + .meta-row > .meta-key { margin-left:-14px; }
+  .meta-key { flex:none; color:var(--text); }
+  .meta-val {
+    flex:1; text-align:right; color:var(--muted);
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+    font-variant-numeric:tabular-nums;
+  }
+  .meta-val.ok { color:var(--ok-bright); }
+  .meta-val.bad { color:var(--bad); }
+  .progress-card { background:var(--card); border-radius:20px; padding:18px 16px; margin-bottom:14px; }
+  .stage-line { display:flex; align-items:center; gap:14px; }
+  .spinner {
+    width:30px; height:30px; flex:none; border-radius:50%;
+    border:3.5px solid var(--line); border-top-color:var(--accent);
+    animation:spin .8s linear infinite;
+  }
+  .spinner.done { border-color:var(--ok-bright); animation:none; }
+  .spinner.failed { border-color:var(--bad); animation:none; }
+  .stage-title { font-size:19px; font-weight:600; transition:opacity .14s ease; }
+  .stage-title.fading { opacity:0; }
+  .stage-tip { color:var(--accent); font-size:15px; margin:12px 0 0; line-height:1.55; }
+  .stage-tip.plain { color:var(--muted); }
+  .segments { display:flex; gap:8px; margin-top:16px; }
+  .segment {
+    flex:1; height:6px; border-radius:99px; background:var(--line);
+    overflow:hidden; position:relative;
+  }
+  .segment > div {
+    height:100%; width:0; border-radius:99px;
+    transition:width .45s ease, background-color .3s ease;
+  }
+  .segment.done > div { background:var(--ok-bright); }
+  .segment.current > div { background:var(--accent); animation:seg-pulse 1.4s ease-in-out infinite; }
+  .segment.failed > div { background:var(--bad); animation:none; }
+  .drawer .card { margin-top:14px; }
+  .drawer-foot { margin-top:18px; }
+  button.big {
+    appearance:none; width:100%; min-height:56px; border-radius:18px;
+    font-size:17px; font-weight:600; font-family:inherit; cursor:pointer;
+    border:none; background:var(--accent); color:#fff;
+    transition:transform .15s ease, opacity .2s ease;
+  }
+  button.big:active { transform:scale(.985); opacity:.88; }
+  button.big.outline {
+    background:transparent; color:var(--accent);
+    border:1.5px solid var(--accent); font-weight:500;
+  }
+  button.big.danger-text {
+    background:transparent; color:var(--bad); font-weight:500; min-height:48px;
+  }
+
+  /* 底部悬浮胶囊栏：只 应用/我的 */
+  .tabbar-wrap {
+    position:fixed; left:0; right:0; bottom:calc(14px + env(safe-area-inset-bottom));
+    display:flex; justify-content:center; pointer-events:none; z-index:10;
+  }
+  .tabbar {
+    pointer-events:auto; display:flex; gap:4px; padding:6px; border-radius:99px;
+    background:var(--tabbar); border:1px solid var(--line); box-shadow:var(--shadow);
+    backdrop-filter:blur(20px) saturate(160%); -webkit-backdrop-filter:blur(20px) saturate(160%);
+  }
+  .tabbar > div {
+    border-radius:99px; padding:8px 34px; text-align:center; cursor:pointer;
+    font-size:12px; color:var(--text); line-height:1.35;
+    transition:background .25s ease, color .25s ease, transform .15s ease;
+    user-select:none; -webkit-user-select:none;
+  }
+  .tabbar > div:active { transform:scale(.95); }
+  .tabbar > div .tic { font-size:19px; display:block; }
+  .tabbar > div.sel { background:var(--tab-sel); color:var(--accent); font-weight:600; }
+  .toast {
+    position:fixed; left:50%; transform:translateX(-50%);
+    bottom:calc(96px + env(safe-area-inset-bottom)); z-index:30;
+    background:rgba(20,24,32,.92); color:#fff; border-radius:99px;
+    padding:10px 18px; font-size:14px; max-width:88vw; text-align:center;
+    animation:fade-up .25s ease both;
+  }
   @media (prefers-reduced-motion:reduce) {
-    li.running .dot { animation:none; }
-    button,.bar > div { transition:none; }
+    *, *::before, *::after {
+      animation:none !important; transition:none !important;
+    }
   }
 </style>
 </head>
 <body>
 <main>
-  <header>
-    <div class="brand"><div class="seal-mark" aria-hidden="true"><svg viewBox="0 0 48 48" fill="none"><circle cx="24" cy="24" r="17" stroke="#fff" stroke-width="3"/><circle cx="24" cy="24" r="11.5" stroke="rgba(255,255,255,.65)" stroke-width="1.6"/><path d="M17 29c2.4 2.2 5 3.2 7.6 3.2 3.9 0 6.6-2 6.6-5 0-6.8-13.2-3.6-13.2-9.4 0-2.8 2.5-4.8 6-4.8 2.2 0 4.4.8 6.4 2.4" stroke="#fff" stroke-width="3.4" stroke-linecap="round"/></svg></div><div>
-    <h1>Seal 安装器</h1>
-    <p class="subtitle" id="subtitle">把原生 Seal 装进这台手机。全程保持 a-Shell mini 在前台，配对时按提示切到设置。</p></div></div>
-  </header>
+  <div class="topbar">
+    <div class="topbar-left">
+      <button class="back hidden" id="back-button" type="button" aria-label="返回">‹</button>
+      <h1 id="page-title">Seal</h1>
+    </div>
+    <label class="plus" id="upload-button" title="上传 IPA">+<input type="file" id="upload-input" accept=".ipa,application/octet-stream" class="hidden"></label>
+  </div>
+  <p id="subtitle">不用电脑，把 Seal 和你的应用装进这台 iPhone</p>
+
+  <!-- 应用页 -->
+  <section id="view-apps">
+    <div class="tabs">
+      <div id="tab-pending">待安装<span class="count" id="count-pending">0</span></div>
+      <div id="tab-installed">已安装<span class="count" id="count-installed">0</span></div>
+      <div class="tab-ink right" id="tab-ink"></div>
+    </div>
+
+    <section class="card error-card hidden" id="error-card">
+      <h2 id="error-title">失败</h2>
+      <p id="error-message"></p>
+      <p class="muted" id="error-fix"></p>
+    </section>
+
+    <section class="card ok-card hidden" id="result-card">
+      <h2 id="result-title">完成</h2>
+      <p id="result-message"></p>
+    </section>
+
+    <div class="section-head">
+      <h2 id="list-title">已安装应用</h2>
+      <button class="pill hidden" id="refresh-all" type="button">↻ 续签全部</button>
+    </div>
+    <div class="list" id="app-list"></div>
+    <p class="muted" id="list-hint" style="text-align:center;margin-top:14px"></p>
+    <button class="action danger hidden" id="cancel-button" type="button">取消</button>
+  </section>
+
+  <!-- 我的页 -->
+  <section id="view-me" class="hidden">
+    <div class="group-label">签名</div>
+    <div class="group">
+      <div class="group-row clickable" id="me-device-row"><span class="ic">▣</span><span class="grow">设备配对</span><span class="val" id="me-paired">—</span><span style="color:var(--faint)">›</span></div>
+      <div class="group-row clickable" id="me-account-row"><span class="ic">◉</span><span class="grow">Apple ID</span><span class="val" id="me-login">—</span><span style="color:var(--faint)">›</span></div>
+      <div class="group-row"><span class="ic">⬢</span><span class="grow">签名证书</span><span class="val" id="me-cert">—</span></div>
+    </div>
+    <div class="group-label">诊断</div>
+    <div class="group">
+      <div class="group-row clickable" id="log-row"><span class="ic">☰</span><span class="grow">诊断日志</span><span class="val" id="log-toggle">查看 ›</span></div>
+      <div class="group-row clickable" id="copy-log-row"><span class="ic">⧉</span><span class="grow">复制日志</span><span class="val" id="copy-log-val"></span></div>
+    </div>
+    <pre class="log hidden" id="log"></pre>
+    <button class="action danger" id="quit-button" type="button">退出安装器</button>
+    <p class="muted" style="text-align:center">密码只用来登录，不保存 · 日志已脱敏</p>
+  </section>
+
+  <!-- 设备页（wd PairingSettingsView） -->
+  <section id="view-device" class="hidden">
+    <div class="card">
+      <div class="status-big" id="device-status">未配对</div>
+      <p class="muted" id="device-status-note" style="margin:8px 0 0"></p>
+    </div>
+    <div class="group-label" id="pair-steps-label">配对步骤</div>
+    <div class="group" id="pair-steps-group">
+      <ol class="steps">
+        <li>连上 Wi-Fi，打开回环 VPN（Clash Mi 回环配置或 LocalDevVPN）。</li>
+        <li>打开设置 → 隐私与安全性 → 开发者模式，点「Pair with Seal Installer」。</li>
+        <li>输入锁屏密码后，在系统配对窗口按提示输入此配对码，然后返回 Seal。</li>
+      </ol>
+    </div>
+    <p class="muted" id="pair-route-note" style="margin:10px 4px 0">新配对需要 iOS 27 或更高。低版本（17.4 起）请导入配对文件，导入后安装和续签都能用。</p>
+    <button class="big" id="pair-button" type="button" style="margin-top:16px">开始配对</button>
+    <button class="action" id="check-button" type="button">检查设备连接</button>
+    <div class="card hidden" id="check-card">
+      <h2>设备连接诊断</h2>
+      <div id="check-lines"></div>
+    </div>
+    <div class="group-label">配对文件</div>
+    <div class="group">
+      <label class="group-row clickable" id="import-pairing-row">
+        <span class="ic">⇩</span><span class="grow">导入配对文件</span>
+        <span class="val">选择文件 ›</span>
+        <input type="file" id="import-pairing-input" accept=".mobiledevicepairing,.plist,application/octet-stream" class="hidden">
+      </label>
+      <div class="group-row clickable" id="export-pairing-row">
+        <span class="ic">⇪</span><span class="grow">导出配对文件</span>
+        <span class="val" id="export-pairing-val">›</span>
+      </div>
+    </div>
+    <p class="warn">配对文件含设备连接密钥，请妥善保存，勿发给他人或上传公共网盘。</p>
+  </section>
+
+  <!-- 添加账号页（wd AddAccountView） -->
+  <section id="view-account" class="hidden">
+    <div class="card hidden" id="account-current">
+      <div class="status-big ok">已登录</div>
+      <p class="muted" id="account-current-email" style="margin:8px 0 0"></p>
+      <p class="muted" style="margin:4px 0 0">在下面重新登录可以切换账号，成功后覆盖当前登录。</p>
+    </div>
+    <h2 class="account-title">Apple ID</h2>
+    <p class="muted" style="margin:0 2px">用于个人 IPA 签名，密码只用来登录，不保存</p>
+    <input type="text" id="login-email" placeholder="邮箱或手机号"
+      autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+    <input type="password" id="login-password" placeholder="密码"
+      autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+    <button class="big" id="login-button" type="button" style="margin-top:16px">登录</button>
+    <p class="muted" style="text-align:center">登录需要双重认证时，会在这里让你输入验证码。</p>
+  </section>
+</main>
+
+<!-- 抽屉：应用操作 / 正在签名 / 正在续签 -->
+<div class="scrim" id="scrim"></div>
+<div class="drawer" id="drawer" role="dialog" aria-modal="true">
+  <div class="grabber"></div>
+  <h2 class="drawer-title" id="drawer-title">应用操作</h2>
+  <div class="drawer-head" id="drawer-head"></div>
+  <div id="drawer-body"></div>
 
   <section class="card pair-card hidden" id="pair-card">
     <h2>配对码</h2>
@@ -180,7 +491,7 @@
     <p class="muted" id="pair-hint">在设置 → 隐私与安全性 → 开发者模式里点 Pair with Seal Installer，输入上面的码。</p>
     <video class="pip" id="pip-video" muted autoplay playsinline></video>
     <canvas class="pip-source" id="pip-canvas" width="640" height="360"></canvas>
-    <button class="primary" id="pip-button" type="button">开启画中画保活</button>
+    <button class="action primary" id="pip-button" type="button">开启画中画保活</button>
     <p class="muted" id="pip-note">开启后配对码会悬浮在设置上方，a-Shell 也不会被系统停掉。</p>
   </section>
 
@@ -190,52 +501,49 @@
     <div id="question-body"></div>
   </section>
 
-  <section class="card error-card hidden" id="error-card">
-    <h2 id="error-title">安装失败</h2>
-    <p id="error-message"></p>
-    <p class="muted" id="error-fix"></p>
-  </section>
+  <div class="drawer-foot" id="drawer-foot"></div>
+</div>
 
-  <section class="card ok-card hidden" id="result-card">
-    <h2 id="result-title">完成</h2>
-    <p id="result-message"></p>
-    <p class="muted">过期后回到 a-Shell mini 运行 seal refresh 就能救援，不需要电脑。</p>
-  </section>
-
-  <section class="card">
-    <h2>安装进度</h2>
-    <ol class="steps" id="steps"></ol>
-    <div class="messages" id="messages"></div>
-  </section>
-
-  <section class="card">
-    <button class="primary hidden" id="start-button" type="button">开始安装 Seal</button>
-    <button class="danger hidden" id="cancel-button" type="button">取消</button>
-    <div class="row">
-      <button id="log-button" type="button">查看日志</button>
-      <button id="quit-button" type="button">退出</button>
-    </div>
-    <pre class="log hidden" id="log"></pre>
-    <button class="hidden" id="copy-log-button" type="button">复制日志</button>
-    <p class="muted">Apple ID 密码只做 SRP 登录证明，不保存、不发送明文。日志已脱敏。</p>
-  </section>
-</main>
+<div class="toast hidden" id="toast"></div>
+<div class="tabbar-wrap"><div class="tabbar">
+  <div id="nav-apps" class="sel"><span class="tic">▦</span>应用</div>
+  <div id="nav-me"><span class="tic">◉</span>我的</div>
+</div></div>
 
 <script nonce="__CSP_NONCE__">
 "use strict";
+const SEAL_ICON = "data:image/jpeg;base64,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";
 let csrf = "";
 let sessionToken = "";
-const mode = document.querySelector('meta[name="seal-mode"]').content || "install";
 const $ = (id) => document.getElementById(id);
+let view = "apps";          // apps / me / device / account
+let tab = "installed";      // wd 行为：默认落在已安装，空列表不自动切
+let lastState = null;
 let lastQuestionId = "";
 let lastPairCode = "";
 let lastPairAttempt = 1;
 let pipTimer = null;
 let quitArmed = false;
+let deleteArmed = "";
+let toastTimer = null;
+let exportArmed = false;
+let suppressedTaskMode = "";
+/* 抽屉状态 */
+let drawerOpen = false;
+let drawerKind = "";        // action / install / refresh / pair / login / check
+let drawerAppId = "";
+let drawerApp = null;       // 打开时快照，运行中用最新登记表数据刷新
+let drawerSuppressedFor = ""; // 用户关掉进度抽屉后，本轮不再自动弹
+let drawerDeleteArmed = false;
+let lastStageTitle = "";
+let prevPhase = "idle";
 
-if (mode === "refresh") {
-  $("subtitle").textContent = "Seal 过期救援：重新签名并打开 Seal。全程保持 a-Shell mini 在前台。";
-  $("start-button").textContent = "开始救援 Seal";
+function toast(text) {
+  const box = $("toast");
+  box.textContent = text;
+  box.classList.remove("hidden");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => box.classList.add("hidden"), 3200);
 }
 
 async function api(path, options) {
@@ -252,11 +560,16 @@ async function api(path, options) {
 }
 
 async function action(payload) {
-  return api("/api/action", {
+  const result = await api("/api/action", {
     method: "POST",
     headers: {"Content-Type": "application/json"},
     body: JSON.stringify(payload)
   });
+  if (result.status !== 200 && result.data && result.data.error) {
+    toast(result.data.error);
+  }
+  poll();
+  return result;
 }
 
 function el(tag, className, text) {
@@ -266,35 +579,584 @@ function el(tag, className, text) {
   return node;
 }
 
-function renderSteps(steps) {
-  const list = $("steps");
+function fmtSize(size) {
+  if (!size) return "";
+  if (size >= 1048576) return (size / 1048576).toFixed(1) + " MB";
+  if (size >= 1024) return (size / 1024).toFixed(1) + " KB";
+  return size + " B";
+}
+
+function fmtTime(ts) {
+  if (!ts) return "";
+  const d = new Date(ts * 1000);
+  const now = new Date();
+  const hm = String(d.getHours()).padStart(2, "0") + ":" +
+             String(d.getMinutes()).padStart(2, "0");
+  if (d.toDateString() === now.toDateString()) return "今天 " + hm;
+  return (d.getMonth() + 1) + "月" + d.getDate() + "日 " + hm;
+}
+
+function fmtExpiry(ts) {
+  if (!ts) return "未知";
+  const d = new Date(ts * 1000);
+  const p = (n) => String(n).padStart(2, "0");
+  return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) +
+    " " + p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds());
+}
+
+function daysLeft(expires) {
+  if (!expires) return null;
+  return Math.ceil((expires * 1000 - Date.now()) / 86400000);
+}
+
+function currentStep(state) {
+  const steps = state.steps || [];
+  const running = steps.find((s) => s.status === "running");
+  if (running) return running;
+  const done = steps.filter((s) => s.status === "done").length;
+  return {id: "", title: "准备中", progress: null, done: done, total: steps.length};
+}
+
+/* 九步 → 客户端五段轨道（wd SigningProgressView 分段进度） */
+const STEP_SEGMENT = {
+  doctor: 0, pair: 0, login: 1, download: 2, portal: 2,
+  sign: 3, install: 4, handoff: 4, open: 4
+};
+function stageTitle(step, kind) {
+  if (!step || !step.id) return "准备中";
+  if (step.id === "login") {
+    return kind === "refresh" ? "正在验证 Apple ID" : "登录 Apple ID";
+  }
+  if (step.id === "download") return "准备安装包";
+  if (step.id === "sign") return kind === "refresh" ? "正在签名" : "签名";
+  if (step.id === "install") return "安装到手机";
+  return step.title || "准备中";
+}
+
+function appIconNode(app) {
+  if (app.source === "seal" || app.icon) {
+    const img = document.createElement("img");
+    img.className = "app-icon";
+    img.alt = "";
+    img.src = app.source === "seal" ? SEAL_ICON : app.icon;
+    return img;
+  }
+  return el("div", "app-icon letter", (app.name || "?").slice(0, 1).toUpperCase());
+}
+
+function findApp(state, appId) {
+  const apps = (state && state.apps) || {pending: [], installed: []};
+  return apps.installed.find((a) => a.id === appId) ||
+         apps.pending.find((a) => a.id === appId) || null;
+}
+
+function renderApps(state) {
+  const apps = state.apps || {pending: [], installed: []};
+  $("count-pending").textContent = apps.pending.length;
+  $("count-installed").textContent = apps.installed.length;
+  $("tab-pending").className = tab === "pending" ? "sel" : "";
+  $("tab-installed").className = tab === "installed" ? "sel" : "";
+  $("tab-ink").className = "tab-ink" + (tab === "installed" ? " right" : "");
+  $("list-title").textContent = tab === "pending" ? "待安装应用" : "已安装应用";
+  const refreshAll = $("refresh-all");
+  refreshAll.classList.toggle(
+    "hidden", !(tab === "installed" && apps.installed.length > 0));
+  refreshAll.disabled = state.phase === "running";
+  $("list-hint").textContent = tab === "pending"
+    ? "点应用签名安装；点右上 + 上传自己的 IPA"
+    : "点应用续签；过期打不开时回来点它救援";
+  $("upload-button").classList.toggle("disabled", state.phase === "running");
+
+  const list = $("app-list");
   list.replaceChildren();
-  const marks = {done: "✓", failed: "✗", running: "…", skipped: "–", pending: ""};
-  steps.forEach((step, index) => {
-    const li = el("li", step.status);
-    li.appendChild(el("div", "dot", marks[step.status] || String(index + 1)));
-    const body = el("div", "step-body");
-    body.appendChild(el("div", "step-title", step.title));
-    const msg = step.message || step.detail || "";
-    if (msg) body.appendChild(el("div", "step-msg", msg));
-    if (step.status === "running" && typeof step.progress === "number") {
+  const rows = tab === "pending" ? apps.pending : apps.installed;
+  if (!rows.length) {
+    list.appendChild(el("div", "empty", tab === "pending"
+      ? "暂无待安装应用\n点右上 + 上传 IPA"
+      : "暂无已安装应用\n去待安装里点一个安装"));
+    return;
+  }
+  rows.forEach((app) => {
+    const running = state.phase === "running" &&
+      state.running_app_id === app.id;
+    const row = el("div", "app-row");
+    row.appendChild(appIconNode(app));
+    const main = el("div", "app-main");
+    const nameLine = el("div", "app-name", app.name);
+    const version = tab === "installed"
+      ? (app.installed_version || app.version) : app.version;
+    if (version) {
+      nameLine.appendChild(el("span", "ver", "v" + version));
+    } else if (app.source === "seal") {
+      nameLine.appendChild(el("span", "ver", "官方包"));
+    }
+    main.appendChild(nameLine);
+    main.appendChild(el("div", "app-id",
+      (tab === "installed" && app.signed_id) ? app.signed_id : (app.bundle_id || "")));
+    row.appendChild(main);
+
+    const right = el("div", "app-right");
+    if (running) {
+      const step = currentStep(state);
+      right.appendChild(el("div", "", stageTitle(step, state.mode) + "…"));
+      const doneCount = (state.steps || [])
+        .filter((s) => s.status === "done").length;
+      right.appendChild(el("div", "sub act",
+        doneCount + "/" + (state.steps || []).length));
+    } else if (tab === "pending") {
+      right.appendChild(el("div", "",
+        fmtSize(app.size) || (app.source === "seal" ? "官方包" : "")));
+      right.appendChild(el("div", "sub act",
+        app.source === "seal" && !app.size
+          ? "点行下载安装"
+          : (fmtTime(app.imported_at) || "点行安装")));
+    } else {
+      const days = daysLeft(app.expires);
+      if (days === null) {
+        right.appendChild(el("div", "", "—"));
+        right.appendChild(el("div", "sub act", "点行续签"));
+      } else if (days <= 0) {
+        right.appendChild(el("div", "", "已过期"));
+        right.appendChild(el("div", "sub bad", "点行续签救援"));
+      } else {
+        right.appendChild(el("div", "", days + " 天"));
+        right.appendChild(el("div", "sub act", "点行续签"));
+      }
+    }
+    row.appendChild(right);
+
+    if (!(tab === "pending" && app.source === "seal")) {
+      const armed = deleteArmed === app.id + ":" + tab;
+      const del = el("button", "del" + (armed ? " armed" : ""),
+        armed ? "删除" : "×");
+      del.type = "button";
+      del.title = tab === "pending"
+        ? "删除安装包" : "只删记录，不卸载应用";
+      del.addEventListener("click", async (event) => {
+        event.stopPropagation();
+        if (!armed) {
+          deleteArmed = app.id + ":" + tab;
+          toast(tab === "pending"
+            ? "再点一次删除这个安装包"
+            : "再点一次只删记录，不卸载应用");
+          render(lastState);
+          setTimeout(() => { deleteArmed = ""; if (lastState) render(lastState); }, 3000);
+          return;
+        }
+        deleteArmed = "";
+        await action({action: "delete_app", app_id: app.id, which: tab});
+      });
+      row.appendChild(del);
+    }
+
+    row.addEventListener("click", () => {
+      if (state.phase === "running") {
+        if (running) openProgressDrawer(app, state.mode === "refresh" ? "refresh" : "install");
+        return;
+      }
+      if (tab === "installed") {
+        openActionDrawer(app);
+      } else {
+        openProgressDrawer(app, "install");
+        action({action: "install_app", app_id: app.id});
+      }
+    });
+    list.appendChild(row);
+
+    if (running) {
+      const step = currentStep(state);
+      const wrap = el("div", "row-progress");
       const bar = el("div", "bar");
       const fill = el("div");
-      fill.style.width = Math.max(0, Math.min(100, step.progress)) + "%";
+      let pct = typeof step.progress === "number" ? step.progress : null;
+      if (pct === null) {
+        const doneCount = (state.steps || [])
+          .filter((s) => s.status === "done" || s.status === "skipped").length;
+        pct = Math.round(doneCount * 100 / Math.max(1, (state.steps || []).length));
+      }
+      fill.style.width = Math.max(0, Math.min(100, pct)) + "%";
       bar.appendChild(fill);
-      body.appendChild(bar);
+      wrap.appendChild(bar);
+      list.appendChild(wrap);
     }
-    li.appendChild(body);
-    list.appendChild(li);
   });
 }
 
-function renderMessages(messages) {
-  const box = $("messages");
-  box.replaceChildren();
-  (messages || []).slice(-6).forEach((line) => box.appendChild(el("div", "", line)));
+/* ---------- 抽屉 ---------- */
+
+function setDrawerOpen(open) {
+  drawerOpen = open;
+  $("drawer").classList.toggle("open", open);
+  $("scrim").classList.toggle("open", open);
 }
 
+function closeDrawer() {
+  if (lastState && lastState.phase === "running" && drawerKind !== "action") {
+    drawerSuppressedFor = lastState.running_app_id || drawerAppId;
+    if (drawerKind === "pair" || drawerKind === "login" || drawerKind === "check") {
+      suppressedTaskMode = drawerKind;
+    }
+  }
+  setDrawerOpen(false);
+  drawerKind = "";
+  drawerDeleteArmed = false;
+}
+
+/* 抽屉骨架只在打开/切换抽屉时建一次；进度推进、轮询、阶段切换
+   只局部更新文字/轨道宽度/状态类，容器、遮罩、字段卡、转圈
+   保持同一 DOM 节点，不整抽屉重绘、不闪。 */
+let drawerBuiltKey = "";
+let drawerNodes = null;
+let stageTitleToken = 0;
+
+function setText(node, text) {
+  if (node && node.textContent !== text) node.textContent = text;
+}
+function setClass(node, cls) {
+  if (node && node.className !== cls) node.className = cls;
+}
+
+function buildMetaCard(keys) {
+  const card = el("div", "meta-card");
+  const vals = {};
+  keys.forEach((key) => {
+    const row = el("div", "meta-row");
+    row.appendChild(el("span", "meta-key", key));
+    const val = el("span", "meta-val");
+    row.appendChild(val);
+    card.appendChild(row);
+    vals[key] = val;
+  });
+  return {card: card, vals: vals};
+}
+
+function updateMeta(vals, rows) {
+  rows.forEach(([key, value, cls]) => {
+    const val = vals[key];
+    if (!val) return;
+    setText(val, value);
+    if (val.title !== value) val.title = value;
+    setClass(val, "meta-val" + (cls ? " " + cls : ""));
+  });
+}
+
+function buildProgressCard(withSegments) {
+  const card = el("div", "progress-card");
+  const line = el("div", "stage-line");
+  const spinner = el("div", "spinner");
+  const stageTitleNode = el("div", "stage-title");
+  line.appendChild(spinner);
+  line.appendChild(stageTitleNode);
+  card.appendChild(line);
+  const tip = el("p", "stage-tip");
+  card.appendChild(tip);
+  let segments = null;
+  if (withSegments) {
+    const wrap = el("div", "segments");
+    segments = [];
+    for (let i = 0; i < 5; i++) {
+      const seg = el("div", "segment");
+      const fill = el("div");
+      seg.appendChild(fill);
+      wrap.appendChild(seg);
+      segments.push({seg: seg, fill: fill});
+    }
+    card.appendChild(wrap);
+  }
+  return {card: card, spinner: spinner, stageTitle: stageTitleNode,
+          tip: tip, segments: segments};
+}
+
+/* 阶段文案淡出→换字→淡入，节点不换 */
+function setStageTitle(node, title) {
+  if (node.textContent === title) return;
+  if (!node.textContent) { node.textContent = title; return; }
+  const token = ++stageTitleToken;
+  node.classList.add("fading");
+  setTimeout(() => {
+    if (token !== stageTitleToken) return;
+    node.textContent = title;
+    node.classList.remove("fading");
+  }, 140);
+}
+
+function updateSegments(segments, state, step, phase) {
+  if (!segments) return;
+  const running = phase === "running";
+  const done = phase === "done";
+  const failed = phase === "failed" || phase === "cancelled";
+  const steps = (state && state.steps) || [];
+  const currentSeg = running && step.id !== undefined &&
+    STEP_SEGMENT[step.id] !== undefined ? STEP_SEGMENT[step.id] : -1;
+  segments.forEach(({seg, fill}, i) => {
+    let cls = "segment";
+    let width = "0%";
+    if (done || (running && i < currentSeg)) {
+      cls = "segment done";
+      width = "100%";
+    } else if (running && i === currentSeg) {
+      cls = "segment current";
+      const segSteps = steps.filter((s) => STEP_SEGMENT[s.id] === i);
+      const segDone = segSteps.filter(
+        (s) => s.status === "done" || s.status === "skipped").length;
+      let pct = segSteps.length
+        ? Math.round((segDone + 0.5) * 100 / segSteps.length) : 50;
+      if (typeof step.progress === "number") {
+        pct = Math.max(12, Math.min(100,
+          Math.round((segDone + step.progress / 100) * 100 /
+            Math.max(1, segSteps.length))));
+      }
+      width = Math.max(12, Math.min(100, pct)) + "%";
+    } else if (failed && i <= Math.max(0, currentSeg)) {
+      cls = "segment failed";
+      width = "100%";
+    }
+    setClass(seg, cls);
+    if (fill.style.width !== width) fill.style.width = width;
+  });
+}
+
+function accountOf(state) { return (state && state.account) || {}; }
+
+function buildDrawerSkeleton() {
+  const kind = drawerKind;
+  const head = $("drawer-head");
+  const body = $("drawer-body");
+  const foot = $("drawer-foot");
+  head.replaceChildren();
+  body.replaceChildren();
+  foot.replaceChildren();
+  const nodes = {footMode: ""};
+  stageTitleToken++;
+  lastStageTitle = "";
+
+  if (kind !== "pair" && kind !== "login" && kind !== "check") {
+    nodes.iconBox = el("div");
+    nodes.iconKey = null;
+    const box = el("div");
+    box.style.minWidth = "0";
+    nodes.headName = el("div", "d-name");
+    nodes.headSub = el("div", "d-sub");
+    box.appendChild(nodes.headName);
+    box.appendChild(nodes.headSub);
+    head.appendChild(nodes.iconBox);
+    head.appendChild(box);
+  }
+
+  if (kind === "action") {
+    const meta = buildMetaCard(
+      ["签名账户", "本机私钥", "描述文件", "有效期至", "Bundle ID"]);
+    nodes.metaVals = meta.vals;
+    body.appendChild(meta.card);
+    nodes.renew = el("button", "big", "立即续签");
+    nodes.renew.type = "button";
+    nodes.renew.addEventListener("click", () => {
+      const app = drawerApp;
+      openProgressDrawer(app, "refresh");
+      action({action: "refresh_app", app_id: app.id});
+    });
+    foot.appendChild(nodes.renew);
+    nodes.del = el("button", "big danger-text", "删除记录");
+    nodes.del.type = "button";
+    nodes.del.addEventListener("click", async () => {
+      if (!drawerDeleteArmed) {
+        drawerDeleteArmed = true;
+        renderDrawer(lastState);
+        setTimeout(() => {
+          drawerDeleteArmed = false;
+          if (drawerOpen && drawerKind === "action") renderDrawer(lastState);
+        }, 3000);
+        return;
+      }
+      drawerDeleteArmed = false;
+      const appId = drawerAppId;
+      closeDrawer();
+      await action({action: "delete_app", app_id: appId, which: "installed"});
+    });
+    foot.appendChild(nodes.del);
+  } else {
+    const isTask = kind === "pair" || kind === "login" || kind === "check";
+    const progress = buildProgressCard(!isTask);
+    nodes.spinner = progress.spinner;
+    nodes.stageTitle = progress.stageTitle;
+    nodes.tip = progress.tip;
+    nodes.segments = progress.segments;
+    body.appendChild(progress.card);
+    if (!isTask) {
+      const meta = buildMetaCard(["签名账户", "证书序列号", "Bundle ID"]);
+      nodes.metaVals = meta.vals;
+      body.appendChild(meta.card);
+    }
+    nodes.footButton = el("button", "big outline", "取消");
+    nodes.footButton.type = "button";
+    nodes.footButton.addEventListener("click", () => {
+      if (nodes.footMode === "cancel") action({action: "cancel"});
+      else closeDrawer();
+    });
+    foot.appendChild(nodes.footButton);
+  }
+  drawerNodes = nodes;
+  drawerBuiltKey = kind + "|" + drawerAppId;
+}
+
+function updateDrawerHead(app) {
+  const nodes = drawerNodes;
+  if (!nodes.headName) return;
+  const iconKey = app.source === "seal" ? "seal"
+    : (app.icon || "letter:" + (app.name || "?").slice(0, 1));
+  if (nodes.iconKey !== iconKey) {
+    nodes.iconKey = iconKey;
+    nodes.iconBox.replaceChildren(appIconNode(app));
+  }
+  setText(nodes.headName, app.name || "");
+  const version = app.installed_version || app.version;
+  setText(nodes.headSub, (version ? "v" + version : "官方包") +
+    (app.size ? " · " + fmtSize(app.size) : ""));
+}
+
+function updateFootButton(running, done) {
+  const nodes = drawerNodes;
+  if (!nodes.footButton) return;
+  nodes.footMode = running ? "cancel" : "close";
+  setClass(nodes.footButton, running ? "big outline" : "big");
+  setText(nodes.footButton, running ? "取消" : (done ? "完成" : "关闭"));
+}
+
+function openActionDrawer(app) {
+  drawerKind = "action";
+  drawerAppId = app.id;
+  drawerApp = app;
+  drawerDeleteArmed = false;
+  render.lastDrawerSig = "";
+  renderDrawer(lastState);
+  setDrawerOpen(true);
+}
+
+function openProgressDrawer(app, kind) {
+  drawerKind = kind;
+  drawerAppId = app.id;
+  drawerApp = app;
+  drawerSuppressedFor = "";
+  render.lastDrawerSig = "";
+  renderDrawer(lastState);
+  setDrawerOpen(true);
+}
+
+function openTaskDrawer(kind) {
+  drawerKind = kind;
+  drawerAppId = "";
+  drawerApp = {name: kind === "pair" ? "本机" : kind === "login" ? "Apple ID" : "本机",
+               source: "seal", version: ""};
+  drawerSuppressedFor = "";
+  render.lastDrawerSig = "";
+  renderDrawer(lastState);
+  setDrawerOpen(true);
+}
+
+function renderDrawer(state) {
+  if (!drawerKind || !drawerApp) return;
+  const app = (state && findApp(state, drawerAppId)) || drawerApp;
+  drawerApp = app;
+  const account = accountOf(state);
+  if (drawerBuiltKey !== drawerKind + "|" + drawerAppId || !drawerNodes) {
+    buildDrawerSkeleton();
+  }
+  const nodes = drawerNodes;
+  updateDrawerHead(app);
+
+  if (drawerKind === "action") {
+    setText($("drawer-title"), "应用操作");
+    const expired = app.expires && app.expires * 1000 <= Date.now();
+    updateMeta(nodes.metaVals, [
+      ["签名账户", account.email || "未登录"],
+      ["本机私钥", account.key_ready ? "可用" : "不可用",
+        account.key_ready ? "ok" : "bad"],
+      ["描述文件", !app.expires ? "未知" : (expired ? "已过期" : "有效"),
+        !app.expires ? "" : (expired ? "bad" : "ok")],
+      ["有效期至", fmtExpiry(app.expires),
+        !app.expires ? "" : (expired ? "bad" : "ok")],
+      ["Bundle ID", app.signed_id || app.bundle_id || "未知"]
+    ]);
+    setText(nodes.del, drawerDeleteArmed
+      ? "再点一次删除记录（不卸载应用）" : "删除记录");
+    return;
+  }
+
+  const phase = state ? state.phase : "idle";
+  const running = phase === "running";
+  const done = phase === "done";
+  const failed = phase === "failed" || phase === "cancelled";
+  const step = state ? currentStep(state) : {title: "准备中"};
+  setClass(nodes.spinner,
+    "spinner" + (done ? " done" : failed ? " failed" : ""));
+  setClass(nodes.tip, "stage-tip" + (running ? "" : " plain"));
+  updateFootButton(running, done);
+
+  if (drawerKind === "pair" || drawerKind === "login" || drawerKind === "check") {
+    const names = {pair: "设备配对", login: "添加账号", check: "检查设备连接"};
+    setText($("drawer-title"), done
+      ? (drawerKind === "pair" ? "配对完成"
+        : drawerKind === "login" ? "登录完成" : "检查完成")
+      : failed
+        ? (phase === "cancelled" ? "已取消" : names[drawerKind] + "失败")
+        : names[drawerKind]);
+    setStageTitle(nodes.stageTitle, done
+      ? (drawerKind === "pair" ? "已配对"
+        : drawerKind === "login" ? "已登录" : "检查完成")
+      : failed
+        ? ((state && state.error && state.error.title) || "失败")
+        : stageTitle(step, drawerKind === "login" ? "refresh" : "install"));
+    setText(nodes.tip, running
+      ? (drawerKind === "pair"
+        ? "在系统配对窗口按提示输入此配对码，然后返回 Seal。"
+        : "请保持页面打开，不要锁屏或切换 App。")
+      : done
+        ? (drawerKind === "pair"
+          ? "这台设备已配对，可以安装和续签了。"
+          : drawerKind === "login"
+            ? "登录已保存，安装和续签时不用再输密码。"
+            : "结果在设备页的诊断区。")
+        : (failed && state && state.error)
+          ? (state.error.message || "") +
+            (state.error.fix ? " " + state.error.fix : "")
+          : "");
+    return;
+  }
+
+  /* 进度抽屉：正在签名 / 正在续签 */
+  const kind = drawerKind;
+  setText($("drawer-title"), done
+    ? (kind === "refresh" ? "续签完成" : "签名完成")
+    : failed
+      ? (phase === "cancelled" ? "已取消"
+        : (kind === "refresh" ? "续签失败" : "签名失败"))
+      : (kind === "refresh" ? "正在续签" : "正在签名"));
+  setStageTitle(nodes.stageTitle, done
+    ? (kind === "refresh" ? "续签并安装成功" : "签名并安装成功")
+    : failed
+      ? ((state && state.error && state.error.title) || "失败")
+      : stageTitle(step, kind));
+  setText(nodes.tip, running
+    ? "请保持页面打开，不要锁屏或切换 App。"
+    : done && state && state.result
+      ? "有效期至 " + fmtExpiry(state.result.expires) + "。"
+      : failed && state && state.error
+        ? (state.error.message || "") +
+          (state.error.fix ? " " + state.error.fix : "")
+        : "请保持页面打开，不要锁屏或切换 App。");
+  updateSegments(nodes.segments, state, step, phase);
+  updateMeta(nodes.metaVals, [
+    ["签名账户", account.email || "未登录"],
+    ["证书序列号", app.cert_serial || account.cert_serial || "—"],
+    ["Bundle ID", app.signed_id || app.bundle_id || "未知"]
+  ]);
+}
+
+$("scrim").addEventListener("click", () => {
+  /* 提问/配对进行中不许点遮罩关掉，免得用户找不到入口 */
+  if (lastState && (lastState.question || lastState.pairing)) return;
+  closeDrawer();
+});
 function drawPipCanvas(code, attempt) {
   const canvas = $("pip-canvas");
   const ctx = canvas.getContext("2d");
@@ -373,7 +1235,7 @@ function renderPairing(pairing, state) {
     card.classList.add("hidden");
     return;
   }
-  card.classList.remove("hidden");
+  if (card.classList.contains("hidden")) { card.classList.remove("hidden"); card.classList.remove("card-in"); void card.offsetWidth; card.classList.add("card-in"); }
   $("pair-code").textContent = pairing.code;
   $("pair-hint").textContent =
     "在设置 → 隐私与安全性 → 开发者模式里点 Pair with Seal Installer，输入上面的码" +
@@ -390,7 +1252,6 @@ async function submitAnswer(payload) {
   if (result.status !== 200) {
     $("question-message").textContent = "回答没送达，请再试一次。";
   }
-  poll();
 }
 
 function renderQuestion(question) {
@@ -403,7 +1264,7 @@ function renderQuestion(question) {
   }
   if (question.id === lastQuestionId) return;
   lastQuestionId = question.id;
-  card.classList.remove("hidden");
+  card.classList.remove("hidden"); card.classList.remove("card-in"); void card.offsetWidth; card.classList.add("card-in");
   $("question-title").textContent = question.title || "需要你确认";
   $("question-message").textContent = question.message || "";
   const body = $("question-body");
@@ -417,7 +1278,7 @@ function renderQuestion(question) {
     input.autocorrect = "off";
     input.spellcheck = false;
     input.placeholder = question.secret ? "输入密码" : "输入内容";
-    const button = el("button", "primary", "继续");
+    const button = el("button", "action primary", "继续");
     button.type = "button";
     const submit = () => {
       const value = input.value;
@@ -439,7 +1300,7 @@ function renderQuestion(question) {
     input.autocomplete = "off";
     input.maxLength = 6;
     input.placeholder = "------";
-    const button = el("button", "primary", "提交验证码");
+    const button = el("button", "action primary", "确认验证码");
     button.type = "button";
     const submit = () => {
       const value = input.value;
@@ -453,7 +1314,7 @@ function renderQuestion(question) {
     body.appendChild(input);
     body.appendChild(button);
     (question.options || []).forEach((label, index) => {
-      const option = el("button", "", label);
+      const option = el("button", "action", label);
       option.type = "button";
       option.addEventListener("click", () =>
         submitAnswer({question_id: question.id, index: index}));
@@ -462,7 +1323,7 @@ function renderQuestion(question) {
     setTimeout(() => input.focus(), 50);
   } else if (question.kind === "choice") {
     (question.options || []).forEach((label, index) => {
-      const option = el("button", index === 0 ? "primary" : "", label);
+      const option = el("button", "action" + (index === 0 ? " primary" : ""), label);
       option.type = "button";
       option.addEventListener("click", () =>
         submitAnswer({question_id: question.id, index: index}));
@@ -470,11 +1331,11 @@ function renderQuestion(question) {
     });
   } else if (question.kind === "confirm") {
     const row = el("div", "row");
-    const yes = el("button", "primary", "确认");
+    const yes = el("button", "action primary", "确认");
     yes.type = "button";
     yes.addEventListener("click", () =>
       submitAnswer({question_id: question.id, confirmed: true}));
-    const no = el("button", "", "取消");
+    const no = el("button", "action", "取消");
     no.type = "button";
     no.addEventListener("click", () =>
       submitAnswer({question_id: question.id, confirmed: false}));
@@ -484,14 +1345,124 @@ function renderQuestion(question) {
   }
 }
 
+function renderMe(state) {
+  const account = accountOf(state);
+  const paired = $("me-paired");
+  paired.textContent = account.paired ? "已配对" : "未配对";
+  paired.className = "val" + (account.paired ? " ok" : "");
+  const login = $("me-login");
+  login.textContent = account.email || (account.logged_in ? "已登录" : "未登录");
+  login.className = "val" + (account.logged_in ? " ok" : "");
+  const cert = $("me-cert");
+  cert.textContent = account.cert_ready ? "可用" : "登录后获取";
+  cert.className = "val" + (account.cert_ready ? " ok" : "");
+}
+
+function renderDevice(state) {
+  const account = accountOf(state);
+  const status = $("device-status");
+  status.textContent = account.paired ? "已配对" : "未配对";
+  status.className = "status-big" + (account.paired ? " ok" : "");
+  $("device-status-note").textContent = account.paired
+    ? "配对记录已保存在保险库里，安装和续签直接用。"
+    : "还没有配对记录。iOS 27 或更高可以直接配对；低版本导入配对文件。";
+  const pairButton = $("pair-button");
+  pairButton.textContent = account.paired ? "重新配对" : "开始配对";
+  /* 按系统版本选路线：27+ 广播配对；27 以下只呈现导入；
+     探测不到两个入口都留，不误判堵死。 */
+  const route = account.pairing_route || "both";
+  const importOnly = route === "import";
+  pairButton.classList.toggle("hidden", importOnly);
+  $("pair-steps-label").classList.toggle("hidden", importOnly);
+  $("pair-steps-group").classList.toggle("hidden", importOnly);
+  $("pair-route-note").textContent = importOnly
+    ? "这台设备是 iOS " + (account.ios_version || "") +
+      "，低版本不能直接配对。请在下面导入配对文件，导入后安装和续签都能用。"
+    : route === "broadcast"
+      ? "这台设备是 iOS " + (account.ios_version || "") +
+        "，可以直接配对。也可以导入已有的配对文件。"
+      : "没探测到系统版本：可以直接配对，也可以导入配对文件，哪个能用用哪个。";
+  const running = state && state.phase === "running";
+  pairButton.disabled = !!running;
+  $("check-button").disabled = !!running;
+  if (state && state.mode === "check" && state.messages && state.messages.length) {
+    $("check-card").classList.remove("hidden");
+    const box = $("check-lines");
+    box.replaceChildren();
+    state.messages.forEach((line) => {
+      box.appendChild(el("div", "check-line", line));
+    });
+  }
+}
+
+function renderAccount(state) {
+  const account = accountOf(state);
+  const current = $("account-current");
+  current.classList.toggle("hidden", !account.logged_in);
+  if (account.logged_in) {
+    $("account-current-email").textContent =
+      account.email || "已登录（邮箱读不到）";
+  }
+  $("login-button").disabled = !!(state && state.phase === "running");
+}
+
 function render(state) {
-  renderSteps(state.steps || []);
-  renderMessages(state.messages || []);
+  if (!state) return;
+  lastState = state;
+  renderApps(state);
   renderPairing(state.pairing, state);
   renderQuestion(state.question);
+  renderMe(state);
+  renderDevice(state);
+  renderAccount(state);
 
+  /* 运行开始自动弹进度抽屉（续签全部逐个弹）；用户关过的不再弹，
+     但提问/配对出现时必须弹回来，免得流程卡住没入口。 */
+  if (state.phase === "running" && state.running_app_id) {
+    const app = findApp(state, state.running_app_id);
+    const mustShow = !!(state.question || state.pairing ||
+      state.current_step === "pair");
+    if (app && (!drawerOpen || drawerAppId !== app.id) &&
+        (mustShow || drawerSuppressedFor !== app.id)) {
+      openProgressDrawer(app, state.mode === "refresh" ? "refresh" : "install");
+    }
+  }
+  if (state.phase === "running" &&
+      (state.mode === "pair" || state.mode === "login" || state.mode === "check") &&
+      drawerKind !== state.mode &&
+      (suppressedTaskMode !== state.mode || state.question || state.pairing)) {
+    openTaskDrawer(state.mode);
+  }
+  if (state.phase !== "running" && prevPhase === "running") {
+    drawerSuppressedFor = "";
+    suppressedTaskMode = "";
+    if (state.phase === "done" &&
+        (state.mode === "install" || state.mode === "refresh")) {
+      tab = "installed";
+    }
+  }
+  prevPhase = state.phase;
+
+  if (drawerOpen) {
+    /* 只在相关状态变化时重绘抽屉，否则每轮轮询重建 DOM
+       会让转圈和进度轨道动画跳帧。 */
+    const step = currentStep(state);
+    const sig = [drawerKind, drawerAppId, state.phase, step.id,
+      step.status, step.progress, drawerDeleteArmed,
+      accountOf(state).email, state.error && state.error.message,
+      state.result && state.result.expires].join("|");
+    if (sig !== render.lastDrawerSig) {
+      render.lastDrawerSig = sig;
+      renderDrawer(state);
+    }
+  }
+
+  const drawerShowsOutcome = (drawerOpen && drawerKind !== "action" ||
+    state.mode === "pair" || state.mode === "login" || state.mode === "check") &&
+    (state.phase === "done" || state.phase === "failed" ||
+     state.phase === "cancelled");
   const errorCard = $("error-card");
-  if (state.error) {
+  if (state.error && !drawerShowsOutcome) {
     errorCard.classList.remove("hidden");
     $("error-title").textContent =
       state.phase === "cancelled" ? "已取消" : (state.error.title + "失败");
@@ -502,25 +1473,21 @@ function render(state) {
   }
 
   const resultCard = $("result-card");
-  if (state.phase === "done" && state.result) {
+  if (state.phase === "done" && state.result && !drawerShowsOutcome) {
     resultCard.classList.remove("hidden");
     const until = state.result.expires
       ? new Date(state.result.expires * 1000).toLocaleDateString()
       : "7 天后";
-    $("result-title").textContent = state.result.profile_only ? "救援完成" : "安装完成";
-    $("result-message").textContent = state.result.profile_only
-      ? "Seal 描述文件已刷新，可用到 " + until + "。"
-      : "Seal " + (state.result.version || "") + " 已安装并打开，可用到 " + until + "。";
+    const name = state.result.app_name || "Seal";
+    $("result-title").textContent = state.result.profile_only ? "续签完成" : "安装完成";
+    $("result-message").textContent =
+      name + " " + (state.result.version || "") + " 可用到 " + until + "。";
   } else {
     resultCard.classList.add("hidden");
   }
 
-  $("start-button").classList.toggle("hidden", !state.can_start);
-  if (state.can_start && state.phase !== "idle") {
-    $("start-button").textContent = mode === "refresh" ? "重新救援" : "重新安装";
-  }
-  $("cancel-button").classList.toggle("hidden", !state.can_cancel);
-  $("quit-button").textContent = state.phase === "done" ? "完成" : "退出";
+  $("cancel-button").classList.toggle(
+    "hidden", !(state.can_cancel && !drawerOpen));
 }
 
 async function refreshLog() {
@@ -546,46 +1513,195 @@ async function poll() {
   }
 }
 
-$("start-button").addEventListener("click", async () => {
-  $("start-button").disabled = true;
-  await action({action: "start", mode: mode});
-  $("start-button").disabled = false;
-  poll();
-});
+function setView(next) {
+  view = next;
+  const views = {
+    apps: $("view-apps"), me: $("view-me"),
+    device: $("view-device"), account: $("view-account")
+  };
+  Object.keys(views).forEach((key) => {
+    views[key].classList.toggle("hidden", view !== key);
+  });
+  const shown = views[view];
+  const enterClass = (view === "device" || view === "account")
+    ? "sub-enter" : "view-enter";
+  shown.classList.remove("view-enter", "sub-enter");
+  void shown.offsetWidth;
+  shown.classList.add(enterClass);
+  $("nav-apps").className = view === "apps" ? "sel" : "";
+  $("nav-me").className = view === "apps" ? "" : "sel";
+  $("page-title").textContent = {
+    apps: "Seal", me: "我的", device: "设备", account: "添加账号"
+  }[view];
+  $("back-button").classList.toggle(
+    "hidden", !(view === "device" || view === "account"));
+  $("upload-button").classList.toggle("hidden", view !== "apps");
+  $("subtitle").classList.toggle("hidden", view !== "apps");
+  if (view === "me") refreshLog();
+  window.scrollTo(0, 0);
+}
 
-$("cancel-button").addEventListener("click", async () => {
-  await action({action: "cancel"});
-  poll();
+$("back-button").addEventListener("click", () => setView("me"));
+$("me-device-row").addEventListener("click", () => setView("device"));
+$("me-account-row").addEventListener("click", () => setView("account"));
+$("pair-button").addEventListener("click", () => {
+  const paired = !!(lastState && accountOf(lastState).paired);
+  openTaskDrawer("pair");
+  action({action: "pair_only", force: paired});
 });
-
-$("quit-button").addEventListener("click", async () => {
-  if (!quitArmed) {
-    quitArmed = true;
-    $("quit-button").textContent = "再点一次确认退出";
-    setTimeout(() => { quitArmed = false; poll(); }, 3000);
+$("check-button").addEventListener("click", () => {
+  openTaskDrawer("check");
+  action({action: "check_connection"});
+});
+$("login-button").addEventListener("click", async () => {
+  const email = $("login-email").value.trim();
+  const password = $("login-password").value;
+  if (!email) { toast("请输入 Apple ID 邮箱或手机号"); return; }
+  if (!password) { toast("请输入密码"); return; }
+  $("login-password").value = "";
+  openTaskDrawer("login");
+  await action({action: "login_only", email: email, password: password});
+});
+$("login-password").addEventListener("keydown", (event) => {
+  if (event.key === "Enter") $("login-button").click();
+});
+$("export-pairing-row").addEventListener("click", async () => {
+  if (!exportArmed) {
+    exportArmed = true;
+    $("export-pairing-val").textContent = "再点一次导出";
+    toast("配对文件含设备连接密钥，请妥善保存，勿发给他人或上传公共网盘。");
+    setTimeout(() => {
+      exportArmed = false;
+      $("export-pairing-val").textContent = "›";
+    }, 4000);
     return;
   }
-  await action({action: "quit"});
-  document.body.replaceChildren(el("main", "", "已退出，可以关闭这个页面。"));
+  exportArmed = false;
+  $("export-pairing-val").textContent = "›";
+  try {
+    const response = await fetch("/api/export-pairing", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Seal-Request": "1",
+        "X-Seal-CSRF": csrf,
+        "X-Seal-Session": sessionToken
+      },
+      body: JSON.stringify({confirmed: true})
+    });
+    if (response.status !== 200) {
+      let data = {};
+      try { data = await response.json(); } catch (e) { data = {}; }
+      toast(data.error || "导出失败，请重试");
+      return;
+    }
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "SealPairing.mobiledevicepairing";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+    toast("配对文件已导出，请妥善保存。");
+  } catch (e) {
+    toast("导出失败，请重试");
+  }
+});
+$("import-pairing-input").addEventListener("change", async (event) => {
+  const file = event.target.files && event.target.files[0];
+  event.target.value = "";
+  if (!file) return;
+  if (file.size > 1024 * 1024) {
+    toast("配对文件太大了（上限 1 MB），这不像配对文件。");
+    return;
+  }
+  toast("正在导入并验证配对文件…");
+  try {
+    const response = await fetch("/api/import-pairing", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: {
+        "X-Seal-Request": "1",
+        "X-Seal-CSRF": csrf,
+        "X-Seal-Session": sessionToken,
+        "Content-Type": "application/octet-stream"
+      },
+      body: file
+    });
+    let data = {};
+    try { data = await response.json(); } catch (e) { data = {}; }
+    if (response.status === 200 && data.ok) {
+      openTaskDrawer("pair");
+    } else {
+      toast(data.error || "导入失败，请重试");
+    }
+  } catch (e) {
+    toast("导入失败，请重试");
+  }
+  poll();
 });
 
-$("log-button").addEventListener("click", async () => {
+$("nav-apps").addEventListener("click", () => setView("apps"));
+$("nav-me").addEventListener("click", () => setView("me"));
+$("tab-pending").addEventListener("click", () => { tab = "pending"; render(lastState); });
+$("tab-installed").addEventListener("click", () => { tab = "installed"; render(lastState); });
+$("refresh-all").addEventListener("click", () => action({action: "refresh_all"}));
+$("cancel-button").addEventListener("click", () => action({action: "cancel"}));
+
+$("upload-input").addEventListener("change", async (event) => {
+  const file = event.target.files && event.target.files[0];
+  event.target.value = "";
+  if (!file) return;
+  toast("正在上传 " + file.name + "…");
+  try {
+    const response = await fetch("/api/upload", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: {
+        "X-Seal-Request": "1",
+        "X-Seal-CSRF": csrf,
+        "X-Seal-Session": sessionToken,
+        "Content-Type": "application/octet-stream"
+      },
+      body: file
+    });
+    let data = {};
+    try { data = await response.json(); } catch (e) { data = {}; }
+    if (response.status === 200 && data.ok) {
+      tab = "pending";
+      toast("已加入待安装：" + ((data.app && data.app.name) || file.name));
+    } else {
+      toast((data && data.error) || "上传失败，请重试");
+    }
+  } catch (e) {
+    toast("上传失败，请重试");
+  }
+  poll();
+});
+
+$("log-row").addEventListener("click", async () => {
   const pre = $("log");
   if (!pre.classList.contains("hidden")) {
     pre.classList.add("hidden");
-    $("copy-log-button").classList.add("hidden");
+    $("log-toggle").textContent = "查看 ›";
     return;
   }
-  const result = await api("/api/log");
-  const lines = (result.data && result.data.lines) || [];
-  pre.textContent = lines.length ? lines.join("\n") : "还没有日志。";
   pre.classList.remove("hidden");
-  $("copy-log-button").classList.remove("hidden");
+  $("log-toggle").textContent = "收起 ›";
+  refreshLog();
 });
 
-$("copy-log-button").addEventListener("click", async () => {
-  const button = $("copy-log-button");
-  const text = $("log").textContent || "";
+$("copy-log-row").addEventListener("click", async () => {
+  const pre = $("log");
+  if (pre.classList.contains("hidden")) {
+    pre.classList.remove("hidden");
+    $("log-toggle").textContent = "收起 ›";
+    await refreshLog();
+  }
+  const text = pre.textContent || "";
   let copied = false;
   try {
     if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -596,21 +1712,34 @@ $("copy-log-button").addEventListener("click", async () => {
   if (!copied) {
     try {
       const range = document.createRange();
-      range.selectNodeContents($("log"));
+      range.selectNodeContents(pre);
       const selection = window.getSelection();
       selection.removeAllRanges();
       selection.addRange(range);
       copied = document.execCommand("copy");
     } catch (e) { copied = false; }
   }
-  button.textContent = copied ? "已复制" : "复制失败，请长按日志手动复制";
-  setTimeout(() => { button.textContent = "复制日志"; }, 1600);
+  $("copy-log-val").textContent = copied ? "已复制" : "请长按日志复制";
+  setTimeout(() => { $("copy-log-val").textContent = ""; }, 1800);
+});
+
+$("quit-button").addEventListener("click", async () => {
+  if (!quitArmed) {
+    quitArmed = true;
+    $("quit-button").textContent = "再点一次确认退出";
+    setTimeout(() => {
+      quitArmed = false;
+      $("quit-button").textContent = "退出安装器";
+    }, 3000);
+    return;
+  }
+  await action({action: "quit"});
+  document.body.replaceChildren(el("main", "", "已退出，可以关闭这个页面。"));
 });
 
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) poll();
 });
-
 
 async function bootstrapSession() {
   const code = new URLSearchParams(location.search).get("code") || location.hash.replace(/^#/, "");

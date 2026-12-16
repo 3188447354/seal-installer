@@ -109,7 +109,9 @@ _GUARD_LOCK = threading.Lock()
 
 
 @contextmanager
-def vendor_state_guard(state_dir: Path, vault: Any) -> Iterator[None]:
+def vendor_state_guard(
+    state_dir: Path, vault: Any, signing_key_entry: str | None = None
+) -> Iterator[None]:
     """调用 vendor 核心期间的守卫：状态目录对齐 + 敏感写拦截进保险库。"""
     from .vendor.baristore import state as vendor_state
 
@@ -129,6 +131,9 @@ def vendor_state_guard(state_dir: Path, vault: Any) -> Iterator[None]:
 
         def guarded_write(target: str, data: Any) -> None:
             entry = vault_entry_for_filename(os.path.basename(str(target)))
+            if entry == SIGNING_KEY and signing_key_entry:
+                # 多账号：vendor 写签名私钥时落当前账号条目，不串账号。
+                entry = signing_key_entry
             if entry is not None:
                 raw = data if isinstance(data, (bytes, bytearray)) else str(data).encode()
                 vault.set(entry, bytes(raw))

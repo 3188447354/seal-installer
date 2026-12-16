@@ -13,15 +13,15 @@ class Step:
 
 
 INSTALL_STEPS: tuple[Step, ...] = (
-    Step("doctor", "环境检查", "宿主、Wi-Fi、回环 VPN、存储空间"),
-    Step("pair", "设备配对", "开发者模式里与本机配对，保存配对记录"),
-    Step("login", "Apple ID 登录", "anisette + SRP 登录 + 双重认证，密码不保存"),
-    Step("download", "下载 Seal", "按签名清单下载 IPA 并校验 SHA-256"),
-    Step("portal", "证书与描述文件", "复用已有证书，注册 App ID，获取描述文件"),
-    Step("sign", "签名", "按 com.mjorb.seal.<TeamID> 身份签名主 App 与扩展"),
-    Step("install", "安装", "AFC 上传 + installation_proxy 安装，保留已有数据"),
-    Step("handoff", "状态交接", "迁移包放入 Seal bootstrap inbox"),
-    Step("open", "打开 Seal", "验证安装结果并打开 Seal"),
+    Step("doctor", "检查环境", "Wi-Fi、回环 VPN、存储空间"),
+    Step("pair", "配对本机", "在开发者模式里与这台手机配对"),
+    Step("login", "登录 Apple ID", "密码只用来登录，不保存"),
+    Step("download", "准备安装包", "下载并校验，或读取你上传的包"),
+    Step("portal", "准备证书", "证书、应用标识与描述文件"),
+    Step("sign", "签名", "用你的 Apple ID 给应用签名"),
+    Step("install", "安装到手机", "保留已有数据"),
+    Step("handoff", "交接状态", "把账号与配对交给 Seal"),
+    Step("open", "打开 Seal", "确认装好并打开"),
 )
 
 

@@ -22,6 +22,8 @@ from .identity import (
     CANONICAL_BUNDLE_ID,
     extension_bundle_id,
     independent_extensions,
+    mapped_bundle_id,
+    mapped_extension_id,
     seal_bundle_id,
 )
 from .manifest import SealRelease
@@ -82,15 +84,15 @@ def entitlements_digest(package: PackageInfo) -> str:
     return hashlib.sha256(canonical).hexdigest()
 
 
-def inspect_ipa(path: Path, release: SealRelease | None = None) -> PackageInfo:
-    """解析已校验哈希的 Seal IPA，核对身份/版本/扩展集合。"""
+def _inspect_bundles(path: Path) -> PackageInfo:
+    """解析 IPA 的全部 bundle（主 App + 扩展），不做身份断言。"""
     from .vendor.baristore.sign import bundle as bundle_mod
 
     try:
         ipa = bundle_mod.Ipa(str(path))
         bundles = ipa.bundles()
     except Exception as exc:
-        raise PackageError(f"Seal IPA 无法解析：{exc}") from exc
+        raise PackageError(f"安装包无法解析：{exc}") from exc
 
     infos: list[BundleInfo] = []
     with zipfile.ZipFile(str(path)) as reader:
@@ -119,9 +121,23 @@ def inspect_ipa(path: Path, release: SealRelease | None = None) -> PackageInfo:
             )
     mains = [b for b in infos if b.kind == bundle_mod.APP]
     if len(mains) != 1:
-        raise PackageError("Seal IPA 里主 App 数量不对，已拒绝使用")
+        raise PackageError("安装包里主应用数量不对，已拒绝使用")
     main = mains[0]
     extensions = [b for b in infos if b.kind != bundle_mod.APP]
+    if not main.original_id:
+        raise PackageError("安装包没有 Bundle ID，已拒绝使用")
+    return PackageInfo(path=path, main=main, extensions=extensions)
+
+
+def inspect_any_ipa(path: Path) -> PackageInfo:
+    """解析用户上传的任意 IPA（只做结构校验，签名时再核对能力）。"""
+    return _inspect_bundles(path)
+
+
+def inspect_ipa(path: Path, release: SealRelease | None = None) -> PackageInfo:
+    """解析已校验哈希的 Seal IPA，核对身份/版本/扩展集合。"""
+    package = _inspect_bundles(path)
+    main, extensions = package.main, package.extensions
     if main.original_id != CANONICAL_BUNDLE_ID:
         raise PackageError(
             f"Seal IPA 的 Bundle ID 是 {main.original_id}，不是 {CANONICAL_BUNDLE_ID}，已拒绝使用"
@@ -144,19 +160,28 @@ def inspect_ipa(path: Path, release: SealRelease | None = None) -> PackageInfo:
             actual = tuple(sorted(ext.original_id for ext in extensions))
             if actual != tuple(sorted(release.extensions)):
                 raise PackageError("Seal IPA 扩展集合与清单不一致，已拒绝使用")
-    package = PackageInfo(path=path, main=main, extensions=extensions)
     if release is not None and release.entitlements_sha256:
         if entitlements_digest(package) != release.entitlements_sha256:
             raise PackageError("Seal IPA entitlements 与清单摘要不一致，已拒绝使用")
     return package
 
 
-def mapped_ids(package: PackageInfo, team_id: str) -> dict[str, str]:
-    """bundle dir -> 签名后 Bundle ID。"""
-    main_mapped = seal_bundle_id(team_id)
+def mapped_ids(
+    package: PackageInfo, team_id: str, *, seal: bool = True
+) -> dict[str, str]:
+    """bundle dir -> 签名后 Bundle ID。Seal 固定身份；任意应用原 ID+TeamID。"""
+    if seal:
+        main_mapped = seal_bundle_id(team_id)
+        result = {package.main.dir: main_mapped}
+        for ext in package.extensions:
+            result[ext.dir] = extension_bundle_id(ext.original_id, main_mapped)
+        return result
+    main_mapped = mapped_bundle_id(package.main.original_id, team_id)
     result = {package.main.dir: main_mapped}
     for ext in package.extensions:
-        result[ext.dir] = extension_bundle_id(ext.original_id, main_mapped)
+        result[ext.dir] = mapped_extension_id(
+            ext.original_id, package.main.original_id, main_mapped
+        )
     return result
 
 
@@ -170,7 +195,8 @@ def independent_extension_dirs(package: PackageInfo) -> set[str]:
 
 
 def rewrite_info(
-    info: dict, *, original_id: str, mapped_id: str, is_main: bool
+    info: dict, *, original_id: str, mapped_id: str, is_main: bool,
+    seal: bool = True,
 ) -> dict:
     """按原生 Seal 签名规则改写一份 Info.plist（不改 CFBundleIdentifier，
     那由签名计划的 Signing.new_id 负责；版本字段不改写）。"""
@@ -179,7 +205,7 @@ def rewrite_info(
     out["ALTDevicePairingString"] = PAIRING_PLACEHOLDER
     out.pop("DTXcode", None)
     out.pop("DTXcodeBuild", None)
-    if is_main:
+    if is_main and seal:
         out["SealOriginalBundleIdentifier"] = CANONICAL_BUNDLE_ID
         _ensure_url_schemes(out, mapped_id)
         _ensure_uti_markers(out, mapped_id)
@@ -242,6 +268,7 @@ def bundle_entitlements(
     team_id: str,
     app_id_identifier: str,
     profile_entitlements: dict,
+    seal: bool = True,
 ) -> dict:
     """签名 entitlements：三项基础 + 扩展真正请求且 profile 授权的能力。
 
@@ -256,10 +283,19 @@ def bundle_entitlements(
     requested = set(bundle.entitlements.keys()) - _TOPOLOGY_IGNORED
     for key in sorted(requested):
         if key not in profile_entitlements:
-            raise PackageError(
-                f"{bundle.name} 请求了描述文件未授权的能力 {key}，已停止签名"
-            )
+            if seal:
+                raise PackageError(
+                    f"{bundle.name} 请求了描述文件未授权的能力 {key}，已停止签名"
+                )
+            # 任意应用：免费账号给不了的能力只能去掉，否则装不上；
+            # 对应功能在该应用里不可用，其余照常。
+            continue
         result[key] = profile_entitlements[key]
+    if not seal:
+        # 描述文件实际授权的 App Group 带上（门户已注册时才有）。
+        groups = profile_entitlements.get("com.apple.security.application-groups")
+        if isinstance(groups, list) and groups:
+            result["com.apple.security.application-groups"] = groups
     return result
 
 
@@ -303,7 +339,7 @@ def validate_profile(
         raise PackageError("描述文件没有 entitlements，已停止")
     application_id = entitlements.get("application-identifier")
     if application_id != f"{team_id}.{app_id_identifier}":
-        raise PackageError("描述文件的 application-identifier 与 Seal 身份不一致，已停止")
+        raise PackageError("描述文件的应用标识与签名身份不一致，已停止")
     expires = _unix(plist.get("ExpirationDate"))
     if not expires:
         raise PackageError("描述文件没有过期时间，已停止")
@@ -372,7 +408,7 @@ class SignResult:
     expires: int
 
 
-def sign_seal_ipa(
+def sign_ipa(
     package: PackageInfo,
     *,
     team_id: str,
@@ -381,8 +417,9 @@ def sign_seal_ipa(
     profiles: dict[str, tuple[bytes, ProfileInfo]],
     out_path: Path,
     progress=None,
+    seal: bool = True,
 ) -> SignResult:
-    """按固定身份签名 Seal IPA。
+    """签名 IPA。Seal 按固定身份；任意应用原 ID+TeamID。
 
     `profiles` 以 bundle dir 为键：主 App 必有；独立扩展各有自己的；
     共享扩展不在其中，复用主 profile（application-identifier 指向主 App）。
@@ -391,9 +428,9 @@ def sign_seal_ipa(
     from .vendor.baristore.sign import bundle as bundle_mod
     from .vendor.baristore.sign import codesign
 
-    ids = mapped_ids(package, team_id)
+    ids = mapped_ids(package, team_id, seal=seal)
     if package.main.dir not in profiles:
-        raise PackageError("缺少 Seal 主描述文件，已停止签名")
+        raise PackageError("缺少主应用描述文件，已停止签名")
     main_profile, main_profile_info = profiles[package.main.dir]
 
     ipa = bundle_mod.Ipa(str(package.path))
@@ -401,12 +438,13 @@ def sign_seal_ipa(
     for info in package.bundles:
         bundle = bundles.get(info.dir)
         if bundle is None:
-            raise PackageError(f"Seal IPA 里找不到 {info.name}，已停止签名")
+            raise PackageError(f"安装包里找不到 {info.name}，已停止签名")
         rewritten = rewrite_info(
             bundle.info,
             original_id=info.original_id,
             mapped_id=ids[info.dir],
             is_main=info.dir == package.main.dir,
+            seal=seal,
         )
         ipa.write_info(info.dir, rewritten)
         bundle.info = rewritten
@@ -426,6 +464,7 @@ def sign_seal_ipa(
             team_id=team_id,
             app_id_identifier=app_id_identifier,
             profile_entitlements=profile_info.entitlements,
+            seal=seal,
         )
         plan_bundles[info.dir] = bundle_mod.Signing(ids[info.dir], profile, entitlements)
 
@@ -448,7 +487,7 @@ def sign_seal_ipa(
     except PackageError:
         raise
     except Exception as exc:
-        raise PackageError(f"Seal 签名失败：{exc}") from exc
+        raise PackageError(f"签名失败：{exc}") from exc
     return SignResult(
         signed_path=out_path,
         size=size,
@@ -465,3 +504,9 @@ def os_chmod_dir(path: Path) -> None:
         os.chmod(path, 0o700)
     except OSError:
         pass
+
+
+def sign_seal_ipa(package: PackageInfo, **kwargs) -> SignResult:
+    """兼容入口：按 Seal 固定身份签名。"""
+    kwargs["seal"] = True
+    return sign_ipa(package, **kwargs)
