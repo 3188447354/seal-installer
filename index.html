@@ -2,44 +2,172 @@
 <html lang="zh-Hans">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Seal 命令行安装器</title>
+<meta name="description" content="手机上没有 Seal 时，用 a-Shell mini 一条命令把 Seal 装进手机，不需要电脑。">
 <style>
-  body { font-family: -apple-system, system-ui, sans-serif; margin: 2rem auto;
-         max-width: 42rem; padding: 0 1rem; line-height: 1.7; }
-  code, pre { background: #f2f2f7; border-radius: .5rem; }
-  code { padding: .1rem .35rem; }
-  pre { padding: 1rem; overflow-x: auto; }
-  @media (prefers-color-scheme: dark) {
-    body { background: #111; color: #eee; }
-    code, pre { background: #222; }
+  :root{
+    color-scheme:light dark;
+    --bg:#eef1f7;--card:rgba(255,255,255,.72);--solid:#fff;--text:#10141c;
+    --muted:#626b7a;--line:rgba(60,72,96,.14);--accent:#0a6cff;--accent2:#7b5cff;
+    --ok:#0f9d6c;--shadow:0 14px 36px rgba(31,45,76,.11),0 2px 8px rgba(31,45,76,.06);
   }
+  @media (prefers-color-scheme:dark){
+    :root{--bg:#0a0d13;--card:rgba(28,34,46,.68);--solid:#171d28;--text:#f2f5fa;
+      --muted:#9aa5b5;--line:rgba(180,196,224,.16);--accent:#2f83ff;--accent2:#9a7bff;
+      --shadow:0 16px 40px rgba(0,0,0,.45),0 2px 8px rgba(0,0,0,.3);}
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  body{
+    margin:0;color:var(--text);line-height:1.65;
+    font-family:-apple-system,"SF Pro Text","PingFang SC","Helvetica Neue",sans-serif;
+    padding:calc(20px + env(safe-area-inset-top)) calc(16px + env(safe-area-inset-right))
+            calc(48px + env(safe-area-inset-bottom)) calc(16px + env(safe-area-inset-left));
+    background:
+      radial-gradient(620px 420px at 10% -6%,rgba(10,108,255,.30),transparent 62%),
+      radial-gradient(560px 380px at 98% 0%,rgba(123,92,255,.26),transparent 60%),
+      radial-gradient(500px 360px at 50% 110%,rgba(15,157,108,.15),transparent 62%),
+      var(--bg);
+    background-attachment:fixed;
+  }
+  main{max-width:640px;margin:0 auto}
+  header{
+    position:relative;overflow:hidden;border-radius:28px;color:#fff;
+    padding:30px 24px 26px;margin-bottom:16px;
+    background:linear-gradient(135deg,#0a4fd6,#0a6cff 42%,#7b5cff);
+    box-shadow:0 20px 44px rgba(10,80,220,.34),inset 0 1px 0 rgba(255,255,255,.35);
+  }
+  header::after{content:"";position:absolute;width:260px;height:260px;right:-96px;top:-120px;
+    border-radius:50%;background:radial-gradient(circle,rgba(255,255,255,.36),transparent 68%)}
+  .brand{display:flex;gap:16px;align-items:center;position:relative;z-index:1}
+  .seal-mark{flex:0 0 62px;width:62px;height:62px;border-radius:19px;display:grid;place-items:center;
+    background:linear-gradient(145deg,rgba(255,255,255,.34),rgba(255,255,255,.10));
+    border:1px solid rgba(255,255,255,.48);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.55),0 10px 20px rgba(0,30,90,.22);
+    backdrop-filter:blur(14px) saturate(160%);-webkit-backdrop-filter:blur(14px) saturate(160%)}
+  .seal-mark svg{width:39px;height:39px;display:block}
+  h1{font-size:31px;line-height:1.15;margin:0 0 6px;font-weight:800;letter-spacing:.2px}
+  .lede{margin:0;color:rgba(255,255,255,.9);font-size:15.5px;position:relative;z-index:1}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:24px;
+    padding:20px;margin:0 0 14px;box-shadow:var(--shadow),inset 0 1px 0 rgba(255,255,255,.5);
+    backdrop-filter:blur(22px) saturate(165%);-webkit-backdrop-filter:blur(22px) saturate(165%)}
+  .card h2{font-size:18px;margin:0 0 12px;font-weight:750}
+  .card p{margin:8px 0}
+  .muted{color:var(--muted)}
+  ol.steps{list-style:none;margin:0;padding:0;counter-reset:step}
+  ol.steps li{position:relative;padding:8px 0 8px 44px;counter-increment:step}
+  ol.steps li::before{content:counter(step);position:absolute;left:0;top:6px;
+    width:30px;height:30px;border-radius:50%;display:grid;place-items:center;
+    font-size:14px;font-weight:750;color:#fff;
+    background:linear-gradient(145deg,var(--accent),var(--accent2));
+    box-shadow:0 6px 14px rgba(10,90,255,.3)}
+  ol.steps li::after{content:"";position:absolute;left:14px;top:42px;bottom:-4px;width:2px;
+    border-radius:2px;background:var(--line)}
+  ol.steps li:last-child::after{display:none}
+  .cmd{position:relative;margin:12px 0}
+  .cmd pre{margin:0;padding:16px 92px 16px 16px;border-radius:16px;overflow-x:auto;
+    background:#0b101b;color:#cfe3ff;font-size:13.5px;line-height:1.55;
+    font-family:ui-monospace,"SF Mono",Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere;
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.08)}
+  .cmd button{position:absolute;right:10px;top:50%;transform:translateY(-50%);
+    appearance:none;border:1px solid rgba(255,255,255,.25);cursor:pointer;
+    background:linear-gradient(135deg,var(--accent),var(--accent2));color:#fff;
+    border-radius:12px;padding:10px 14px;min-height:44px;font-size:14px;font-weight:700;
+    font-family:inherit;box-shadow:0 8px 18px rgba(10,90,255,.35)}
+  .cmd button:active{transform:translateY(-50%) scale(.97)}
+  code{background:rgba(10,108,255,.12);color:var(--accent);border-radius:7px;
+    padding:.08rem .38rem;font-family:ui-monospace,"SF Mono",Menlo,monospace;font-size:.92em}
+  ul.notes{margin:0;padding-left:20px}
+  ul.notes li{margin:7px 0}
+  .ok{color:var(--ok);font-weight:700}
+  footer{text-align:center;color:var(--muted);font-size:13px;margin-top:20px}
 </style>
 </head>
 <body>
-<h1>Seal 命令行安装器</h1>
-<p>手机上没有 Seal 时，用 App Store 的 a-Shell mini 一条命令把 Seal 装进手机。
-不需要电脑，不需要预先装任何自签工具。</p>
-<h2>准备</h2>
-<ol>
-  <li>App Store 安装 <strong>a-Shell mini</strong> 和 <strong>Clash Mi</strong>，导入回环配置并连接。</li>
-  <li>连接 Wi-Fi，开启开发者模式（设置 → 隐私与安全性 → 开发者模式）。</li>
-</ol>
-<h2>安装</h2>
-<p>在 a-Shell mini 里粘贴运行：</p>
-<pre>curl -fsSL https://3188447354.github.io/seal-installer/install.sh | sh</pre>
-<p>然后输入：</p>
-<pre>seal install</pre>
-<p>按页面引导完成配对和 Apple ID 登录，Seal 会自动下载、签名、安装并打开。
-打开后账号已登录、设备已配对、证书已就位。</p>
-<h2>过期救援</h2>
-<p>Seal 过期打不开时，回到 a-Shell mini 运行 <code>seal refresh</code>。</p>
-<h2>说明</h2>
-<ul>
-  <li>需要 iOS 27 或更高版本。</li>
-  <li>Seal 占 1 个免费签名名额，7 天续签；a-Shell mini 不占名额。</li>
-  <li>Apple ID 密码只做 SRP 登录证明，不保存、不发送明文。</li>
-  <li>下载的 Seal 包经签名清单与 SHA-256 校验后才签名安装。</li>
-</ul>
+<main>
+  <header>
+    <div class="brand">
+      <div class="seal-mark" aria-hidden="true">
+        <svg viewBox="0 0 48 48" fill="none"><circle cx="24" cy="24" r="17" stroke="#fff" stroke-width="3"/><circle cx="24" cy="24" r="11.5" stroke="rgba(255,255,255,.65)" stroke-width="1.6"/><path d="M17 29c2.4 2.2 5 3.2 7.6 3.2 3.9 0 6.6-2 6.6-5 0-6.8-13.2-3.6-13.2-9.4 0-2.8 2.5-4.8 6-4.8 2.2 0 4.4.8 6.4 2.4" stroke="#fff" stroke-width="3.4" stroke-linecap="round"/></svg>
+      </div>
+      <div>
+        <h1>Seal 命令行安装器</h1>
+        <p class="lede">手机上没有 Seal 时，用 App Store 的 a-Shell mini 一条命令把 Seal 装进手机。不需要电脑，不需要预先装任何自签工具。</p>
+      </div>
+    </div>
+  </header>
+
+  <section class="card">
+    <h2>准备</h2>
+    <ol class="steps">
+      <li>App Store 安装 <strong>a-Shell mini</strong> 和 <strong>Clash Mi</strong>，导入回环配置并连接。</li>
+      <li>连接 Wi-Fi，开启开发者模式（设置 → 隐私与安全性 → 开发者模式）。</li>
+      <li>允许 a-Shell mini 使用本地网络（设置 → 隐私与安全性 → 本地网络）。</li>
+    </ol>
+  </section>
+
+  <section class="card">
+    <h2>安装</h2>
+    <p>在 a-Shell mini 里粘贴运行这一行，装好 <code>seal</code> 命令：</p>
+    <div class="cmd">
+      <pre id="install-cmd">curl -fsSL https://3188447354.github.io/seal-installer/install.sh | sh</pre>
+      <button type="button" data-copy="install-cmd">复制</button>
+    </div>
+    <p>然后输入：</p>
+    <div class="cmd">
+      <pre id="run-cmd">seal install</pre>
+      <button type="button" data-copy="run-cmd">复制</button>
+    </div>
+    <p>按页面引导完成配对和 Apple ID 登录，Seal 会自动下载、校验、签名、安装并打开。<span class="ok">打开后账号已登录、设备已配对、证书已就位。</span></p>
+  </section>
+
+  <section class="card">
+    <h2>过期救援</h2>
+    <p>Seal 过期打不开时，回到 a-Shell mini 运行：</p>
+    <div class="cmd">
+      <pre id="refresh-cmd">seal refresh</pre>
+      <button type="button" data-copy="refresh-cmd">复制</button>
+    </div>
+    <p class="muted">配对和登录状态都在加密保险库里，救援不用重新配对。</p>
+  </section>
+
+  <section class="card">
+    <h2>说明</h2>
+    <ul class="notes">
+      <li>需要 iOS 27 或更高版本。</li>
+      <li>Seal 占 1 个免费签名名额，7 天续签；a-Shell mini 不占名额。</li>
+      <li>Apple ID 密码只做 SRP 登录证明，不保存、不发送明文。</li>
+      <li>下载的 Seal 包经签名清单与 SHA-256 校验后才签名安装。</li>
+    </ul>
+  </section>
+
+  <footer>Seal 安装器 · 无需电脑，手机上自救</footer>
+</main>
+<script>
+document.querySelectorAll("[data-copy]").forEach(function (button) {
+  button.addEventListener("click", async function () {
+    var text = document.getElementById(button.getAttribute("data-copy")).textContent.trim();
+    var copied = false;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      }
+    } catch (e) { copied = false; }
+    if (!copied) {
+      try {
+        var range = document.createRange();
+        range.selectNodeContents(document.getElementById(button.getAttribute("data-copy")));
+        var selection = window.getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+        copied = document.execCommand("copy");
+      } catch (e) { copied = false; }
+    }
+    button.textContent = copied ? "已复制" : "请长按复制";
+    setTimeout(function () { button.textContent = "复制"; }, 1600);
+  });
+});
+</script>
 </body>
 </html>
