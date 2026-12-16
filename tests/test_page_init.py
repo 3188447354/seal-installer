@@ -221,6 +221,18 @@ class PageInitTest(unittest.TestCase):
         # 动画不改布局：无 width 过渡、无 fill.style.width
         self.assertNotIn("transition:width", page)
         self.assertNotIn("fill.style.width", page)
+        # --u 必须是长度：clamp 混无单位数与 calc(100vw/390) 长度
+        # 会整条失效，连带图标回自然尺寸、卡片圆角归零（0.1.19 真机）
+        self.assertIn("--u:clamp(.94px,calc(100vw / 390),1.08px)", page)
+        self.assertIn("--u:clamp(.88px,", page)
+        self.assertNotIn("clamp(.94,calc", page)
+        self.assertNotIn("clamp(.88,min", page)
+        self.assertNotIn("px * var(--u)", page)
+        self.assertIn("calc(52 * var(--u))", page)
+        # 图标填满固定盒、pager 步距用两页 rect 差不用 offsetLeft
+        self.assertIn(".app-icon-box .app-icon", page)
+        self.assertIn("second.left - first.left", page)
+        self.assertNotIn("second.offsetLeft", page)
         # 字形图标已全部换成居中 SVG
         for glyph in ("›", "✓", "···", "⇅", "ⓘ", "◉", "↻"):
             self.assertNotIn(glyph, page)

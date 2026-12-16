@@ -23,7 +23,7 @@
     --card-shadow:0 1px 2px rgba(16,24,40,.05),0 10px 28px rgba(16,24,40,.05);
     --spring:cubic-bezier(.22,1.25,.36,1);
     /* 尺寸自适应：以 390pt 为基准，375~430 之间平滑缩放 */
-    --u:clamp(.94,calc(100vw / 390),1.08);
+    --u:clamp(.94px,calc(100vw / 390),1.08px);
     --pad-x:clamp(16px,5.2vw,22px);
     --glass-bg:rgba(252,252,254,.62);
     --glass-drawer:rgba(246,248,251,.74);
@@ -677,7 +677,7 @@
   body {
     padding-left:calc(var(--pad-x) + env(safe-area-inset-left));
     padding-right:calc(var(--pad-x) + env(safe-area-inset-right));
-    font-size:calc(16px * var(--u));
+    font-size:calc(16 * var(--u));
     letter-spacing:-.01em;
     overflow-x:hidden;
   }
@@ -696,21 +696,21 @@
   ::selection { background:transparent; }
   input::selection, textarea::selection { background:rgba(10,132,255,.28); }
 
-  h1 { font-size:calc(34px * var(--u)); font-weight:700; letter-spacing:-.025em; }
-  .section-head { margin:calc(22px * var(--u)) 2px calc(10px * var(--u)); }
-  .section-head h2 { font-size:calc(22px * var(--u)); font-weight:700; letter-spacing:-.02em; }
+  h1 { font-size:calc(34 * var(--u)); font-weight:700; letter-spacing:-.025em; }
+  .section-head { margin:calc(22 * var(--u)) 2px calc(10 * var(--u)); }
+  .section-head h2 { font-size:calc(22 * var(--u)); font-weight:700; letter-spacing:-.02em; }
   .group-label {
-    font-size:calc(14px * var(--u)); font-weight:600; letter-spacing:.01em;
-    margin:calc(24px * var(--u)) 4px calc(8px * var(--u));
+    font-size:calc(14 * var(--u)); font-weight:600; letter-spacing:.01em;
+    margin:calc(24 * var(--u)) 4px calc(8 * var(--u));
   }
-  .app-name { font-size:calc(17px * var(--u)); font-weight:600; letter-spacing:-.015em; }
-  .app-icon { width:calc(52px * var(--u)); height:calc(52px * var(--u));
-    border-radius:calc(13px * var(--u));
+  .app-name { font-size:calc(17 * var(--u)); font-weight:600; letter-spacing:-.015em; }
+  .app-icon { width:calc(52 * var(--u)); height:calc(52 * var(--u));
+    border-radius:calc(13 * var(--u));
     box-shadow:inset 0 0 0 .5px rgba(0,0,0,.08); }
-  .app-row { padding:calc(14px * var(--u)) 8px; }
-  .group-row { padding:calc(15px * var(--u)) 8px; }
-  .meta-row, .phone-row, .account-row { padding-top:calc(13px * var(--u));
-    padding-bottom:calc(13px * var(--u)); }
+  .app-row { padding:calc(14 * var(--u)) 8px; }
+  .group-row { padding:calc(15 * var(--u)) 8px; }
+  .meta-row, .phone-row, .account-row { padding-top:calc(13 * var(--u));
+    padding-bottom:calc(13 * var(--u)); }
 
   /* 卡片统一：外层一圈发丝边 + 柔和阴影 */
   .list, .group, .card, .account-card, .account-empty, .add-head,
@@ -718,9 +718,9 @@
   .phone-card, .hero-card, .wf-card, .code-boxes {
     box-shadow:var(--card-shadow);
   }
-  .list, .group { border-radius:calc(20px * var(--u)); }
+  .list, .group { border-radius:calc(20 * var(--u)); }
   .card, .account-card, .meta-card, .device-fields, .cert-card,
-  .phone-card, .progress-card { border-radius:calc(18px * var(--u)); }
+  .phone-card, .progress-card { border-radius:calc(18 * var(--u)); }
 
   /* 按钮按压态统一 */
   button, .pill, .plus, .group-row.clickable, .account-row,
@@ -822,7 +822,8 @@
     transition:transform .4s var(--spring); will-change:transform;
   }
   .pager-track.dragging { transition:none; }
-  .pager-pane { flex:0 0 100%; min-width:0; padding-right:0; }
+  .pager-pane { flex:0 0 100%; width:100%; max-width:100%;
+    min-width:0; padding-right:0; }
   .pager-pane + .pager-pane { margin-left:calc(2 * var(--pad-x)); }
   .tab-ink { transition:transform .4s var(--spring); }
   .tab-ink.dragging { transition:none; }
@@ -969,7 +970,7 @@
     --safe-bottom:env(safe-area-inset-bottom,0px);
     --safe-left:env(safe-area-inset-left,0px);
     --safe-right:env(safe-area-inset-right,0px);
-    --u:clamp(.88,min(calc(100vw / 390),calc(var(--stable-height) / 844)),1.1);
+    --u:clamp(.88px,min(calc(100vw / 390),calc(var(--stable-height) / 844)),1.1px);
     --drawer-h:min(560px,calc(var(--stable-height) * .82));
     --subdrawer-h:min(420px,calc(var(--stable-height) * .58));
   }
@@ -1028,7 +1029,7 @@
     display:flex; align-items:baseline; justify-content:center; gap:5px;
     line-height:24px; padding:0;
   }
-  .tab-label { font-size:calc(17px * var(--u)); line-height:24px; white-space:nowrap; }
+  .tab-label { font-size:calc(17 * var(--u)); line-height:24px; white-space:nowrap; }
   .tabs .count {
     display:inline-block; width:2ch; min-width:2ch; margin:0;
     text-align:center; font-size:13px; line-height:18px;
@@ -1037,16 +1038,21 @@
   .section-head { min-height:34px; }
   .list { min-height:104px; }
   .empty { min-height:92px; display:grid; place-items:center; padding:20px 10px; }
-  .app-row { min-height:calc(80px * var(--u)); }
-  .app-icon-box { width:calc(52px * var(--u)); height:calc(52px * var(--u));
-    flex:none; display:grid; place-items:center; }
-  .app-icon { display:block; aspect-ratio:1 / 1; }
+  .app-row { min-height:calc(80 * var(--u)); }
+  .app-icon-box { width:calc(52 * var(--u)); height:calc(52 * var(--u));
+    flex:none; display:grid; place-items:center; overflow:hidden;
+    border-radius:calc(13 * var(--u)); }
+  /* 图标永远填满固定盒：缩放变量再出问题也不许回自然尺寸撑爆列表 */
+  .app-icon-box .app-icon { display:block; width:100%; height:100%;
+    max-width:100%; max-height:100%; aspect-ratio:1 / 1; }
+  .app-icon-box .app-icon.letter { display:grid; place-items:center; }
   img.app-icon { object-fit:cover; }
+  .app-row, .list { min-width:0; max-width:100%; }
   .app-right { width:96px; min-height:44px; display:flex; flex-direction:column;
     justify-content:center; }
   .app-right .sub { min-height:18px; font-variant-numeric:tabular-nums; }
   .row-progress {
-    position:absolute; left:calc(66px * var(--u)); right:16px; bottom:5px;
+    position:absolute; left:calc(66 * var(--u)); right:16px; bottom:5px;
     padding:0; opacity:0; transform:translateY(3px); pointer-events:none;
     transition:opacity .25s var(--ease),transform .25s var(--ease);
   }
@@ -1972,29 +1978,35 @@ let pagerSynced = false;
 let pagerSuppressClickUntil = 0;
 function pagerMetrics() {
   const track = $("pager-track");
-  const pane = $("list-pending");
-  const paneW = (pane && pane.offsetWidth) || 0;
-  let gap = 40;
-  if (track && track.children && track.children.length > 1) {
-    const second = track.children[1];
-    if (typeof second.offsetLeft === "number" && paneW) {
-      gap = Math.max(0, second.offsetLeft - paneW);
-    }
+  /* 步距=两页左边缘之差（rect 含 transform，两页同移自动抵消）；
+     不用 offsetLeft——它相对 offsetParent，祖先定位一变就错位。 */
+  let paneW = 0, step = 0;
+  if (track && track.children && track.children.length > 1 &&
+      track.children[0].getBoundingClientRect) {
+    const first = track.children[0].getBoundingClientRect();
+    const second = track.children[1].getBoundingClientRect();
+    paneW = first.width || 0;
+    step = second.left - first.left;
   }
-  return {track: track, paneW: paneW, step: paneW + gap};
+  if (!(step > paneW)) step = paneW + 44;
+  return {track: track, paneW: paneW, step: step};
 }
 function syncPager() {
   const m = pagerMetrics();
   if (!m.track) return;
   const index = tab === "installed" ? 1 : 0;
-  if (!pagerSynced) {
-    m.track.classList.add("dragging");
-    m.track.style.transform = "translateX(" + (-index * m.step) + "px)";
-    nextFrame(() => m.track.classList.remove("dragging"));
-    pagerSynced = true;
-  } else if (!pagerDragging) {
-    const tx = "translateX(" + (-index * m.step) + "px)";
-    if (m.track.style.transform !== tx) m.track.style.transform = tx;
+  /* 应用页隐藏时 pane 宽为 0：不许拿兜底步距覆盖 transform，
+     否则切回应用页会从错位滑回来（乱跳）；页签选中态照常更新 */
+  if (m.paneW > 0) {
+    if (!pagerSynced) {
+      m.track.classList.add("dragging");
+      m.track.style.transform = "translateX(" + (-index * m.step) + "px)";
+      nextFrame(() => m.track.classList.remove("dragging"));
+      pagerSynced = true;
+    } else if (!pagerDragging) {
+      const tx = "translateX(" + (-index * m.step) + "px)";
+      if (m.track.style.transform !== tx) m.track.style.transform = tx;
+    }
   }
   const pendingCls = tab === "pending" ? "sel" : "";
   const installedCls = tab === "installed" ? "sel" : "";
@@ -2515,7 +2527,15 @@ function buildDrawerSkeleton() {
     const account = accountOf(lastState);
     signAccountEmail = app.signing_email || account.email || "";
     signInitialEmail = signAccountEmail;
-    signDefaultId = app.default_bundle_id || app.bundle_id || "";
+    signDefaultId = app.default_bundle_id || "";
+    if (!signDefaultId && app.bundle_id) {
+      /* 后端没给默认值时前端兜底：原 ID 追加当前账号 TeamID */
+      const item = asArray(account.accounts)
+        .find((a) => a.email === signAccountEmail) ||
+        asArray(account.accounts).find((a) => a.current) || {};
+      const team = item.team_id || account.team_id || "";
+      signDefaultId = team ? app.bundle_id + "." + team : app.bundle_id;
+    }
     signInitialDefault = signDefaultId;
     signBundleTouched = false;
     signMemory = app.memory_limit_mode || "auto";
