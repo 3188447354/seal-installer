@@ -47,23 +47,23 @@ ALLOWED_ACTIONS = frozenset({
     "start", "answer", "cancel", "quit",
     "install_app", "refresh_app", "refresh_all", "delete_app",
     "pair_only", "login_only", "check_connection",
+    "select_account", "delete_account",
 })
 RUN_MODES = ("install", "refresh", "pair", "login", "check")
 COOKIE_NAME = "seal_session"
 
 _STEP_TITLES = {step.step_id: step.title for step in INSTALL_STEPS}
 _STEP_FIXES = {
-    "doctor": "按提示打开 Wi-Fi 与回环 VPN（Clash Mi / LocalDevVPN），再重试。",
-    "pair": "确认已开开发者模式、Wi-Fi 与回环 VPN 都通，再重新配对；"
-            "iOS 27 以下不能新配对，去「我的 → 设备」导入配对文件。",
-    "login": "确认 Apple ID 与密码无误；双重认证码过期就重新获取，不要反复试密码。",
-    "download": "检查网络后重试；校验失败的包不会被使用。",
-    "portal": "证书或 App ID 名额不足时，按页面提示选择处理方式，安装器不会自动撤销。",
-    "sign": "重新运行安装；签名失败不会动已装好的 Seal。",
-    "install": "免费名额已满时先删掉一个不用的自签 App，再重试。",
-    "handoff": "Seal 已装好；回到这里点 Seal 续签一次补交接。",
-    "open": "在桌面手动点 Seal 图标打开。",
-    "config": "发布清单未配置时不会索要 Apple ID 密码，等待新版安装器。",
+    "doctor": "打开 Wi-Fi 与回环 VPN 后重试。",
+    "pair": "确认开发者模式、Wi-Fi 与回环 VPN 后重试；iOS 27 以下导入配对文件。",
+    "login": "确认账号密码后重试，不要反复试密码。",
+    "download": "检查网络后重试。",
+    "portal": "按提示处理证书或 App ID 名额。",
+    "sign": "重新运行安装。",
+    "install": "删掉一个不用的自签 App 后重试。",
+    "handoff": "点 Seal 续签一次。",
+    "open": "手动打开 Seal。",
+    "config": "等待新版安装器。",
 }
 
 _EXTRA_REDACTIONS = [
@@ -811,7 +811,32 @@ class GuideServer:
             app = self.app_service.prepare(app_id, mode)
             if app is None:
                 return 409, {"ok": False, "error": "应用不存在或安装包不在了"}
-            if not self._start_run(mode, app):
+            options = None
+            if action == "install_app":
+                raw_bundle_id = payload.get("bundle_id")
+                if raw_bundle_id is not None and (
+                    not isinstance(raw_bundle_id, str)
+                    or len(raw_bundle_id) > 255
+                ):
+                    return 400, {"ok": False, "error": "Bundle ID 格式不对：要用反向域名，如 com.example.app。"}
+                if isinstance(raw_bundle_id, str) and raw_bundle_id.strip():
+                    from .identity import validate_bundle_id
+
+                    try:
+                        custom = validate_bundle_id(raw_bundle_id)
+                    except ValueError as exc:
+                        return 400, {"ok": False, "error": str(exc)}
+                    options = {"bundle_id": custom}
+                raw_account = payload.get("account_email")
+                if raw_account is not None:
+                    if not isinstance(raw_account, str) or len(raw_account) > 254:
+                        return 400, {"ok": False, "error": "签名账户无效"}
+                    if raw_account.strip():
+                        email = raw_account.strip().lower()
+                        if not self.app_service.select_account(email):
+                            return 400, {"ok": False, "error": "这个账号不在列表里"}
+                        options = dict(options or {}, account_email=email)
+            if not self._start_run(mode, app, options):
                 return 409, {"ok": False, "error": "正在运行中"}
             return 200, {"ok": True}
         if action == "pair_only":
@@ -823,6 +848,20 @@ class GuideServer:
             if not self._start_run("check"):
                 return 409, {"ok": False, "error": "正在运行中，等当前任务结束"}
             return 200, {"ok": True}
+        if action in ("select_account", "delete_account"):
+            if self.app_service is None:
+                return 400, {"ok": False, "error": "账号列表未就绪"}
+            email = payload.get("email")
+            if not isinstance(email, str) or not email.strip() or len(email) > 254:
+                return 400, {"ok": False, "error": "缺少账号"}
+            if self.bridge.phase == "running":
+                return 409, {"ok": False, "error": "运行中不能切换或删除账号"}
+            if action == "select_account":
+                if not self.app_service.select_account(email):
+                    return 409, {"ok": False, "error": "这个账号不在列表里"}
+            elif not self.app_service.delete_account(email):
+                return 409, {"ok": False, "error": "这个账号不在列表里"}
+            return 200, {"ok": True}
         if action == "login_only":
             email = payload.get("email")
             password = payload.get("password")
@@ -830,7 +869,7 @@ class GuideServer:
                 return 400, {"ok": False, "error": "请输入 Apple ID 邮箱或手机号"}
             if not isinstance(password, str) or not password or len(password) > 512:
                 return 400, {"ok": False, "error": "请输入密码"}
-            # 重新登录/切换账号：跳过已存会话，成功后覆盖；密码只进内存。
+            # 添加/重新验证账号：跳过已存会话，成功后新增或更新该账号；密码只进内存。
             if not self._start_run("login", options={
                 "force_login": True,
                 "email": email.strip(),
@@ -1300,10 +1339,13 @@ class AppService:
     """页面应用列表的后端：登记表 + 保险库真实状态 + 上传接收。"""
 
     def __init__(self, config: Any, vault: Any):
+        from .accounts import AccountRegistry
         from .apps import AppRegistry
 
         self.config = config
         self.vault = vault
+        self.accounts = AccountRegistry(vault)
+        self.accounts.accounts()  # 触发旧单账号迁移
         self.registry = AppRegistry(config.state_dir)
         self._sync_seal_record()
 
@@ -1327,6 +1369,10 @@ class AppService:
             signed_id=str(record.get("main_id") or ""),
             team_id=str(record.get("team_id") or ""),
             cert_serial=str(record.get("cert_serial") or ""),
+            signing_email=str(
+                record.get("signing_email")
+                or (self.accounts.current_email() if record.get("main_id") else "")
+            ),
         )
 
     def refresh_manifest_version(self) -> None:
@@ -1378,18 +1424,9 @@ class AppService:
             names = set(self.vault.names())
         except Exception:
             names = set()
-        record = self._installer_record()
-        # 签名账户邮箱：用户自己的账号，只给本机会话页面显示抽屉字段，
-        # 不进日志（日志走 redact）。拿不到就空，页面显示「未登录」。
-        email = ""
-        if secret_store.APPLE_SESSION in names:
-            try:
-                session = secret_store.vault_get_json(
-                    self.vault, secret_store.APPLE_SESSION
-                ) or {}
-                email = str(session.get("email") or "")
-            except Exception:
-                email = ""
+        self.accounts.reload()
+        current = self.accounts.current() or {}
+        email = str(current.get("email") or "")
         ios_version = str(getattr(self.config, "ios_version", "") or "")
         if not ios_version:
             try:
@@ -1400,18 +1437,42 @@ class AppService:
                 ios_version = ""
         from .orchestration import pairing_route
 
+        apps_snapshot = self.registry.snapshot()
+        # 签名抽屉预填：默认原 ID 追加当前选中账号 TeamID（Seal 即
+        # com.mjorb.seal.<TeamID>），切换账号默认随之变化；同一账号
+        # 已登记的签名身份（含自定义）优先。Team 未知只给原 ID，
+        # 页面提示登录后自动追加。
+        team_id = str(current.get("team_id") or "")
+        for item in apps_snapshot["pending"]:
+            record = self.registry.get(item["id"])
+            if record is None:
+                continue
+            item["signing_email"] = email
+            item["team_known"] = bool(team_id)
+            if record.signed_id and record.signing_email == email:
+                item["default_bundle_id"] = record.signed_id
+            else:
+                item["default_bundle_id"] = (
+                    f"{record.bundle_id}.{team_id}"
+                    if team_id and record.bundle_id
+                    and not record.bundle_id.lower().endswith(
+                        "." + team_id.lower()
+                    )
+                    else record.bundle_id
+                )
         return {
-            "apps": self.registry.snapshot(),
+            "apps": apps_snapshot,
             "account": {
                 "ios_version": ios_version,
                 "pairing_route": pairing_route(ios_version),
                 "paired": secret_store.PAIRING_RECORD in names,
-                "logged_in": secret_store.APPLE_SESSION in names,
+                "logged_in": bool(email)
+                and self.accounts.has_session(email),
                 "email": email,
-                "key_ready": secret_store.SIGNING_KEY in names,
-                "cert_serial": str(record.get("cert_serial") or ""),
-                "cert_ready": bool(record.get("cert_serial"))
-                or secret_store.SIGNING_KEY in names,
+                "key_ready": bool(email) and self.accounts.has_key(email),
+                "cert_ready": bool(current.get("cert_serial"))
+                or (bool(email) and self.accounts.has_key(email)),
+                "accounts": self.accounts.public(),
             },
         }
 
@@ -1441,6 +1502,14 @@ class AppService:
                 jobs.append(("refresh", prepared))
         return jobs
 
+    def select_account(self, email: str) -> bool:
+        self.accounts.reload()
+        return self.accounts.set_current(email)
+
+    def delete_account(self, email: str) -> bool:
+        self.accounts.reload()
+        return self.accounts.delete(email)
+
     def delete(self, app_id: str, which: str) -> bool:
         return self.registry.delete(app_id, which)
 
@@ -1452,6 +1521,7 @@ class AppService:
             signed_id=str(getattr(result, "main_id", "") or ""),
             team_id=str(getattr(result, "team_id", "") or ""),
             cert_serial=str(getattr(result, "cert_serial", "") or ""),
+            signing_email=str(getattr(result, "account_email", "") or ""),
         )
         if getattr(app, "source", "") == "seal":
             self._sync_seal_record()

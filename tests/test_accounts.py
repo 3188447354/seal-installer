@@ -1,0 +1,186 @@
+"""多 Apple ID：登记表、旧单账号迁移、续签选账号、删除隔离。"""
+
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+from seal_installer import accounts as accounts_mod
+from seal_installer import secret_store
+from seal_installer.apps import AppRecord
+from seal_installer.orchestration import StepError
+from seal_installer.web import AppService
+from tests.test_orchestration import FakeCore, FakeVault, make_installer
+
+
+def seed_account(vault, email, *, current=False, key=b"key"):
+    registry = accounts_mod.AccountRegistry(vault)
+    registry.upsert(email, team_id="TEAM" + email[:1].upper(),
+                    cert_serial="SERIAL-" + email)
+    secret_store.vault_set_json(
+        vault, accounts_mod.session_entry(email), {"email": email})
+    if key:
+        vault.set(accounts_mod.key_entry(email), key)
+    if current:
+        registry.set_current(email)
+    return registry
+
+
+class RegistryTest(unittest.TestCase):
+    def test_legacy_single_account_migrates(self):
+        vault = FakeVault()
+        secret_store.vault_set_json(
+            vault, secret_store.APPLE_SESSION,
+            {"email": "Old@Example.com", "xcode_token": "tok"})
+        secret_store.vault_set_json(
+            vault, secret_store.ANISETTE_ROUTE, {"server": "s"})
+        vault.set(secret_store.SIGNING_KEY, b"legacy-key")
+        secret_store.vault_set_json(
+            vault, secret_store.INSTALLER_RECORD,
+            {"team_id": "ABC1234567", "cert_serial": "00AB"})
+        registry = accounts_mod.AccountRegistry(vault)
+        self.assertEqual(registry.current_email(), "old@example.com")
+        self.assertTrue(registry.has_session("old@example.com"))
+        self.assertTrue(registry.has_key("old@example.com"))
+        self.assertEqual(registry.current()["team_id"], "ABC1234567")
+        # 旧条目删掉，不留两份
+        for legacy in (secret_store.APPLE_SESSION,
+                       secret_store.ANISETTE_ROUTE,
+                       secret_store.SIGNING_KEY):
+            self.assertIsNone(vault.get(legacy))
+
+    def test_multiple_accounts_isolated_and_delete(self):
+        vault = FakeVault()
+        registry = seed_account(vault, "a@example.com", current=True,
+                                key=b"key-a")
+        seed_account(vault, "b@example.com", key=b"key-b")
+        registry.reload()
+        self.assertEqual(
+            [a["email"] for a in registry.public()],
+            ["a@example.com", "b@example.com"])
+        self.assertTrue(registry.public()[0]["current"])
+        # 快照不带会话/私钥/序列号
+        for item in registry.public():
+            self.assertNotIn("cert_serial", item)
+            self.assertNotIn("session", item)
+        self.assertEqual(
+            vault.get(accounts_mod.key_entry("a@example.com")), b"key-a")
+        self.assertEqual(
+            vault.get(accounts_mod.key_entry("b@example.com")), b"key-b")
+        # 切换 + 删除当前，顺延下一个且秘密删干净
+        self.assertTrue(registry.set_current("b@example.com"))
+        self.assertTrue(registry.delete("b@example.com"))
+        self.assertEqual(registry.current_email(), "a@example.com")
+        self.assertIsNone(vault.get(accounts_mod.session_entry("b@example.com")))
+        self.assertIsNone(vault.get(accounts_mod.key_entry("b@example.com")))
+        self.assertTrue(registry.has_session("a@example.com"))
+
+    def test_legacy_key_adopted_by_first_account(self):
+        vault = FakeVault()
+        vault.set(secret_store.SIGNING_KEY, b"orphan-key")
+        registry = accounts_mod.AccountRegistry(vault)
+        registry.upsert("first@example.com")
+        self.assertEqual(
+            vault.get(accounts_mod.key_entry("first@example.com")),
+            b"orphan-key")
+        self.assertIsNone(vault.get(secret_store.SIGNING_KEY))
+
+
+class RefreshAccountChoiceTest(unittest.TestCase):
+    def _app(self, signing_email):
+        return AppRecord(
+            id="app1", source="upload", name="Demo", version="1.0",
+            bundle_id="com.example.demo", installed_at=1,
+            signed_id="com.example.demo.TEAM", team_id="TEAM",
+            cert_serial="S", signing_email=signing_email)
+
+    def test_refresh_uses_signing_account_not_current(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            core, events = FakeCore(), []
+            installer = make_installer(tmp, core, events)
+            seed_account(installer.vault, "a@example.com", current=True)
+            seed_account(installer.vault, "b@example.com")
+            seen = {}
+
+            class Core(FakeCore):
+                def login(self, ctx):
+                    seen["target"] = ctx.target_email
+                    ctx.email = ctx.target_email
+
+            installer.core = Core()
+            installer.run("refresh", app=self._app("b@example.com"))
+            self.assertEqual(seen["target"], "b@example.com")
+            # 当前选中不被续签抢走
+            registry = accounts_mod.AccountRegistry(installer.vault)
+            self.assertEqual(registry.current_email(), "a@example.com")
+
+    def test_refresh_deleted_signing_account_errors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            core, events = FakeCore(), []
+            installer = make_installer(tmp, core, events)
+            seed_account(installer.vault, "a@example.com", current=True)
+            with self.assertRaises(StepError) as caught:
+                installer.run("refresh", app=self._app("gone@example.com"))
+            self.assertIn("重新添加", caught.exception.message)
+            self.assertEqual(core.calls, [])  # 不偷偷换账号开跑
+
+    def test_install_uses_current_account(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            core, events = FakeCore(), []
+            installer = make_installer(tmp, core, events)
+            seed_account(installer.vault, "a@example.com")
+            seed_account(installer.vault, "b@example.com", current=True)
+            seen = {}
+
+            class Core(FakeCore):
+                def login(self, ctx):
+                    seen["target"] = ctx.target_email
+                    ctx.email = ctx.target_email
+
+            installer.core = Core()
+            app = self._app("")
+            app.installed_at = 0
+            installer.run("install", app=app)
+            self.assertEqual(seen["target"], "b@example.com")
+
+
+class WebAccountActionTest(unittest.TestCase):
+    def test_snapshot_and_select_delete(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = FakeVault()
+            seed_account(vault, "a@example.com", current=True)
+            seed_account(vault, "b@example.com")
+            service = AppService(
+                SimpleNamespace(state_dir=Path(tmp)), vault)
+            account = service.snapshot_extra()["account"]
+            self.assertEqual(account["email"], "a@example.com")
+            self.assertEqual(len(account["accounts"]), 2)
+            self.assertTrue(service.select_account("b@example.com"))
+            account = service.snapshot_extra()["account"]
+            self.assertEqual(account["email"], "b@example.com")
+            self.assertTrue(service.delete_account("b@example.com"))
+            account = service.snapshot_extra()["account"]
+            self.assertEqual(account["email"], "a@example.com")
+            self.assertEqual(len(account["accounts"]), 1)
+
+    def test_page_account_list_markers(self):
+        page = (
+            Path(__file__).resolve().parent.parent
+            / "seal_installer" / "page.html"
+        ).read_text(encoding="utf-8")
+        for marker in (
+            "已添加账号", "登录", "重新验证", "select_account",
+            "delete_account", "当前账号", "无法再续签", "signing_email",
+            # wd 长按菜单 + 删除系统弹窗 + 表单聚焦/禁用
+            "复制邮箱", "重新验证 Apple ID", "删除 Apple ID？",
+            "confirmDeleteAccount", "attachLongPress",
+            "updateLoginButton", "enterkeyhint",
+        ):
+            self.assertIn(marker, page)
+        self.assertNotIn("deleteAccountArmed", page)
+
+
+if __name__ == "__main__":
+    unittest.main()

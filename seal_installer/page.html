@@ -17,6 +17,8 @@
     --tabbar:rgba(255,255,255,.92); --tab-sel:#e9e9ee;
     --shadow:0 8px 24px rgba(0,0,0,.08);
     --scrim:rgba(0,0,0,.38);
+    --ease:cubic-bezier(.32,.72,.24,1);
+    --press:rgba(10,132,255,.10);
   }
   @media (prefers-color-scheme: dark) {
     :root {
@@ -50,25 +52,32 @@
   @keyframes seg-pulse {
     0% { opacity:.45; } 50% { opacity:1; } 100% { opacity:.45; }
   }
-  .view-enter { animation:fade-up .28s ease both; }
+  .view-enter { animation:fade-up .3s var(--ease) both; }
   @keyframes slide-in {
     from { opacity:0; transform:translateX(26px); }
     to { opacity:1; transform:translateX(0); }
   }
-  .sub-enter { animation:slide-in .3s cubic-bezier(.32,.72,.24,1) both; }
+  .sub-enter { animation:slide-in .32s var(--ease) both; }
+  @keyframes slide-back-in {
+    from { opacity:0; transform:translateX(-26px); }
+    to { opacity:1; transform:translateX(0); }
+  }
+  .sub-back-enter { animation:slide-back-in .32s var(--ease) both; }
+  .sub-exit { transition:transform .25s var(--ease), opacity .25s var(--ease);
+    transform:translateX(26px); opacity:0; }
   .back {
     width:44px; height:44px; border-radius:50%; flex:none; cursor:pointer;
     background:var(--card); border:1px solid var(--line); color:var(--accent);
     display:grid; place-items:center; font-size:24px; line-height:1;
     font-family:inherit; margin-right:12px;
-    transition:transform .15s ease, opacity .2s ease;
+    transition:transform .25s var(--ease), opacity .25s var(--ease), background .25s var(--ease);
   }
-  .back:active { transform:scale(.92); }
+  .back:active { transform:scale(.94); background:var(--press); }
   .topbar-left { display:flex; align-items:center; min-width:0; }
   .steps { margin:6px 0 0; padding:0; list-style:none; counter-reset:step; }
   .steps li {
     counter-increment:step; display:flex; gap:12px; align-items:flex-start;
-    padding:9px 0; font-size:15.5px; line-height:1.55;
+    padding:10px 0; font-size:16px; line-height:1.55;
     border-bottom:1px solid var(--line);
   }
   .steps li:last-child { border-bottom:none; }
@@ -90,7 +99,61 @@
   .check-line:last-child { border-bottom:none; }
   h2.account-title { font-size:22px; font-weight:600; margin:18px 2px 4px; }
   button.big:disabled { opacity:.45; }
-  .card-in { animation:fade-in .25s ease both; }
+  .card-in { animation:fade-in .3s var(--ease) both; }
+  .card-out { opacity:0; transition:opacity .25s var(--ease); }
+  .btn-spin {
+    display:inline-block; width:16px; height:16px; margin-right:8px;
+    vertical-align:-3px; border-radius:50%;
+    border:2.5px solid var(--line); border-top-color:currentColor;
+    animation:spin .8s linear infinite;
+  }
+  /* 仿 iOS 系统弹窗（alert / confirmationDialog）与长按上下文菜单：
+     网页无系统控件，用居中圆角卡 + 分隔线按钮仿制 */
+  .sys-scrim {
+    position:fixed; inset:0; background:var(--scrim); z-index:40;
+    opacity:0; pointer-events:none; transition:opacity .25s var(--ease);
+  }
+  .sys-scrim.open { opacity:1; pointer-events:auto; }
+  .sys-alert {
+    position:fixed; left:50%; top:50%; z-index:41; width:min(270px,86vw);
+    transform:translate(-50%,-50%) scale(1.12); opacity:0; pointer-events:none;
+    background:var(--card); border-radius:14px; overflow:hidden; text-align:center;
+    box-shadow:0 18px 50px rgba(0,0,0,.28);
+    backdrop-filter:blur(24px) saturate(160%); -webkit-backdrop-filter:blur(24px) saturate(160%);
+    transition:transform .25s var(--ease), opacity .25s var(--ease);
+  }
+  .sys-alert.open { transform:translate(-50%,-50%) scale(1); opacity:1; pointer-events:auto; }
+  .sys-alert-text { padding:20px 16px 16px; }
+  .sys-alert-title { font-size:17px; font-weight:600; line-height:1.35; }
+  .sys-alert-msg { font-size:13px; line-height:1.5; margin-top:6px; overflow-wrap:anywhere; }
+  .sys-alert-btns { display:flex; border-top:1px solid var(--line); }
+  .sys-alert-btns button {
+    flex:1; appearance:none; border:none; background:transparent; cursor:pointer;
+    min-height:44px; padding:10px 6px; font-size:17px; font-family:inherit;
+    color:var(--accent); transition:background .2s var(--ease);
+  }
+  .sys-alert-btns button + button { border-left:1px solid var(--line); }
+  .sys-alert-btns button:active { background:var(--press); }
+  .sys-alert-btns button.default { font-weight:600; }
+  .sys-alert-btns button.destructive { color:var(--bad); }
+  .ctx-menu {
+    position:fixed; z-index:41; width:min(250px,80vw);
+    background:var(--card); border-radius:14px; overflow:hidden;
+    box-shadow:0 18px 50px rgba(0,0,0,.28);
+    backdrop-filter:blur(24px) saturate(160%); -webkit-backdrop-filter:blur(24px) saturate(160%);
+    opacity:0; transform:scale(.92); pointer-events:none;
+    transition:transform .25s var(--ease), opacity .25s var(--ease);
+  }
+  .ctx-menu.open { opacity:1; transform:scale(1); pointer-events:auto; }
+  .ctx-menu button {
+    display:flex; justify-content:space-between; align-items:center; width:100%;
+    appearance:none; border:none; background:transparent; cursor:pointer;
+    min-height:48px; padding:12px 16px; font-size:16px; font-family:inherit;
+    color:var(--text); text-align:left; transition:background .2s var(--ease);
+  }
+  .ctx-menu button + button { border-top:1px solid var(--line); }
+  .ctx-menu button:active { background:var(--press); }
+  .ctx-menu button.destructive { color:var(--bad); }
 
   /* 顶栏：大标题 + 圆形 + */
   .topbar { display:flex; justify-content:space-between; align-items:center; }
@@ -100,11 +163,10 @@
     background:var(--card); border:1px solid var(--line); color:var(--accent);
     display:grid; place-items:center; font-size:28px; font-weight:400; line-height:1;
     box-shadow:0 2px 8px rgba(0,0,0,.05);
-    transition:transform .15s ease, opacity .2s ease;
+    transition:transform .25s var(--ease), opacity .25s var(--ease), background .25s var(--ease);
   }
-  .plus:active { transform:scale(.92); }
+  .plus:active { transform:scale(.94); background:var(--press); }
   .plus.disabled { opacity:.4; pointer-events:none; }
-  #subtitle { color:var(--muted); font-size:13px; margin:2px 2px 0; }
 
   /* 页签：wd CaterpillarSegmentedTabs——等分、17 medium、计数 13、
      下划线高 3、间距 16，下划线滑动 */
@@ -114,7 +176,7 @@
   }
   .tabs > div {
     flex:1; cursor:pointer; padding-bottom:9px; color:var(--muted);
-    font-size:17px; font-weight:500; transition:color .25s ease;
+    font-size:17px; font-weight:500; transition:color .3s var(--ease), opacity .25s var(--ease);
     user-select:none; -webkit-user-select:none;
   }
   .tabs > div:active { opacity:.6; }
@@ -123,7 +185,7 @@
   .tab-ink {
     position:absolute; bottom:-1px; left:0; height:3px; border-radius:99px;
     background:var(--accent); width:calc((100% - 16px) / 2);
-    transition:transform .32s cubic-bezier(.32,.72,.24,1);
+    transition:transform .32s var(--ease);
   }
   .tab-ink.right { transform:translateX(calc(100% + 16px)); }
 
@@ -135,20 +197,21 @@
   .pill {
     background:var(--accent-bg); color:var(--accent); border:none; cursor:pointer;
     border-radius:99px; padding:7px 14px; font-size:13px; font-weight:600;
-    font-family:inherit; transition:transform .15s ease, opacity .2s ease;
+    font-family:inherit; transition:transform .25s var(--ease), opacity .25s var(--ease);
   }
-  .pill:active { transform:scale(.94); }
+  .pill:active { transform:scale(.96); }
   .pill:disabled { opacity:.45; }
 
   /* 应用列表 */
-  .list { background:var(--card); border-radius:22px; padding:6px 16px; }
+  .list { background:var(--card); border-radius:20px; padding:6px 16px; }
   .app-row {
-    display:flex; gap:14px; align-items:center; padding:14px 0; cursor:pointer;
-    border-bottom:1px solid var(--line);
-    transition:opacity .15s ease, transform .15s ease;
+    display:flex; gap:14px; align-items:center; padding:14px 8px; margin:0 -8px;
+    cursor:pointer; border-bottom:1px solid var(--line); border-radius:14px;
+    transition:background .25s var(--ease), transform .25s var(--ease);
+    user-select:none; -webkit-user-select:none; -webkit-touch-callout:none;
   }
   .app-row:last-child { border-bottom:none; }
-  .app-row:active { opacity:.6; transform:scale(.99); }
+  .app-row:active { background:var(--press); transform:scale(.99); }
   .app-icon {
     width:58px; height:58px; border-radius:16px; flex:none; object-fit:cover;
     background:linear-gradient(160deg,#7dd3fc,#2563eb);
@@ -169,20 +232,13 @@
   .app-right .sub { font-size:12px; color:var(--faint); margin-top:3px; }
   .app-right .sub.act { color:var(--accent); }
   .app-right .sub.bad { color:var(--bad); }
-  .del {
-    flex:none; width:30px; height:30px; border-radius:50%; border:none; cursor:pointer;
-    background:var(--bg); color:var(--muted); font-size:16px; line-height:1;
-    font-family:inherit; transition:transform .15s ease, background .2s ease;
-  }
-  .del:active { transform:scale(.9); }
-  .del.armed { background:var(--bad); color:#fff; width:auto; border-radius:99px; padding:0 10px; font-size:12.5px; font-weight:600; }
   .row-progress { padding:0 0 14px 72px; }
   .bar { height:6px; background:var(--line); border-radius:99px; overflow:hidden; }
-  .bar > div { height:100%; background:var(--accent); border-radius:99px; transition:width .4s ease; }
-  .empty { color:var(--muted); font-size:15px; text-align:center; padding:28px 10px; line-height:1.7; white-space:pre-line; }
+  .bar > div { height:100%; background:var(--accent); border-radius:99px; transition:width .4s var(--ease); }
+  .empty { color:var(--muted); font-size:15px; text-align:center; padding:28px 10px; }
 
   /* 卡片（配对/提问/结果/错误） */
-  .card { background:var(--card); border-radius:22px; padding:18px; margin:14px 0 0; }
+  .card { background:var(--card); border-radius:20px; padding:18px; margin:14px 0 0; }
   .card h2 { font-size:17px; margin:0 0 10px; font-weight:700; }
   .pair-card { border:1.5px dashed rgba(10,132,255,.55); text-align:center; }
   .pair-code {
@@ -200,18 +256,18 @@
     appearance:none; border:none; background:var(--card); color:var(--text);
     border-radius:16px; padding:15px 16px; min-height:52px; width:100%;
     font-size:16px; font-family:inherit; margin:10px 0 0; cursor:pointer;
-    transition:transform .15s ease, opacity .2s ease;
+    transition:transform .25s var(--ease), opacity .25s var(--ease), background .25s var(--ease);
   }
   button.action.primary { background:var(--accent); color:#fff; font-weight:700; }
   button.action.danger { color:var(--bad); font-weight:600; }
-  button.action:active { transform:scale(.98); opacity:.85; }
+  button.action:active { transform:scale(.975); opacity:.9; }
   .row { display:flex; gap:10px; }
   .row button.action { flex:1; }
   input[type="text"], input[type="password"] {
     width:100%; padding:14px 15px; min-height:54px; font-size:17px; font-family:inherit;
     border-radius:16px; border:1.5px solid var(--line);
     background:var(--bg); color:var(--text); margin-top:8px; outline:none;
-    transition:border-color .2s ease;
+    transition:border-color .25s var(--ease);
   }
   input:focus { border-color:var(--accent); }
   input.code {
@@ -222,12 +278,14 @@
   /* 我的页：wd SettingsRootView——分组标题 14 semibold、
      行标题/值 16 medium、图标 18 */
   .group-label { color:var(--muted); font-size:14px; font-weight:600; margin:22px 4px 8px; }
-  .group { background:var(--card); border-radius:22px; padding:4px 16px; }
+  .group { background:var(--card); border-radius:20px; padding:4px 16px; }
   .group-row {
     display:flex; align-items:center; gap:14px; padding:16px 0;
     border-bottom:1px solid var(--line);
-    font-size:16px; font-weight:500;
-    transition:opacity .15s ease;
+    font-size:16px; font-weight:500; border-radius:14px;
+    padding-left:8px; padding-right:8px; margin:0 -8px;
+    transition:background .25s var(--ease), opacity .25s var(--ease);
+    user-select:none; -webkit-user-select:none; -webkit-touch-callout:none;
   }
   .group-row:last-child { border-bottom:none; }
   .group-row .ic { color:var(--accent); font-size:18px; width:24px; text-align:center; flex:none; }
@@ -238,7 +296,7 @@
   }
   .group-row .val.ok { color:var(--ok); }
   .group-row.clickable { cursor:pointer; }
-  .group-row.clickable:active { opacity:.6; }
+  .group-row.clickable:active { background:var(--press); }
   pre.log {
     white-space:pre-wrap; overflow-wrap:anywhere; font-size:11.5px; line-height:1.55;
     max-height:340px; overflow:auto; margin:12px 0 0; padding:14px;
@@ -250,7 +308,7 @@
   /* 抽屉（wd SealDrawer / InstalledAppActionSheet / SigningProgressView） */
   .scrim {
     position:fixed; inset:0; background:var(--scrim); z-index:20;
-    opacity:0; pointer-events:none; transition:opacity .3s ease;
+    opacity:0; pointer-events:none; transition:opacity .35s var(--ease);
   }
   .scrim.open { opacity:1; pointer-events:auto; }
   .drawer {
@@ -258,12 +316,16 @@
     max-width:560px; margin:0 auto;
     background:var(--bg); border-radius:28px 28px 0 0;
     padding:10px 20px calc(20px + env(safe-area-inset-bottom));
-    max-height:92vh; overflow-y:auto; -webkit-overflow-scrolling:touch;
+    max-height:min(560px,92vh); display:flex; flex-direction:column;
     transform:translateY(105%);
-    transition:transform .38s cubic-bezier(.32,.72,.24,1);
+    transition:transform .35s var(--ease);
     box-shadow:0 -12px 40px rgba(0,0,0,.18);
   }
   .drawer.open { transform:translateY(0); }
+  .drawer.dragging { transition:none; }
+  .drawer-scroll { overflow-y:auto; -webkit-overflow-scrolling:touch; min-height:0; }
+  .drag-zone { touch-action:none; cursor:grab; }
+  .drag-zone:active { cursor:grabbing; }
   .grabber {
     width:40px; height:5px; border-radius:99px; background:var(--faint);
     margin:2px auto 14px; opacity:.7;
@@ -291,6 +353,15 @@
   }
   .meta-val.ok { color:var(--ok-bright); }
   .meta-val.bad { color:var(--bad); }
+  .meta-input {
+    flex:1; min-width:0; text-align:right; color:var(--text);
+    background:transparent; border:none; outline:none; padding:0;
+    font-size:15px; font-family:ui-monospace,"SF Mono",Menlo,monospace;
+  }
+  .meta-input::placeholder { color:var(--faint); }
+  .meta-input[readonly] { color:var(--muted); }
+  .bundle-note { color:var(--muted); font-size:13px; margin:10px 4px 0; line-height:1.5; }
+  .bundle-note.bad { color:var(--bad); }
   .progress-card { background:var(--card); border-radius:20px; padding:18px 16px; margin-bottom:14px; }
   .stage-line { display:flex; align-items:center; gap:14px; }
   .spinner {
@@ -300,7 +371,7 @@
   }
   .spinner.done { border-color:var(--ok-bright); animation:none; }
   .spinner.failed { border-color:var(--bad); animation:none; }
-  .stage-title { font-size:19px; font-weight:600; transition:opacity .14s ease; }
+  .stage-title { font-size:19px; font-weight:600; transition:opacity .14s var(--ease); }
   .stage-title.fading { opacity:0; }
   .stage-tip { color:var(--accent); font-size:15px; margin:12px 0 0; line-height:1.55; }
   .stage-tip.plain { color:var(--muted); }
@@ -311,20 +382,20 @@
   }
   .segment > div {
     height:100%; width:0; border-radius:99px;
-    transition:width .45s ease, background-color .3s ease;
+    transition:width .45s var(--ease), background-color .3s var(--ease);
   }
   .segment.done > div { background:var(--ok-bright); }
   .segment.current > div { background:var(--accent); animation:seg-pulse 1.4s ease-in-out infinite; }
   .segment.failed > div { background:var(--bad); animation:none; }
   .drawer .card { margin-top:14px; }
-  .drawer-foot { margin-top:18px; }
+  .drawer-foot { margin-top:16px; padding-top:16px; border-top:1px solid var(--line); flex:none; }
   button.big {
     appearance:none; width:100%; min-height:56px; border-radius:18px;
     font-size:17px; font-weight:600; font-family:inherit; cursor:pointer;
     border:none; background:var(--accent); color:#fff;
-    transition:transform .15s ease, opacity .2s ease;
+    transition:transform .25s var(--ease), opacity .25s var(--ease);
   }
-  button.big:active { transform:scale(.985); opacity:.88; }
+  button.big:active { transform:scale(.98); opacity:.9; }
   button.big.outline {
     background:transparent; color:var(--accent);
     border:1.5px solid var(--accent); font-weight:500;
@@ -346,7 +417,7 @@
   .tabbar > div {
     border-radius:99px; padding:8px 34px; text-align:center; cursor:pointer;
     font-size:12px; color:var(--text); line-height:1.35;
-    transition:background .25s ease, color .25s ease, transform .15s ease;
+    transition:background .3s var(--ease), color .3s var(--ease), transform .25s var(--ease);
     user-select:none; -webkit-user-select:none;
   }
   .tabbar > div:active { transform:scale(.95); }
@@ -357,7 +428,7 @@
     bottom:calc(96px + env(safe-area-inset-bottom)); z-index:30;
     background:rgba(20,24,32,.92); color:#fff; border-radius:99px;
     padding:10px 18px; font-size:14px; max-width:88vw; text-align:center;
-    animation:fade-up .25s ease both;
+    animation:fade-up .3s var(--ease) both;
   }
   @media (prefers-reduced-motion:reduce) {
     *, *::before, *::after {
@@ -375,7 +446,6 @@
     </div>
     <label class="plus" id="upload-button" title="上传 IPA">+<input type="file" id="upload-input" accept=".ipa,application/octet-stream" class="hidden"></label>
   </div>
-  <p id="subtitle">不用电脑，把 Seal 和你的应用装进这台 iPhone</p>
 
   <!-- 应用页 -->
   <section id="view-apps">
@@ -401,7 +471,6 @@
       <button class="pill hidden" id="refresh-all" type="button">↻ 续签全部</button>
     </div>
     <div class="list" id="app-list"></div>
-    <p class="muted" id="list-hint" style="text-align:center;margin-top:14px"></p>
     <button class="action danger hidden" id="cancel-button" type="button">取消</button>
   </section>
 
@@ -415,12 +484,11 @@
     </div>
     <div class="group-label">诊断</div>
     <div class="group">
-      <div class="group-row clickable" id="log-row"><span class="ic">☰</span><span class="grow">诊断日志</span><span class="val" id="log-toggle">查看 ›</span></div>
+      <div class="group-row clickable" id="log-row"><span class="ic">☰</span><span class="grow">诊断日志</span><span class="val" id="log-toggle">›</span></div>
       <div class="group-row clickable" id="copy-log-row"><span class="ic">⧉</span><span class="grow">复制日志</span><span class="val" id="copy-log-val"></span></div>
     </div>
     <pre class="log hidden" id="log"></pre>
     <button class="action danger" id="quit-button" type="button">退出安装器</button>
-    <p class="muted" style="text-align:center">密码只用来登录，不保存 · 日志已脱敏</p>
   </section>
 
   <!-- 设备页（wd PairingSettingsView） -->
@@ -434,10 +502,10 @@
       <ol class="steps">
         <li>连上 Wi-Fi，打开回环 VPN（Clash Mi 回环配置或 LocalDevVPN）。</li>
         <li>打开设置 → 隐私与安全性 → 开发者模式，点「Pair with Seal Installer」。</li>
-        <li>输入锁屏密码后，在系统配对窗口按提示输入此配对码，然后返回 Seal。</li>
+        <li>输入锁屏密码后，在系统配对窗口按提示输入此配对码，然后返回安装器。</li>
       </ol>
     </div>
-    <p class="muted" id="pair-route-note" style="margin:10px 4px 0">新配对需要 iOS 27 或更高。低版本（17.4 起）请导入配对文件，导入后安装和续签都能用。</p>
+    <p class="muted" id="pair-route-note" style="margin:10px 4px 0"></p>
     <button class="big" id="pair-button" type="button" style="margin-top:16px">开始配对</button>
     <button class="action" id="check-button" type="button">检查设备连接</button>
     <div class="card hidden" id="check-card">
@@ -448,7 +516,7 @@
     <div class="group">
       <label class="group-row clickable" id="import-pairing-row">
         <span class="ic">⇩</span><span class="grow">导入配对文件</span>
-        <span class="val">选择文件 ›</span>
+        <span class="val">›</span>
         <input type="file" id="import-pairing-input" accept=".mobiledevicepairing,.plist,application/octet-stream" class="hidden">
       </label>
       <div class="group-row clickable" id="export-pairing-row">
@@ -459,21 +527,17 @@
     <p class="warn">配对文件含设备连接密钥，请妥善保存，勿发给他人或上传公共网盘。</p>
   </section>
 
-  <!-- 添加账号页（wd AddAccountView） -->
+  <!-- 账号列表 + 添加账号（wd CertificatesRootView / AddAccountView） -->
   <section id="view-account" class="hidden">
-    <div class="card hidden" id="account-current">
-      <div class="status-big ok">已登录</div>
-      <p class="muted" id="account-current-email" style="margin:8px 0 0"></p>
-      <p class="muted" style="margin:4px 0 0">在下面重新登录可以切换账号，成功后覆盖当前登录。</p>
-    </div>
+    <div class="group-label">已添加账号</div>
+    <div class="group" id="account-list"></div>
     <h2 class="account-title">Apple ID</h2>
-    <p class="muted" style="margin:0 2px">用于个人 IPA 签名，密码只用来登录，不保存</p>
-    <input type="text" id="login-email" placeholder="邮箱或手机号"
+    <p class="muted" style="margin:0 2px">用于个人IPA 签名，密码不保存</p>
+    <input type="text" id="login-email" placeholder="邮箱或手机号" enterkeyhint="next"
       autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
-    <input type="password" id="login-password" placeholder="密码"
+    <input type="password" id="login-password" placeholder="密码" enterkeyhint="go"
       autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
     <button class="big" id="login-button" type="button" style="margin-top:16px">登录</button>
-    <p class="muted" style="text-align:center">登录需要双重认证时，会在这里让你输入验证码。</p>
   </section>
 </main>
 
@@ -483,16 +547,17 @@
   <div class="grabber"></div>
   <h2 class="drawer-title" id="drawer-title">应用操作</h2>
   <div class="drawer-head" id="drawer-head"></div>
+  <div class="drawer-scroll" id="drawer-scroll">
   <div id="drawer-body"></div>
 
   <section class="card pair-card hidden" id="pair-card">
     <h2>配对码</h2>
     <div class="pair-code" id="pair-code">------</div>
-    <p class="muted" id="pair-hint">在设置 → 隐私与安全性 → 开发者模式里点 Pair with Seal Installer，输入上面的码。</p>
+    <p class="muted" id="pair-hint">在系统配对窗口按提示输入此配对码，然后返回安装器。</p>
     <video class="pip" id="pip-video" muted autoplay playsinline></video>
     <canvas class="pip-source" id="pip-canvas" width="640" height="360"></canvas>
-    <button class="action primary" id="pip-button" type="button">开启画中画保活</button>
-    <p class="muted" id="pip-note">开启后配对码会悬浮在设置上方，a-Shell 也不会被系统停掉。</p>
+    <button class="action primary" id="pip-button" type="button">开启画中画</button>
+    <p class="muted" id="pip-note"></p>
   </section>
 
   <section class="card hidden" id="question-card">
@@ -500,10 +565,20 @@
     <p class="muted" id="question-message"></p>
     <div id="question-body"></div>
   </section>
+  </div>
 
   <div class="drawer-foot" id="drawer-foot"></div>
 </div>
 
+<div class="sys-scrim" id="sys-scrim"></div>
+<div class="sys-alert" id="sys-alert" role="alertdialog" aria-modal="true">
+  <div class="sys-alert-text">
+    <div class="sys-alert-title" id="sys-alert-title"></div>
+    <div class="sys-alert-msg" id="sys-alert-msg"></div>
+  </div>
+  <div class="sys-alert-btns" id="sys-alert-btns"></div>
+</div>
+<div class="ctx-menu" id="ctx-menu" role="menu"></div>
 <div class="toast hidden" id="toast"></div>
 <div class="tabbar-wrap"><div class="tabbar">
   <div id="nav-apps" class="sel"><span class="tic">▦</span>应用</div>
@@ -523,18 +598,21 @@ let lastQuestionId = "";
 let lastPairCode = "";
 let lastPairAttempt = 1;
 let pipTimer = null;
-let quitArmed = false;
-let deleteArmed = "";
 let toastTimer = null;
-let exportArmed = false;
 let suppressedTaskMode = "";
 /* 抽屉状态 */
 let drawerOpen = false;
-let drawerKind = "";        // action / install / refresh / pair / login / check
+let drawerKind = "";        // sign / action / install / refresh / pair / login / check
+let signAccountEmail = "";  // 签名抽屉选中账号
+let signDefaultId = "";     // 当前账号下的默认 Bundle ID
+let signInitialEmail = "";
+let signInitialDefault = "";
+let signBundleTouched = false; // 用户手动改过 Bundle ID，换账号不覆盖
+let lastInstallBundleId = "";  // 重试沿用上次自定义 ID
+let lastInstallAccount = "";
 let drawerAppId = "";
 let drawerApp = null;       // 打开时快照，运行中用最新登记表数据刷新
 let drawerSuppressedFor = ""; // 用户关掉进度抽屉后，本轮不再自动弹
-let drawerDeleteArmed = false;
 let lastStageTitle = "";
 let prevPhase = "idle";
 
@@ -544,6 +622,121 @@ function toast(text) {
   box.classList.remove("hidden");
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => box.classList.add("hidden"), 3200);
+}
+
+/* 仿 iOS 系统弹窗：wd 用 alert/confirmationDialog，网页无系统控件，
+   用居中圆角卡 + 标题/说明 + 分隔线按钮仿制。按钮 role:
+   cancel（左）/ default（加粗）/ destructive（红）。 */
+let sysAlertQueue = [];
+let sysAlertOpen = false;
+function showAlert(options) {
+  sysAlertQueue.push(options);
+  if (!sysAlertOpen) presentNextAlert();
+}
+function presentNextAlert() {
+  const options = sysAlertQueue.shift();
+  if (!options) { sysAlertOpen = false; return; }
+  sysAlertOpen = true;
+  closeContextMenu();
+  $("sys-alert-title").textContent = options.title || "";
+  $("sys-alert-msg").textContent = options.message || "";
+  $("sys-alert-msg").classList.toggle("hidden", !options.message);
+  const btns = $("sys-alert-btns");
+  btns.replaceChildren();
+  (options.buttons || [{label: "知道了", role: "default"}]).forEach((spec) => {
+    const button = el("button", spec.role || "", spec.label);
+    button.type = "button";
+    button.addEventListener("click", () => {
+      $("sys-alert").classList.remove("open");
+      $("sys-scrim").classList.remove("open");
+      sysAlertOpen = false;
+      if (spec.onClick) spec.onClick();
+      setTimeout(presentNextAlert, 60);
+    });
+    btns.appendChild(button);
+  });
+  $("sys-scrim").classList.add("open");
+  $("sys-alert").classList.add("open");
+}
+function errorAlert(title, message) {
+  showAlert({title: title, message: message,
+             buttons: [{label: "知道了", role: "default"}]});
+}
+
+/* 仿 iOS 长按上下文菜单：圆角卡、分隔线、破坏性项红字 */
+function closeContextMenu() {
+  $("ctx-menu").classList.remove("open");
+  if (!sysAlertOpen) $("sys-scrim").classList.remove("open");
+}
+function showContextMenu(items, x, y) {
+  const menu = $("ctx-menu");
+  menu.replaceChildren();
+  items.forEach((spec) => {
+    const button = el("button", spec.destructive ? "destructive" : "");
+    button.type = "button";
+    button.appendChild(el("span", "", spec.label));
+    if (spec.destructive) button.appendChild(el("span", "", "⊖"));
+    button.addEventListener("click", () => {
+      closeContextMenu();
+      spec.onClick();
+    });
+    menu.appendChild(button);
+  });
+  menu.style.left = "0px";
+  menu.style.top = "0px";
+  $("sys-scrim").classList.add("open");
+  menu.classList.add("open");
+  const rect = menu.getBoundingClientRect();
+  const left = Math.max(12, Math.min(x, window.innerWidth - rect.width - 12));
+  const top = Math.max(12, Math.min(y, window.innerHeight - rect.height - 12));
+  menu.style.transformOrigin =
+    (x - left) + "px " + (y - top) + "px";
+  menu.style.left = left + "px";
+  menu.style.top = top + "px";
+}
+$("sys-scrim").addEventListener("click", () => {
+  /* 系统弹窗不点遮罩关闭；上下文菜单点遮罩关闭 */
+  if (!sysAlertOpen) closeContextMenu();
+});
+
+/* 长按 450ms（touch/pointer）+ contextmenu（桌面右键）；
+   长按触发后吞掉随后的 click，免得同时进详情/切换账号 */
+function attachLongPress(node, handler) {
+  let timer = null;
+  let startX = 0;
+  let startY = 0;
+  let suppressClickUntil = 0;
+  const clear = () => { if (timer) { clearTimeout(timer); timer = null; } };
+  node.addEventListener("pointerdown", (event) => {
+    if (event.button !== undefined && event.button > 0) return;
+    startX = event.clientX;
+    startY = event.clientY;
+    clear();
+    timer = setTimeout(() => {
+      timer = null;
+      suppressClickUntil = Date.now() + 600;
+      if (navigator.vibrate) navigator.vibrate(10);
+      handler(startX, startY);
+    }, 450);
+  });
+  node.addEventListener("pointermove", (event) => {
+    if (Math.abs(event.clientX - startX) > 10 ||
+        Math.abs(event.clientY - startY) > 10) clear();
+  });
+  ["pointerup", "pointercancel", "pointerleave"].forEach((name) =>
+    node.addEventListener(name, clear));
+  node.addEventListener("contextmenu", (event) => {
+    event.preventDefault();
+    clear();
+    suppressClickUntil = Date.now() + 600;
+    handler(event.clientX, event.clientY);
+  });
+  node.addEventListener("click", (event) => {
+    if (Date.now() < suppressClickUntil) {
+      event.stopPropagation();
+      event.preventDefault();
+    }
+  }, true);
 }
 
 async function api(path, options) {
@@ -566,7 +759,7 @@ async function action(payload) {
     body: JSON.stringify(payload)
   });
   if (result.status !== 200 && result.data && result.data.error) {
-    toast(result.data.error);
+    errorAlert("操作失败", result.data.error);
   }
   poll();
   return result;
@@ -650,6 +843,27 @@ function findApp(state, appId) {
          apps.pending.find((a) => a.id === appId) || null;
 }
 
+/* wd 删除：长按菜单 → 系统 alert 确认（文案适配去掉 Seal 字样） */
+function confirmDeleteApp(app, which) {
+  const installed = which === "installed";
+  showAlert({
+    title: installed ? "删除记录？" : "移除 IPA？",
+    message: installed
+      ? "删除后将从已安装列表中移除，不会卸载手机上的应用。"
+      : "删除后将从待安装列表中移除，并删除保存的导入 IPA，不会影响手机上已安装的应用。",
+    buttons: [
+      {label: "取消", role: "cancel"},
+      {label: installed ? "删除" : "移除", role: "destructive",
+       onClick: async () => {
+         if (drawerOpen && drawerAppId === app.id) closeDrawer();
+         const result = await action(
+           {action: "delete_app", app_id: app.id, which: which});
+         if (result.status === 200) toast(installed ? "已删除" : "已移除");
+       }}
+    ]
+  });
+}
+
 function renderApps(state) {
   const apps = state.apps || {pending: [], installed: []};
   $("count-pending").textContent = apps.pending.length;
@@ -662,9 +876,6 @@ function renderApps(state) {
   refreshAll.classList.toggle(
     "hidden", !(tab === "installed" && apps.installed.length > 0));
   refreshAll.disabled = state.phase === "running";
-  $("list-hint").textContent = tab === "pending"
-    ? "点应用签名安装；点右上 + 上传自己的 IPA"
-    : "点应用续签；过期打不开时回来点它救援";
   $("upload-button").classList.toggle("disabled", state.phase === "running");
 
   const list = $("app-list");
@@ -672,8 +883,8 @@ function renderApps(state) {
   const rows = tab === "pending" ? apps.pending : apps.installed;
   if (!rows.length) {
     list.appendChild(el("div", "empty", tab === "pending"
-      ? "暂无待安装应用\n点右上 + 上传 IPA"
-      : "暂无已安装应用\n去待安装里点一个安装"));
+      ? "暂无待安装应用"
+      : "暂无已安装应用"));
     return;
   }
   rows.forEach((app) => {
@@ -706,47 +917,37 @@ function renderApps(state) {
     } else if (tab === "pending") {
       right.appendChild(el("div", "",
         fmtSize(app.size) || (app.source === "seal" ? "官方包" : "")));
-      right.appendChild(el("div", "sub act",
-        app.source === "seal" && !app.size
-          ? "点行下载安装"
-          : (fmtTime(app.imported_at) || "点行安装")));
+      if (fmtTime(app.imported_at)) {
+        right.appendChild(el("div", "sub", fmtTime(app.imported_at)));
+      }
     } else {
       const days = daysLeft(app.expires);
       if (days === null) {
         right.appendChild(el("div", "", "—"));
-        right.appendChild(el("div", "sub act", "点行续签"));
       } else if (days <= 0) {
-        right.appendChild(el("div", "", "已过期"));
-        right.appendChild(el("div", "sub bad", "点行续签救援"));
+        right.appendChild(el("div", "sub bad", "已过期"));
       } else {
         right.appendChild(el("div", "", days + " 天"));
-        right.appendChild(el("div", "sub act", "点行续签"));
       }
     }
     row.appendChild(right);
 
+    /* wd 长按 contextMenu 删除；官方 Seal 待安装不可删 */
     if (!(tab === "pending" && app.source === "seal")) {
-      const armed = deleteArmed === app.id + ":" + tab;
-      const del = el("button", "del" + (armed ? " armed" : ""),
-        armed ? "删除" : "×");
-      del.type = "button";
-      del.title = tab === "pending"
-        ? "删除安装包" : "只删记录，不卸载应用";
-      del.addEventListener("click", async (event) => {
-        event.stopPropagation();
-        if (!armed) {
-          deleteArmed = app.id + ":" + tab;
-          toast(tab === "pending"
-            ? "再点一次删除这个安装包"
-            : "再点一次只删记录，不卸载应用");
-          render(lastState);
-          setTimeout(() => { deleteArmed = ""; if (lastState) render(lastState); }, 3000);
-          return;
+      attachLongPress(row, (x, y) => {
+        if (state.phase === "running") return;
+        const items = [];
+        if (tab === "installed") {
+          items.push({label: "查看详情",
+                      onClick: () => openActionDrawer(app)});
+          items.push({label: "删除记录", destructive: true,
+                      onClick: () => confirmDeleteApp(app, "installed")});
+        } else {
+          items.push({label: "移除 IPA", destructive: true,
+                      onClick: () => confirmDeleteApp(app, "pending")});
         }
-        deleteArmed = "";
-        await action({action: "delete_app", app_id: app.id, which: tab});
+        showContextMenu(items, x, y);
       });
-      row.appendChild(del);
     }
 
     row.addEventListener("click", () => {
@@ -757,8 +958,7 @@ function renderApps(state) {
       if (tab === "installed") {
         openActionDrawer(app);
       } else {
-        openProgressDrawer(app, "install");
-        action({action: "install_app", app_id: app.id});
+        openSignDrawer(app);
       }
     });
     list.appendChild(row);
@@ -791,7 +991,8 @@ function setDrawerOpen(open) {
 }
 
 function closeDrawer() {
-  if (lastState && lastState.phase === "running" && drawerKind !== "action") {
+  if (lastState && lastState.phase === "running" &&
+      drawerKind !== "action" && drawerKind !== "sign") {
     drawerSuppressedFor = lastState.running_app_id || drawerAppId;
     if (drawerKind === "pair" || drawerKind === "login" || drawerKind === "check") {
       suppressedTaskMode = drawerKind;
@@ -799,7 +1000,67 @@ function closeDrawer() {
   }
   setDrawerOpen(false);
   drawerKind = "";
-  drawerDeleteArmed = false;
+}
+
+/* wd 进度抽屉 interactiveDismissDisabled(运行中)：运行中拖不掉、
+   点遮罩不关，只能点取消。操作抽屉随时可关。 */
+function drawerDismissDisabled() {
+  return drawerKind !== "action" && drawerKind !== "sign" && drawerKind !== "" &&
+    lastState && lastState.phase === "running";
+}
+
+/* 抽屉触摸拖拽跟手下滑：抓手/标题/头部起拖，超阈值或快速下滑
+   关闭，否则回弹（入场/退场同一 .35s 曲线） */
+function attachDrawerDrag() {
+  const drawer = $("drawer");
+  const zones = [drawer.querySelector(".grabber"),
+                 $("drawer-title"), $("drawer-head")];
+  let startY = 0;
+  let startT = 0;
+  let dy = 0;
+  let dragging = false;
+  zones.forEach((zone) => {
+    if (!zone) return;
+    zone.classList.add("drag-zone");
+    zone.addEventListener("pointerdown", (event) => {
+      if (!drawerOpen || drawerDismissDisabled()) return;
+      dragging = true;
+      dy = 0;
+      startY = event.clientY;
+      startT = Date.now();
+      drawer.classList.add("dragging");
+      $("scrim").style.transition = "none";
+      if (zone.setPointerCapture) {
+        try { zone.setPointerCapture(event.pointerId); } catch (e) {}
+      }
+    });
+    zone.addEventListener("pointermove", (event) => {
+      if (!dragging) return;
+      dy = Math.max(0, event.clientY - startY);
+      drawer.style.transform = "translateY(" + dy + "px)";
+      $("scrim").style.opacity =
+        String(Math.max(0, 1 - dy / 320));
+    });
+    const end = () => {
+      if (!dragging) return;
+      dragging = false;
+      drawer.classList.remove("dragging");
+      $("scrim").style.transition = "";
+      const velocity = dy / Math.max(1, Date.now() - startT);
+      if (dy > 110 || (dy > 30 && velocity > 0.5)) {
+        drawer.style.transform = "translateY(105%)";
+        $("scrim").style.opacity = "";
+        closeDrawer();
+        setTimeout(() => { drawer.style.transform = ""; }, 380);
+      } else {
+        drawer.style.transform = "";
+        $("scrim").style.opacity = "";
+      }
+      dy = 0;
+    };
+    zone.addEventListener("pointerup", end);
+    zone.addEventListener("pointercancel", end);
+  });
 }
 
 /* 抽屉骨架只在打开/切换抽屉时建一次；进度推进、轮询、阶段切换
@@ -943,7 +1204,52 @@ function buildDrawerSkeleton() {
     head.appendChild(box);
   }
 
-  if (kind === "action") {
+  if (kind === "sign") {
+    const app = drawerApp || {};
+    const account = accountOf(lastState);
+    signAccountEmail = app.signing_email || account.email || "";
+    signInitialEmail = signAccountEmail;
+    signDefaultId = app.default_bundle_id || app.bundle_id || "";
+    signInitialDefault = signDefaultId;
+    signBundleTouched = false;
+    const card = el("div", "meta-card");
+    const accountRow = el("div", "meta-row");
+    accountRow.style.cursor = "pointer";
+    accountRow.appendChild(el("span", "meta-key", "签名账户"));
+    nodes.signAccountVal = el("span", "meta-val");
+    accountRow.appendChild(nodes.signAccountVal);
+    accountRow.addEventListener("click", pickSignAccount);
+    card.appendChild(accountRow);
+    const bundleRow = el("div", "meta-row");
+    bundleRow.appendChild(el("span", "meta-key", "Bundle ID"));
+    nodes.bundleInput = document.createElement("input");
+    nodes.bundleInput.className = "meta-input";
+    nodes.bundleInput.type = "text";
+    nodes.bundleInput.autocomplete = "off";
+    nodes.bundleInput.autocapitalize = "none";
+    nodes.bundleInput.spellcheck = false;
+    nodes.bundleInput.value = signDefaultId;
+    nodes.bundleInput.placeholder = app.bundle_id || "";
+    nodes.bundleInput.addEventListener("input", () => {
+      signBundleTouched =
+        nodes.bundleInput.value.trim() !== signDefaultId;
+      setBundleNote("");
+    });
+    bundleRow.appendChild(nodes.bundleInput);
+    card.appendChild(bundleRow);
+    const expiryRow = el("div", "meta-row");
+    expiryRow.appendChild(el("span", "meta-key", "有效期至"));
+    nodes.signExpiryVal = el("span", "meta-val");
+    expiryRow.appendChild(nodes.signExpiryVal);
+    card.appendChild(expiryRow);
+    body.appendChild(card);
+    nodes.bundleNote = el("p", "bundle-note");
+    body.appendChild(nodes.bundleNote);
+    nodes.signButton = el("button", "big", "签名安装");
+    nodes.signButton.type = "button";
+    nodes.signButton.addEventListener("click", submitSignDrawer);
+    foot.appendChild(nodes.signButton);
+  } else if (kind === "action") {
     const meta = buildMetaCard(
       ["签名账户", "本机私钥", "描述文件", "有效期至", "Bundle ID"]);
     nodes.metaVals = meta.vals;
@@ -958,20 +1264,8 @@ function buildDrawerSkeleton() {
     foot.appendChild(nodes.renew);
     nodes.del = el("button", "big danger-text", "删除记录");
     nodes.del.type = "button";
-    nodes.del.addEventListener("click", async () => {
-      if (!drawerDeleteArmed) {
-        drawerDeleteArmed = true;
-        renderDrawer(lastState);
-        setTimeout(() => {
-          drawerDeleteArmed = false;
-          if (drawerOpen && drawerKind === "action") renderDrawer(lastState);
-        }, 3000);
-        return;
-      }
-      drawerDeleteArmed = false;
-      const appId = drawerAppId;
-      closeDrawer();
-      await action({action: "delete_app", app_id: appId, which: "installed"});
+    nodes.del.addEventListener("click", () => {
+      if (drawerApp) confirmDeleteApp(drawerApp, "installed");
     });
     foot.appendChild(nodes.del);
   } else {
@@ -987,6 +1281,29 @@ function buildDrawerSkeleton() {
       nodes.metaVals = meta.vals;
       body.appendChild(meta.card);
     }
+    /* wd 失败态 footer 有重试入口（primaryRecoveryTitle/重试） */
+    nodes.retryButton = el("button", "big hidden", "重试");
+    nodes.retryButton.type = "button";
+    nodes.retryButton.addEventListener("click", () => {
+      const app = drawerApp;
+      if (drawerKind === "install" && app) {
+        openProgressDrawer(app, "install");
+        action({action: "install_app", app_id: app.id,
+                bundle_id: lastInstallBundleId,
+                account_email: lastInstallAccount});
+      } else if (drawerKind === "refresh" && app) {
+        openProgressDrawer(app, "refresh");
+        action({action: "refresh_app", app_id: app.id});
+      } else if (drawerKind === "check") {
+        openTaskDrawer("check");
+        action({action: "check_connection"});
+      } else if (drawerKind === "pair") {
+        const paired = !!(lastState && accountOf(lastState).paired);
+        openTaskDrawer("pair");
+        action({action: "pair_only", force: paired});
+      }
+    });
+    foot.appendChild(nodes.retryButton);
     nodes.footButton = el("button", "big outline", "取消");
     nodes.footButton.type = "button";
     nodes.footButton.addEventListener("click", () => {
@@ -1014,19 +1331,111 @@ function updateDrawerHead(app) {
     (app.size ? " · " + fmtSize(app.size) : ""));
 }
 
-function updateFootButton(running, done) {
+function updateFootButton(running, done, failed) {
   const nodes = drawerNodes;
   if (!nodes.footButton) return;
+  /* 登录失败无重试（密码不保存），其余失败给「重试」+「关闭」 */
+  const canRetry = failed && phaseNotCancelled() &&
+    drawerKind !== "login";
+  if (nodes.retryButton) {
+    nodes.retryButton.classList.toggle("hidden", !canRetry);
+    nodes.retryButton.style.marginBottom = canRetry ? "10px" : "";
+  }
   nodes.footMode = running ? "cancel" : "close";
-  setClass(nodes.footButton, running ? "big outline" : "big");
+  setClass(nodes.footButton,
+    running || canRetry ? "big outline" : "big");
   setText(nodes.footButton, running ? "取消" : (done ? "完成" : "关闭"));
 }
+function phaseNotCancelled() {
+  return !lastState || lastState.phase !== "cancelled";
+}
 
+const BUNDLE_ID_RE =
+  /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+$/;
+function validBundleId(value) {
+  return value.length <= 255 && BUNDLE_ID_RE.test(value);
+}
+function setBundleNote(error) {
+  const nodes = drawerNodes;
+  if (!nodes || !nodes.bundleNote) return;
+  const account = accountOf(lastState);
+  const selected = (account.accounts || []).find(
+    (a) => a.email === signAccountEmail);
+  const teamKnown = !!(selected && selected.team_id) ||
+    (drawerApp && drawerApp.team_known &&
+     signAccountEmail === signInitialEmail);
+  setText(nodes.bundleNote, error ||
+    (teamKnown ? "清空恢复默认。"
+               : "登录后自动追加 TeamID。清空恢复默认。"));
+  setClass(nodes.bundleNote, "bundle-note" + (error ? " bad" : ""));
+}
+function pickSignAccount() {
+  const account = accountOf(lastState);
+  const accounts = account.accounts || [];
+  if (!accounts.length) {
+    closeDrawer();
+    setView("account");
+    return;
+  }
+  const rect = drawerNodes.signAccountVal.getBoundingClientRect();
+  showContextMenu(accounts.map((item) => ({
+    label: (item.email === signAccountEmail ? "✓ " : "") + item.email,
+    onClick: () => selectSignAccount(item)
+  })), rect.left, rect.bottom);
+}
+function selectSignAccount(item) {
+  signAccountEmail = item.email;
+  if (!signBundleTouched && drawerNodes && drawerNodes.bundleInput) {
+    const app = drawerApp || {};
+    signDefaultId = item.email === signInitialEmail
+      ? signInitialDefault
+      : (item.team_id && app.bundle_id
+          ? app.bundle_id + "." + item.team_id
+          : (app.bundle_id || ""));
+    drawerNodes.bundleInput.value = signDefaultId;
+  }
+  setBundleNote("");
+  renderDrawer(lastState);
+  /* 同时更新当前选中账号 */
+  action({action: "select_account", email: item.email});
+}
+function submitSignDrawer() {
+  const app = drawerApp;
+  const nodes = drawerNodes;
+  if (!app || !nodes || !nodes.bundleInput) return;
+  const value = nodes.bundleInput.value.trim();
+  if (value && !validBundleId(value)) {
+    setBundleNote("Bundle ID 格式不对：要用反向域名，如 com.example.app。");
+    nodes.bundleInput.focus();
+    return;
+  }
+  /* 等于默认（原 ID+TeamID 或未登录时的原 ID）发空走默认；
+     等于已登记自定义身份要显式发，否则后端会重置为默认。 */
+  let sendId = value;
+  if (!value || (value === signDefaultId &&
+      (value === (app.bundle_id || "") ||
+       value.endsWith("." + ((accountOf(lastState).accounts || [])
+         .find((a) => a.email === signAccountEmail) || {}).team_id)))) {
+    sendId = "";
+  }
+  lastInstallBundleId = sendId;
+  lastInstallAccount = signAccountEmail;
+  openProgressDrawer(app, "install");
+  action({action: "install_app", app_id: app.id,
+          bundle_id: sendId, account_email: signAccountEmail});
+}
+function openSignDrawer(app) {
+  drawerKind = "sign";
+  drawerAppId = app.id;
+  drawerApp = app;
+  render.lastDrawerSig = "";
+  renderDrawer(lastState);
+  setDrawerOpen(true);
+}
 function openActionDrawer(app) {
   drawerKind = "action";
   drawerAppId = app.id;
   drawerApp = app;
-  drawerDeleteArmed = false;
   render.lastDrawerSig = "";
   renderDrawer(lastState);
   setDrawerOpen(true);
@@ -1064,21 +1473,35 @@ function renderDrawer(state) {
   const nodes = drawerNodes;
   updateDrawerHead(app);
 
+  if (drawerKind === "sign") {
+    setText($("drawer-title"), "应用操作");
+    setText(nodes.signAccountVal,
+      (signAccountEmail || "未登录") + " ›");
+    const expired = app.expires && app.expires * 1000 <= Date.now();
+    setText(nodes.signExpiryVal, fmtExpiry(app.expires));
+    setClass(nodes.signExpiryVal, "meta-val" +
+      (!app.expires ? "" : (expired ? " bad" : " ok")));
+    if (!nodes.bundleNote.classList.contains("bad")) setBundleNote("");
+    return;
+  }
+
   if (drawerKind === "action") {
     setText($("drawer-title"), "应用操作");
     const expired = app.expires && app.expires * 1000 <= Date.now();
+    const signer = (account.accounts || []).find(
+      (a) => a.email === app.signing_email);
+    const keyReady = signer ? signer.key_ready : account.key_ready;
     updateMeta(nodes.metaVals, [
-      ["签名账户", account.email || "未登录"],
-      ["本机私钥", account.key_ready ? "可用" : "不可用",
-        account.key_ready ? "ok" : "bad"],
+      ["签名账户", app.signing_email || account.email || "未登录"],
+      ["本机私钥", keyReady ? "可用" : "不可用",
+        keyReady ? "ok" : "bad"],
       ["描述文件", !app.expires ? "未知" : (expired ? "已过期" : "有效"),
         !app.expires ? "" : (expired ? "bad" : "ok")],
       ["有效期至", fmtExpiry(app.expires),
         !app.expires ? "" : (expired ? "bad" : "ok")],
       ["Bundle ID", app.signed_id || app.bundle_id || "未知"]
     ]);
-    setText(nodes.del, drawerDeleteArmed
-      ? "再点一次删除记录（不卸载应用）" : "删除记录");
+    setText(nodes.del, "删除记录");
     return;
   }
 
@@ -1090,7 +1513,7 @@ function renderDrawer(state) {
   setClass(nodes.spinner,
     "spinner" + (done ? " done" : failed ? " failed" : ""));
   setClass(nodes.tip, "stage-tip" + (running ? "" : " plain"));
-  updateFootButton(running, done);
+  updateFootButton(running, done, failed);
 
   if (drawerKind === "pair" || drawerKind === "login" || drawerKind === "check") {
     const names = {pair: "设备配对", login: "添加账号", check: "检查设备连接"};
@@ -1108,14 +1531,9 @@ function renderDrawer(state) {
         : stageTitle(step, drawerKind === "login" ? "refresh" : "install"));
     setText(nodes.tip, running
       ? (drawerKind === "pair"
-        ? "在系统配对窗口按提示输入此配对码，然后返回 Seal。"
+        ? "在系统配对窗口按提示输入此配对码，然后返回安装器。"
         : "请保持页面打开，不要锁屏或切换 App。")
-      : done
-        ? (drawerKind === "pair"
-          ? "这台设备已配对，可以安装和续签了。"
-          : drawerKind === "login"
-            ? "登录已保存，安装和续签时不用再输密码。"
-            : "结果在设备页的诊断区。")
+      : done ? ""
         : (failed && state && state.error)
           ? (state.error.message || "") +
             (state.error.fix ? " " + state.error.fix : "")
@@ -1146,17 +1564,19 @@ function renderDrawer(state) {
         : "请保持页面打开，不要锁屏或切换 App。");
   updateSegments(nodes.segments, state, step, phase);
   updateMeta(nodes.metaVals, [
-    ["签名账户", account.email || "未登录"],
-    ["证书序列号", app.cert_serial || account.cert_serial || "—"],
-    ["Bundle ID", app.signed_id || app.bundle_id || "未知"]
+    ["签名账户", app.signing_email || account.email || "未登录"],
+    ["证书序列号", app.cert_serial || "—"],
+    ["Bundle ID", (kind === "install" && lastInstallBundleId) ||
+      app.signed_id || app.default_bundle_id || app.bundle_id || "未知"]
   ]);
 }
 
 $("scrim").addEventListener("click", () => {
-  /* 提问/配对进行中不许点遮罩关掉，免得用户找不到入口 */
-  if (lastState && (lastState.question || lastState.pairing)) return;
+  /* wd interactiveDismissDisabled：运行中点遮罩不关，只能点取消 */
+  if (drawerDismissDisabled()) return;
   closeDrawer();
 });
+attachDrawerDrag();
 function drawPipCanvas(code, attempt) {
   const canvas = $("pip-canvas");
   const ctx = canvas.getContext("2d");
@@ -1189,12 +1609,12 @@ async function startPip() {
       if (document.pictureInPictureElement !== video) {
         await video.requestPictureInPicture();
       }
-      $("pip-note").textContent = "画中画已开启。现在切到设置输入配对码，a-Shell 会保持运行。";
+      $("pip-note").textContent = "";
     } else {
-      $("pip-note").textContent = "这台设备不支持画中画：请保持 a-Shell 在前台，配对时尽快切回。";
+      $("pip-note").textContent = "不支持画中画，请保持 a-Shell 在前台。";
     }
   } catch (e) {
-    $("pip-note").textContent = "画中画没开起来：请保持 a-Shell 在前台，配对时尽快切回。";
+    $("pip-note").textContent = "画中画未开启，请保持 a-Shell 在前台。";
   }
   if (!pipTimer) {
     pipTimer = setInterval(() => drawPipCanvas(lastPairCode, lastPairAttempt), 700);
@@ -1215,15 +1635,36 @@ function stopPip() {
 
 $("pip-button").addEventListener("click", startPip);
 
+/* 提问卡/配对码出现淡入、消失淡出 */
+function fadeOutCard(card) {
+  if (card.classList.contains("hidden") ||
+      card.classList.contains("card-out")) return;
+  card.classList.add("card-out");
+  setTimeout(() => {
+    if (card.classList.contains("card-out")) {
+      card.classList.add("hidden");
+      card.classList.remove("card-out", "card-in");
+    }
+  }, 260);
+}
+function fadeInCard(card) {
+  card.classList.remove("card-out");
+  if (card.classList.contains("hidden")) {
+    card.classList.remove("hidden");
+    card.classList.remove("card-in");
+    void card.offsetWidth;
+    card.classList.add("card-in");
+  }
+}
+
 function renderPairing(pairing, state) {
   const card = $("pair-card");
   if (!pairing || !pairing.code) {
     if (state && state.current_step === "pair" && state.phase === "running") {
-      card.classList.remove("hidden");
+      fadeInCard(card);
       $("pair-code").textContent = "------";
       $("pair-hint").textContent =
-        "先点下面开启画中画保活，再去设置 → 隐私与安全性 → 开发者模式点 Pair with Seal Installer；" +
-        "输锁屏密码后配对码会显示在这里和画中画里。";
+        "设置 → 隐私与安全性 → 开发者模式，点 Pair with Seal Installer。";
       if (lastPairCode !== "waiting") {
         lastPairCode = "waiting";
         drawPipCanvas("------", 1);
@@ -1232,14 +1673,14 @@ function renderPairing(pairing, state) {
     }
     if (lastPairCode) stopPip();
     lastPairCode = "";
-    card.classList.add("hidden");
+    fadeOutCard(card);
     return;
   }
-  if (card.classList.contains("hidden")) { card.classList.remove("hidden"); card.classList.remove("card-in"); void card.offsetWidth; card.classList.add("card-in"); }
+  fadeInCard(card);
   $("pair-code").textContent = pairing.code;
   $("pair-hint").textContent =
-    "在设置 → 隐私与安全性 → 开发者模式里点 Pair with Seal Installer，输入上面的码" +
-    (pairing.attempt > 1 ? "（第 " + pairing.attempt + " 次）" : "") + "。";
+    "在系统配对窗口按提示输入此配对码，然后返回安装器。" +
+    (pairing.attempt > 1 ? "（第 " + pairing.attempt + " 次）" : "");
   lastPairAttempt = pairing.attempt || 1;
   if (pairing.code !== lastPairCode) {
     lastPairCode = pairing.code;
@@ -1257,14 +1698,18 @@ async function submitAnswer(payload) {
 function renderQuestion(question) {
   const card = $("question-card");
   if (!question) {
-    lastQuestionId = "";
-    card.classList.add("hidden");
-    $("question-body").replaceChildren();
+    if (lastQuestionId) {
+      lastQuestionId = "";
+      fadeOutCard(card);
+      setTimeout(() => {
+        if (!lastQuestionId) $("question-body").replaceChildren();
+      }, 280);
+    }
     return;
   }
   if (question.id === lastQuestionId) return;
   lastQuestionId = question.id;
-  card.classList.remove("hidden"); card.classList.remove("card-in"); void card.offsetWidth; card.classList.add("card-in");
+  fadeInCard(card);
   $("question-title").textContent = question.title || "需要你确认";
   $("question-message").textContent = question.message || "";
   const body = $("question-body");
@@ -1278,6 +1723,7 @@ function renderQuestion(question) {
     input.autocorrect = "off";
     input.spellcheck = false;
     input.placeholder = question.secret ? "输入密码" : "输入内容";
+    input.enterKeyHint = "go";
     const button = el("button", "action primary", "继续");
     button.type = "button";
     const submit = () => {
@@ -1300,6 +1746,7 @@ function renderQuestion(question) {
     input.autocomplete = "off";
     input.maxLength = 6;
     input.placeholder = "------";
+    input.enterKeyHint = "go";
     const button = el("button", "action primary", "确认验证码");
     button.type = "button";
     const submit = () => {
@@ -1354,8 +1801,17 @@ function renderMe(state) {
   login.textContent = account.email || (account.logged_in ? "已登录" : "未登录");
   login.className = "val" + (account.logged_in ? " ok" : "");
   const cert = $("me-cert");
-  cert.textContent = account.cert_ready ? "可用" : "登录后获取";
+  cert.textContent = account.cert_ready ? "可用" : "未获取";
   cert.className = "val" + (account.cert_ready ? " ok" : "");
+}
+
+function setBusyButton(button, busy, label, busyLabel) {
+  const key = (busy ? "busy:" : "") + label;
+  if (button.dataset.busyKey === key) return;
+  button.dataset.busyKey = key;
+  button.replaceChildren();
+  if (busy) button.appendChild(el("span", "btn-spin"));
+  button.appendChild(document.createTextNode(busy ? busyLabel : label));
 }
 
 function renderDevice(state) {
@@ -1363,11 +1819,8 @@ function renderDevice(state) {
   const status = $("device-status");
   status.textContent = account.paired ? "已配对" : "未配对";
   status.className = "status-big" + (account.paired ? " ok" : "");
-  $("device-status-note").textContent = account.paired
-    ? "配对记录已保存在保险库里，安装和续签直接用。"
-    : "还没有配对记录。iOS 27 或更高可以直接配对；低版本导入配对文件。";
+  $("device-status-note").textContent = "";
   const pairButton = $("pair-button");
-  pairButton.textContent = account.paired ? "重新配对" : "开始配对";
   /* 按系统版本选路线：27+ 广播配对；27 以下只呈现导入；
      探测不到两个入口都留，不误判堵死。 */
   const route = account.pairing_route || "both";
@@ -1376,15 +1829,18 @@ function renderDevice(state) {
   $("pair-steps-label").classList.toggle("hidden", importOnly);
   $("pair-steps-group").classList.toggle("hidden", importOnly);
   $("pair-route-note").textContent = importOnly
-    ? "这台设备是 iOS " + (account.ios_version || "") +
-      "，低版本不能直接配对。请在下面导入配对文件，导入后安装和续签都能用。"
-    : route === "broadcast"
-      ? "这台设备是 iOS " + (account.ios_version || "") +
-        "，可以直接配对。也可以导入已有的配对文件。"
-      : "没探测到系统版本：可以直接配对，也可以导入配对文件，哪个能用用哪个。";
+    ? "iOS " + (account.ios_version || "") + " 不能直接配对，请导入配对文件。"
+    : "";
   const running = state && state.phase === "running";
   pairButton.disabled = !!running;
-  $("check-button").disabled = !!running;
+  const checkButton = $("check-button");
+  checkButton.disabled = !!running;
+  setBusyButton(pairButton,
+    running && state.mode === "pair",
+    account.paired ? "重新配对" : "开始配对", "正在配对…");
+  setBusyButton(checkButton,
+    running && state.mode === "check",
+    "检查设备连接", "正在检查…");
   if (state && state.mode === "check" && state.messages && state.messages.length) {
     $("check-card").classList.remove("hidden");
     const box = $("check-lines");
@@ -1395,15 +1851,86 @@ function renderDevice(state) {
   }
 }
 
+function confirmDeleteAccount(item) {
+  showAlert({
+    title: "删除 Apple ID？",
+    message: "删除后该账号签的应用将无法再续签，并清除本机保存的账号密码。",
+    buttons: [
+      {label: "取消", role: "cancel"},
+      {label: "删除账号", role: "destructive",
+       onClick: async () => {
+         const result = await action(
+           {action: "delete_account", email: item.email});
+         if (result.status === 200) toast("已删除");
+         poll();
+       }}
+    ]
+  });
+}
+
+async function copyText(text, doneText) {
+  let copied = false;
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+      copied = true;
+    }
+  } catch (e) { copied = false; }
+  if (copied) toast(doneText);
+  else errorAlert("复制失败", "请长按手动复制：" + text);
+}
+
 function renderAccount(state) {
   const account = accountOf(state);
-  const current = $("account-current");
-  current.classList.toggle("hidden", !account.logged_in);
-  if (account.logged_in) {
-    $("account-current-email").textContent =
-      account.email || "已登录（邮箱读不到）";
+  const list = $("account-list");
+  const accounts = account.accounts || [];
+  const sig = JSON.stringify(accounts);
+  if (renderAccount.sig !== sig) {
+    renderAccount.sig = sig;
+    list.replaceChildren();
+    if (!accounts.length) {
+      const row = el("div", "group-row");
+      row.appendChild(el("span", "grow muted", "暂无账号"));
+      list.appendChild(row);
+    }
+    accounts.forEach((item) => {
+      const row = el("div", "group-row clickable");
+      row.appendChild(el("span", "ic", item.current ? "✓" : "◉"));
+      const grow = el("span", "grow");
+      grow.appendChild(el("div", "", item.email));
+      grow.appendChild(el("div", "muted",
+        (item.current ? "当前账号 · " : "") +
+        (item.logged_in ? "已登录" : "未登录") +
+        (item.cert_ready ? " · 证书可用" : "")));
+      row.appendChild(grow);
+      row.appendChild(el("span", "", "›"));
+      row.lastChild.style.color = "var(--faint)";
+      /* wd 长按菜单：复制邮箱 / 重新验证 Apple ID / 删除账号；
+         点行切换当前账号保持（安装器功能） */
+      attachLongPress(row, (x, y) => {
+        showContextMenu([
+          {label: "复制邮箱",
+           onClick: () => copyText(item.email, "已复制邮箱")},
+          {label: "重新验证 Apple ID",
+           onClick: () => {
+             $("login-email").value = item.email;
+             updateLoginButton();
+             $("login-password").focus();
+             scrollFieldIntoView($("login-password"));
+           }},
+          {label: "删除账号", destructive: true,
+           onClick: () => confirmDeleteAccount(item)}
+        ], x, y);
+      });
+      row.addEventListener("click", async () => {
+        if (item.current) return;
+        await action({action: "select_account", email: item.email});
+        poll();
+      });
+      list.appendChild(row);
+    });
   }
-  $("login-button").disabled = !!(state && state.phase === "running");
+  updateLoginButton();
 }
 
 function render(state) {
@@ -1448,7 +1975,7 @@ function render(state) {
        会让转圈和进度轨道动画跳帧。 */
     const step = currentStep(state);
     const sig = [drawerKind, drawerAppId, state.phase, step.id,
-      step.status, step.progress, drawerDeleteArmed,
+      step.status, step.progress,
       accountOf(state).email, state.error && state.error.message,
       state.result && state.result.expires].join("|");
     if (sig !== render.lastDrawerSig) {
@@ -1495,7 +2022,7 @@ async function refreshLog() {
   if (pre.classList.contains("hidden")) return;
   const result = await api("/api/log");
   const lines = (result.data && result.data.lines) || [];
-  pre.textContent = lines.length ? lines.join("\n") : "还没有日志。";
+  pre.textContent = lines.join("\n");
   pre.scrollTop = pre.scrollHeight;
 }
 
@@ -1506,39 +2033,55 @@ async function poll() {
     if (result.status === 200 && result.data.state) {
       render(result.data.state);
     } else if (result.status === 401) {
-      $("subtitle").textContent = "会话已失效，请回到终端重新运行 seal install。";
+      if (!poll.sessionAlerted) {
+        poll.sessionAlerted = true;
+        errorAlert("会话已失效", "请重新运行 seal install。");
+      }
     }
   } catch (e) {
     // a-Shell 被挂起或页面切后台时请求会失败，回到前台自动恢复。
   }
 }
 
+/* 子页导航对齐导航栈：进子页从右滑入，返回时当前页向右滑出、
+   上一页从左滑入 */
 function setView(next) {
-  view = next;
+  const subViews = ["device", "account"];
+  const goingBack = subViews.includes(view) && next === "me";
+  const goingForward = view === "me" && subViews.includes(next);
   const views = {
     apps: $("view-apps"), me: $("view-me"),
     device: $("view-device"), account: $("view-account")
   };
-  Object.keys(views).forEach((key) => {
-    views[key].classList.toggle("hidden", view !== key);
-  });
-  const shown = views[view];
-  const enterClass = (view === "device" || view === "account")
-    ? "sub-enter" : "view-enter";
-  shown.classList.remove("view-enter", "sub-enter");
-  void shown.offsetWidth;
-  shown.classList.add(enterClass);
-  $("nav-apps").className = view === "apps" ? "sel" : "";
-  $("nav-me").className = view === "apps" ? "" : "sel";
-  $("page-title").textContent = {
-    apps: "Seal", me: "我的", device: "设备", account: "添加账号"
-  }[view];
-  $("back-button").classList.toggle(
-    "hidden", !(view === "device" || view === "account"));
-  $("upload-button").classList.toggle("hidden", view !== "apps");
-  $("subtitle").classList.toggle("hidden", view !== "apps");
-  if (view === "me") refreshLog();
-  window.scrollTo(0, 0);
+  const apply = () => {
+    view = next;
+    Object.keys(views).forEach((key) => {
+      views[key].classList.toggle("hidden", view !== key);
+      views[key].classList.remove("sub-exit");
+    });
+    const shown = views[view];
+    const enterClass = goingForward ? "sub-enter"
+      : goingBack ? "sub-back-enter" : "view-enter";
+    shown.classList.remove("view-enter", "sub-enter", "sub-back-enter");
+    void shown.offsetWidth;
+    shown.classList.add(enterClass);
+    $("nav-apps").className = view === "apps" ? "sel" : "";
+    $("nav-me").className = view === "apps" ? "" : "sel";
+    $("page-title").textContent = {
+      apps: "Seal", me: "我的", device: "设备", account: "添加账号"
+    }[view];
+    $("back-button").classList.toggle(
+      "hidden", !(view === "device" || view === "account"));
+    $("upload-button").classList.toggle("hidden", view !== "apps");
+    if (view === "me") refreshLog();
+    window.scrollTo(0, 0);
+  };
+  if (goingBack) {
+    views[view].classList.add("sub-exit");
+    setTimeout(apply, 240);
+  } else {
+    apply();
+  }
 }
 
 $("back-button").addEventListener("click", () => setView("me"));
@@ -1553,31 +2096,59 @@ $("check-button").addEventListener("click", () => {
   openTaskDrawer("check");
   action({action: "check_connection"});
 });
+function updateLoginButton() {
+  const button = $("login-button");
+  const running = !!(lastState && lastState.phase === "running");
+  const loggingIn = running && lastState.mode === "login";
+  const empty = !$("login-email").value.trim() ||
+    !$("login-password").value;
+  button.disabled = running || empty;
+  setBusyButton(button, loggingIn, "登录", "正在登录…");
+}
+function scrollFieldIntoView(field) {
+  /* 键盘弹起时表单不被遮：等键盘动画后滚到可见区 */
+  setTimeout(() => {
+    field.scrollIntoView({block: "center", behavior: "smooth"});
+  }, 320);
+}
+["login-email", "login-password"].forEach((id) => {
+  $(id).addEventListener("input", updateLoginButton);
+  $(id).addEventListener("focus", () => scrollFieldIntoView($(id)));
+});
+$("login-email").addEventListener("keydown", (event) => {
+  if (event.key === "Enter") {
+    event.preventDefault();
+    $("login-password").focus();
+  }
+});
 $("login-button").addEventListener("click", async () => {
   const email = $("login-email").value.trim();
   const password = $("login-password").value;
-  if (!email) { toast("请输入 Apple ID 邮箱或手机号"); return; }
-  if (!password) { toast("请输入密码"); return; }
+  if (!email) { $("login-email").focus(); return; }
+  if (!password) { $("login-password").focus(); return; }
   $("login-password").value = "";
+  updateLoginButton();
   openTaskDrawer("login");
   await action({action: "login_only", email: email, password: password});
 });
 $("login-password").addEventListener("keydown", (event) => {
-  if (event.key === "Enter") $("login-button").click();
-});
-$("export-pairing-row").addEventListener("click", async () => {
-  if (!exportArmed) {
-    exportArmed = true;
-    $("export-pairing-val").textContent = "再点一次导出";
-    toast("配对文件含设备连接密钥，请妥善保存，勿发给他人或上传公共网盘。");
-    setTimeout(() => {
-      exportArmed = false;
-      $("export-pairing-val").textContent = "›";
-    }, 4000);
-    return;
+  if (event.key === "Enter" && !$("login-button").disabled) {
+    $("login-button").click();
   }
-  exportArmed = false;
-  $("export-pairing-val").textContent = "›";
+});
+updateLoginButton();
+$("export-pairing-row").addEventListener("click", () => {
+  /* wd confirmationDialog「导出设备配对凭据？」 */
+  showAlert({
+    title: "导出设备配对凭据？",
+    message: "配对文件含设备连接密钥，请妥善保存，勿发给他人或上传公共网盘。",
+    buttons: [
+      {label: "取消", role: "cancel"},
+      {label: "导出配对文件", role: "default", onClick: exportPairingFile}
+    ]
+  });
+});
+async function exportPairingFile() {
   try {
     const response = await fetch("/api/export-pairing", {
       method: "POST",
@@ -1593,7 +2164,8 @@ $("export-pairing-row").addEventListener("click", async () => {
     if (response.status !== 200) {
       let data = {};
       try { data = await response.json(); } catch (e) { data = {}; }
-      toast(data.error || "导出失败，请重试");
+      errorAlert("无法导出配对文件",
+        (data.error || "文件没有保存成功。") + "请重试。");
       return;
     }
     const blob = await response.blob();
@@ -1605,20 +2177,20 @@ $("export-pairing-row").addEventListener("click", async () => {
     link.click();
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 4000);
-    toast("配对文件已导出，请妥善保存。");
+    toast("已导出");
   } catch (e) {
-    toast("导出失败，请重试");
+    errorAlert("无法导出配对文件", "文件没有保存成功，请重试。");
   }
-});
+}
 $("import-pairing-input").addEventListener("change", async (event) => {
   const file = event.target.files && event.target.files[0];
   event.target.value = "";
   if (!file) return;
   if (file.size > 1024 * 1024) {
-    toast("配对文件太大了（上限 1 MB），这不像配对文件。");
+    errorAlert("无法导入配对文件", "配对文件超过 1 MB。");
     return;
   }
-  toast("正在导入并验证配对文件…");
+  toast("正在导入…");
   try {
     const response = await fetch("/api/import-pairing", {
       method: "POST",
@@ -1636,10 +2208,11 @@ $("import-pairing-input").addEventListener("change", async (event) => {
     if (response.status === 200 && data.ok) {
       openTaskDrawer("pair");
     } else {
-      toast(data.error || "导入失败，请重试");
+      errorAlert("无法导入配对文件",
+        (data.error || "导入失败。") + "请重新选择配对文件。");
     }
   } catch (e) {
-    toast("导入失败，请重试");
+    errorAlert("无法导入配对文件", "导入失败，请重新选择配对文件。");
   }
   poll();
 });
@@ -1672,12 +2245,13 @@ $("upload-input").addEventListener("change", async (event) => {
     try { data = await response.json(); } catch (e) { data = {}; }
     if (response.status === 200 && data.ok) {
       tab = "pending";
-      toast("已加入待安装：" + ((data.app && data.app.name) || file.name));
+      toast("已加入待安装");
     } else {
-      toast((data && data.error) || "上传失败，请重试");
+      errorAlert("无法上传 IPA",
+        ((data && data.error) || "上传失败。") + "请重试。");
     }
   } catch (e) {
-    toast("上传失败，请重试");
+    errorAlert("无法上传 IPA", "上传失败，请重试。");
   }
   poll();
 });
@@ -1686,11 +2260,11 @@ $("log-row").addEventListener("click", async () => {
   const pre = $("log");
   if (!pre.classList.contains("hidden")) {
     pre.classList.add("hidden");
-    $("log-toggle").textContent = "查看 ›";
+    $("log-toggle").textContent = "›";
     return;
   }
   pre.classList.remove("hidden");
-  $("log-toggle").textContent = "收起 ›";
+  $("log-toggle").textContent = "›";
   refreshLog();
 });
 
@@ -1698,7 +2272,7 @@ $("copy-log-row").addEventListener("click", async () => {
   const pre = $("log");
   if (pre.classList.contains("hidden")) {
     pre.classList.remove("hidden");
-    $("log-toggle").textContent = "收起 ›";
+    $("log-toggle").textContent = "›";
     await refreshLog();
   }
   const text = pre.textContent || "";
@@ -1723,18 +2297,18 @@ $("copy-log-row").addEventListener("click", async () => {
   setTimeout(() => { $("copy-log-val").textContent = ""; }, 1800);
 });
 
-$("quit-button").addEventListener("click", async () => {
-  if (!quitArmed) {
-    quitArmed = true;
-    $("quit-button").textContent = "再点一次确认退出";
-    setTimeout(() => {
-      quitArmed = false;
-      $("quit-button").textContent = "退出安装器";
-    }, 3000);
-    return;
-  }
-  await action({action: "quit"});
-  document.body.replaceChildren(el("main", "", "已退出，可以关闭这个页面。"));
+$("quit-button").addEventListener("click", () => {
+  showAlert({
+    title: "退出安装器？",
+    message: "退出后页面将无法继续签名或续签，需要时重新运行 seal install。",
+    buttons: [
+      {label: "取消", role: "cancel"},
+      {label: "退出", role: "destructive", onClick: async () => {
+        await action({action: "quit"});
+        document.body.replaceChildren(el("main", "", "已退出"));
+      }}
+    ]
+  });
 });
 
 document.addEventListener("visibilitychange", () => {

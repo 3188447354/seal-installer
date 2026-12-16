@@ -408,7 +408,8 @@ class DrawerSnapshotTest(unittest.TestCase):
             account = service.snapshot_extra()["account"]
             self.assertEqual(account["email"], "")
             self.assertFalse(account["key_ready"])
-            self.assertEqual(account["cert_serial"], "")
+            self.assertNotIn("cert_serial", account)
+            self.assertEqual(account["accounts"], [])
             secret_store.vault_set_json(
                 vault, secret_store.APPLE_SESSION,
                 {"email": "user@example.com"},
@@ -437,8 +438,24 @@ class DrawerSnapshotTest(unittest.TestCase):
             "buildDrawerSkeleton", "updateSegments", "setStageTitle",
             "drawerBuiltKey", "stage-title.fading",
             'let tab = "installed"',
+            # wd 全交互对齐：抽屉拖拽/运行中禁关/560 档
+            "attachDrawerDrag", "drawerDismissDisabled",
+            "min(560px,92vh)", "interactiveDismissDisabled",
+            # 长按菜单 + 系统弹窗仿制删除（无 × 两段确认）
+            "attachLongPress", "showContextMenu", "showAlert",
+            "移除 IPA？", "删除记录？", "confirmDeleteApp",
+            "删除后将从待安装列表中移除",
+            "删除后将从已安装列表中移除，不会卸载手机上的应用。",
+            # 导出/错误系统弹窗、失败重试、子页导航方向
+            "导出设备配对凭据？", "errorAlert", "无法导出配对文件",
+            "无法上传 IPA", "retryButton", "sub-back-enter", "sub-exit",
+            "prefers-reduced-motion",
         ):
             self.assertIn(marker, page)
+        # 两段确认已全部去掉
+        for gone in ("再点一次", "再点删除", "deleteArmed",
+                     "drawerDeleteArmed", "exportArmed", "quitArmed"):
+            self.assertNotIn(gone, page)
         # 底部栏只有应用/我的，无源页
         self.assertNotIn("nav-sources", page)
         self.assertNotIn(">源<", page)

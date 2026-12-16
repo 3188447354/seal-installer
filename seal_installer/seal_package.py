@@ -20,6 +20,7 @@ from pathlib import Path
 
 from .identity import (
     CANONICAL_BUNDLE_ID,
+    custom_extension_id,
     extension_bundle_id,
     independent_extensions,
     mapped_bundle_id,
@@ -167,21 +168,33 @@ def inspect_ipa(path: Path, release: SealRelease | None = None) -> PackageInfo:
 
 
 def mapped_ids(
-    package: PackageInfo, team_id: str, *, seal: bool = True
+    package: PackageInfo, team_id: str, *, seal: bool = True,
+    main_id_override: str = "",
 ) -> dict[str, str]:
-    """bundle dir -> 签名后 Bundle ID。Seal 固定身份；任意应用原 ID+TeamID。"""
-    if seal:
+    """bundle dir -> 签名后 Bundle ID。
+
+    默认原 ID+TeamID（Seal 即 com.mjorb.seal.<TeamID>，随签名账号变）；
+    给了 main_id_override（用户自定义或续签沿用的已登记身份）就用它，
+    扩展同步挂到该 ID 之下。Seal 同样可改，交接跟随实际身份。
+    """
+    override = (main_id_override or "").strip()
+    if seal and not override:
         main_mapped = seal_bundle_id(team_id)
         result = {package.main.dir: main_mapped}
         for ext in package.extensions:
             result[ext.dir] = extension_bundle_id(ext.original_id, main_mapped)
         return result
-    main_mapped = mapped_bundle_id(package.main.original_id, team_id)
+    main_mapped = override or mapped_bundle_id(package.main.original_id, team_id)
     result = {package.main.dir: main_mapped}
     for ext in package.extensions:
-        result[ext.dir] = mapped_extension_id(
-            ext.original_id, package.main.original_id, main_mapped
-        )
+        if override:
+            result[ext.dir] = custom_extension_id(
+                ext.original_id, package.main.original_id, main_mapped
+            )
+        else:
+            result[ext.dir] = mapped_extension_id(
+                ext.original_id, package.main.original_id, main_mapped
+            )
     return result
 
 
@@ -418,8 +431,9 @@ def sign_ipa(
     out_path: Path,
     progress=None,
     seal: bool = True,
+    main_id_override: str = "",
 ) -> SignResult:
-    """签名 IPA。Seal 按固定身份；任意应用原 ID+TeamID。
+    """签名 IPA。Seal 按固定身份；任意应用原 ID+TeamID 或自定义 ID。
 
     `profiles` 以 bundle dir 为键：主 App 必有；独立扩展各有自己的；
     共享扩展不在其中，复用主 profile（application-identifier 指向主 App）。
@@ -428,7 +442,9 @@ def sign_ipa(
     from .vendor.baristore.sign import bundle as bundle_mod
     from .vendor.baristore.sign import codesign
 
-    ids = mapped_ids(package, team_id, seal=seal)
+    ids = mapped_ids(
+        package, team_id, seal=seal, main_id_override=main_id_override
+    )
     if package.main.dir not in profiles:
         raise PackageError("缺少主应用描述文件，已停止签名")
     main_profile, main_profile_info = profiles[package.main.dir]

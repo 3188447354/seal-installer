@@ -66,6 +66,29 @@ def independent_extensions(
     return result
 
 
+_BUNDLE_LABEL_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$")
+
+
+def validate_bundle_id(value: object) -> str:
+    """校验用户自定义 Bundle ID，返回规范值；不合法抛 ValueError。
+
+    反向域名：至少两段，每段字母/数字/连字符，段首尾不能是连字符，
+    不许空段（连续点/首尾点）、通配符、空格与下划线。
+    """
+    if not isinstance(value, str):
+        raise ValueError("Bundle ID 格式不对：要用反向域名，如 com.example.app。")
+    text = value.strip()
+    labels = text.split(".")
+    if (
+        not text
+        or len(text) > 255
+        or len(labels) < 2
+        or any(not _BUNDLE_LABEL_RE.match(label) for label in labels)
+    ):
+        raise ValueError("Bundle ID 格式不对：要用反向域名，如 com.example.app。")
+    return text
+
+
 def mapped_bundle_id(original_id: str, team_id: str) -> str:
     """任意应用的签名身份：原 Bundle ID + TeamID 后缀（与 Seal 同规则）。"""
     team = team_id.strip()
@@ -86,3 +109,18 @@ def mapped_extension_id(original: str, original_main: str, mapped_main: str) -> 
     ):
         return original
     return original
+
+
+def custom_extension_id(original: str, original_main: str, custom_main: str) -> str:
+    """自定义主 ID 时扩展一律挂到自定义 ID 之下。
+
+    在原主 ID 之下的扩展保留原后缀；不在之下的用扩展末段作后缀，
+    保证扩展 ID 以主 ID 为前缀（否则 installd 拒绝）。
+    """
+    if original.lower().startswith(original_main.lower() + "."):
+        return custom_main + original[len(original_main):]
+    if original.lower() == custom_main.lower() or original.lower().startswith(
+        custom_main.lower() + "."
+    ):
+        return original
+    return custom_main + "." + original.rsplit(".", 1)[-1]
