@@ -281,9 +281,21 @@ function stopPip() {
 
 $("pip-button").addEventListener("click", startPip);
 
-function renderPairing(pairing) {
+function renderPairing(pairing, state) {
   const card = $("pair-card");
   if (!pairing || !pairing.code) {
+    if (state && state.current_step === "pair" && state.phase === "running") {
+      card.classList.remove("hidden");
+      $("pair-code").textContent = "------";
+      $("pair-hint").textContent =
+        "先点下面开启画中画保活，再去设置 → 隐私与安全性 → 开发者模式点 Pair with Seal；" +
+        "输锁屏密码后配对码会显示在这里和画中画里。";
+      if (lastPairCode !== "waiting") {
+        lastPairCode = "waiting";
+        drawPipCanvas("------", 1);
+      }
+      return;
+    }
     if (lastPairCode) stopPip();
     lastPairCode = "";
     card.classList.add("hidden");
@@ -403,7 +415,7 @@ function renderQuestion(question) {
 function render(state) {
   renderSteps(state.steps || []);
   renderMessages(state.messages || []);
-  renderPairing(state.pairing);
+  renderPairing(state.pairing, state);
   renderQuestion(state.question);
 
   const errorCard = $("error-card");
