@@ -2,7 +2,7 @@
 <html lang="zh-Hans">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="seal-csrf" content="__CSRF_TOKEN__">
 <meta name="seal-mode" content="__MODE__">
 <title>Seal</title>
@@ -19,6 +19,17 @@
     --scrim:rgba(0,0,0,.38);
     --ease:cubic-bezier(.32,.72,.24,1);
     --press:rgba(10,132,255,.10);
+    --menu-bg:rgba(250,250,252,.86);
+    --card-shadow:0 1px 2px rgba(16,24,40,.05),0 10px 28px rgba(16,24,40,.05);
+    --spring:cubic-bezier(.22,1.25,.36,1);
+    /* 尺寸自适应：以 390pt 为基准，375~430 之间平滑缩放 */
+    --u:clamp(.94,calc(100vw / 390),1.08);
+    --pad-x:clamp(16px,5.2vw,22px);
+    --glass-bg:rgba(252,252,254,.62);
+    --glass-drawer:rgba(246,248,251,.74);
+    --glass-hi:rgba(255,255,255,.75);
+    --glass-edge:rgba(255,255,255,.55);
+    --glass-shade:rgba(16,24,40,.10);
   }
   @media (prefers-color-scheme: dark) {
     :root {
@@ -29,6 +40,14 @@
       --tabbar:rgba(23,27,37,.92); --tab-sel:#2c3444;
       --shadow:0 8px 24px rgba(0,0,0,.5);
       --scrim:rgba(0,0,0,.55);
+      --menu-bg:rgba(40,43,54,.88);
+      --card-shadow:0 1px 2px rgba(0,0,0,.35),0 12px 30px rgba(0,0,0,.32);
+      --press:rgba(10,132,255,.18);
+      --glass-bg:rgba(38,42,54,.58);
+      --glass-drawer:rgba(17,20,29,.76);
+      --glass-hi:rgba(255,255,255,.22);
+      --glass-edge:rgba(255,255,255,.16);
+      --glass-shade:rgba(0,0,0,.35);
     }
   }
   * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
@@ -109,7 +128,8 @@
      按钮 sealPrimary/sealOutlineAction(cornerRadius:12) headline */
   .device-stack { display:flex; flex-direction:column; gap:16px; }
   .hero-card {
-    background:var(--card); border-radius:18px; padding:24px;
+    background:var(--card); border:1px solid var(--line);
+    border-radius:18px; padding:24px;
     text-align:center;
   }
   .hero-card .hero-icon { line-height:0; color:var(--accent); }
@@ -118,7 +138,8 @@
   .hero-card h2 { font-size:22px; font-weight:600; margin:10px 0 0; }
   .hero-card p { font-size:15px; color:var(--muted); margin:6px 0 0; line-height:1.5; }
   .wf-card {
-    background:var(--card); border-radius:18px; padding:18px;
+    background:var(--card); border:1px solid var(--line);
+    border-radius:18px; padding:18px;
     display:flex; flex-direction:column; gap:16px;
   }
   .wf-card > h2 { font-size:17px; font-weight:600; margin:0; }
@@ -141,14 +162,9 @@
   }
   .guide-steps p { margin:0; }
   .guide-steps .guide-foot { font-size:12px; }
-  .diag-head { display:flex; gap:12px; align-items:flex-start; }
-  .diag-head .diag-icon { color:var(--accent); line-height:0; flex:none; }
-  .diag-head h2 { font-size:17px; font-weight:600; margin:0; }
-  .diag-head p { font-size:15px; color:var(--muted); margin:4px 0 0; line-height:1.5; }
-  .check-line {
-    display:flex; gap:10px; padding:10px 0; font-size:15px; line-height:1.55;
-    border-top:1px solid var(--line); overflow-wrap:anywhere;
-  }
+  .check-detail { font-size:15px; color:var(--muted); margin:0 4px;
+    line-height:1.5; }
+  .check-detail.bad { color:var(--bad); }
   .mgmt-stack { display:flex; flex-direction:column; gap:10px; }
   .wd-action {
     appearance:none; width:100%; min-height:54px; border-radius:12px;
@@ -275,10 +291,11 @@
   .pill:disabled { opacity:.45; }
 
   /* 应用列表 */
-  .list { background:var(--card); border-radius:20px; padding:6px 16px; }
+  .list { background:var(--card); border:1px solid var(--line);
+    border-radius:20px; padding:6px 16px; overflow:hidden; }
   .app-row {
     display:flex; gap:14px; align-items:center; padding:14px 8px; margin:0 -8px;
-    cursor:pointer; border-radius:14px; position:relative;
+    cursor:pointer; position:relative;
     transition:background .25s var(--ease), transform .25s var(--ease);
     user-select:none; -webkit-user-select:none; -webkit-touch-callout:none;
   }
@@ -308,11 +325,12 @@
   .app-right .sub.bad { color:var(--bad); }
   .row-progress { padding:0 0 14px 66px; }
   .bar { height:6px; background:var(--line); border-radius:99px; overflow:hidden; }
-  .bar > div { height:100%; background:var(--accent); border-radius:99px; transition:width .4s var(--ease); }
+  .bar > div { height:100%; width:100%; background:var(--accent); border-radius:99px; transform:scaleX(0); transform-origin:left center; transition:transform .4s var(--ease); }
   .empty { color:var(--muted); font-size:15px; text-align:center; padding:28px 10px; }
 
   /* 卡片（配对/提问/结果/错误） */
-  .card { background:var(--card); border-radius:18px; padding:18px; margin:14px 0 0; }
+  .card { background:var(--card); border:1px solid var(--line);
+    border-radius:18px; padding:18px; margin:14px 0 0; }
   .card h2 { font-size:17px; margin:0 0 10px; font-weight:700; }
   .pair-card { border:1.5px dashed rgba(10,132,255,.55); text-align:center; }
   .pair-code {
@@ -352,18 +370,21 @@
   /* 我的页：wd SettingsRootView——分组标题 14 semibold、
      行标题/值 16 medium、图标 18 */
   .group-label { color:var(--muted); font-size:14px; font-weight:600; margin:22px 4px 8px; }
-  .group { background:var(--card); border-radius:18px; padding:4px 16px; }
+  .group { background:var(--card); border:1px solid var(--line);
+    border-radius:18px; padding:4px 16px; overflow:hidden; }
   .group-row {
-    display:flex; align-items:center; gap:14px; padding:16px 0;
-    border-bottom:1px solid var(--line);
-    font-size:16px; font-weight:500; border-radius:14px;
-    padding-left:8px; padding-right:8px; margin:0 -8px;
+    display:flex; align-items:center; gap:14px; padding:16px 8px;
+    margin:0 -8px; position:relative;
+    font-size:16px; font-weight:500;
     transition:background .25s var(--ease), opacity .25s var(--ease);
     user-select:none; -webkit-user-select:none; -webkit-touch-callout:none;
   }
-  .group-row:last-child { border-bottom:none; }
+  /* 分隔线左缩进对齐标题（图标34+间距14+行内边距8），只一条直的 */
+  .group-row::after { content:""; position:absolute; left:56px; right:8px;
+    bottom:0; height:1px; background:var(--line); }
+  .group-row:last-child::after { display:none; }
   .group-row .ic { color:var(--accent); width:34px; flex:none; display:grid; place-items:center; line-height:0; }
-  .group-row .grow { flex:1; }
+  .group-row .grow { flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .group-row .val {
     color:var(--muted); font-size:16px; font-weight:500;
     max-width:55%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
@@ -372,10 +393,11 @@
   .group-row.clickable:active { background:var(--press); }
   /* 账号列表 wd CertificatesRootView：行 minHeight62、邮箱 body semibold、
      右状态 subheadline semibold、次行 subheadline、分隔线左缩进 52 */
-  .account-card { background:var(--card); border-radius:24px; padding:0 16px; }
+  .account-card { background:var(--card); border:1px solid var(--line);
+    border-radius:24px; padding:0 16px; overflow:hidden; }
   .account-row {
     padding:10px 0; min-height:62px; display:flex; flex-direction:column;
-    justify-content:center; gap:6px; cursor:pointer; border-radius:14px;
+    justify-content:center; gap:6px; cursor:pointer;
     transition:background .25s var(--ease);
     user-select:none; -webkit-user-select:none; -webkit-touch-callout:none;
   }
@@ -397,7 +419,8 @@
   }
   .account-quota { font-size:15px; font-weight:600; color:var(--muted); flex:none; }
   .account-empty {
-    background:var(--card); border-radius:24px; padding:28px;
+    background:var(--card); border:1px solid var(--line);
+    border-radius:24px; padding:28px;
     text-align:center;
   }
   .account-empty .ae-icon { font-size:44px; color:var(--accent); line-height:1.2; }
@@ -407,13 +430,15 @@
      表单卡 prominent 横16、字段上下15、主钮高54 圆角14 headline */
   .add-stack { display:flex; flex-direction:column; gap:22px; }
   .add-head {
-    background:var(--card); border-radius:24px; padding:24px;
+    background:var(--card); border:1px solid var(--line);
+    border-radius:24px; padding:24px;
     text-align:center;
   }
   .add-head .ah-icon { color:var(--accent); line-height:0; }
   .add-head h2 { font-size:22px; font-weight:600; margin:10px 0 0; }
   .add-head p { font-size:15px; color:var(--muted); margin:10px 0 0; }
-  .add-form { background:var(--card); border-radius:24px; padding:0 16px; }
+  .add-form { background:var(--card); border:1px solid var(--line);
+    border-radius:24px; padding:0 16px; overflow:hidden; }
   .add-form input[type="text"], .add-form input[type="password"] {
     width:100%; padding:15px 0; min-height:0; margin:0; font-size:17px;
     border:none; border-radius:0; background:transparent;
@@ -460,7 +485,8 @@
     overflow:hidden; text-overflow:ellipsis;
   }
   .drawer-head .d-sub { color:var(--muted); font-size:15px; font-weight:500; margin-top:4px; }
-  .meta-card { background:var(--card); border-radius:18px; padding:4px 16px; }
+  .meta-card { background:var(--card); border:1px solid var(--line);
+    border-radius:18px; padding:4px 16px; overflow:hidden; }
   .meta-row {
     display:flex; align-items:baseline; gap:12px; padding:12px 0;
     font-size:16px;
@@ -486,7 +512,8 @@
   .meta-input[readonly] { color:var(--muted); }
   .bundle-note { color:var(--muted); font-size:13px; margin:10px 4px 0; line-height:1.5; }
   .bundle-note.bad { color:var(--bad); }
-  .progress-card { background:var(--card); border-radius:18px; padding:18px 16px; margin-bottom:14px; }
+  .progress-card { background:var(--card); border:1px solid var(--line);
+    border-radius:18px; padding:18px 16px; margin-bottom:14px; }
   .stage-line { display:flex; align-items:center; gap:14px; }
   .spinner {
     width:30px; height:30px; flex:none; border-radius:50%;
@@ -505,8 +532,8 @@
     overflow:hidden; position:relative;
   }
   .segment > div {
-    height:100%; width:0; border-radius:99px;
-    transition:width .45s var(--ease), background-color .3s var(--ease);
+    height:100%; width:100%; transform:scaleX(0); transform-origin:left center; border-radius:99px;
+    transition:transform .45s var(--ease), background-color .3s var(--ease);
   }
   .segment.done > div { background:var(--ok-bright); }
   .segment.current > div { background:var(--accent); animation:seg-pulse 1.4s ease-in-out infinite; }
@@ -565,7 +592,8 @@
     transform:translateX(-50%); bottom:0; width:56px; height:3px;
     border-radius:99px; background:var(--accent); }
   .cert-stack { display:flex; flex-direction:column; gap:18px; margin-top:18px; }
-  .cert-card { background:var(--card); border-radius:24px; padding:8px 20px 18px; }
+  .cert-card { background:var(--card); border:1px solid var(--line);
+    border-radius:24px; padding:8px 20px 18px; overflow:hidden; }
   .cert-card .meta-row { padding:16px 0; font-size:17px; }
   .cert-card .meta-key { color:var(--muted); }
   .cert-card .meta-val { color:var(--text); }
@@ -599,7 +627,8 @@
   .device-progress .capsule.current { background:var(--accent); }
   .device-progress .step-label { font-size:13px; margin-top:8px; color:var(--text);
     white-space:nowrap; }
-  .device-fields { background:var(--card); border-radius:24px; padding:6px 20px; }
+  .device-fields { background:var(--card); border:1px solid var(--line);
+    border-radius:24px; padding:6px 20px; overflow:hidden; }
   .device-fields .meta-row { padding:17px 0; font-size:17px; }
   .device-fields .meta-val.ok { color:var(--ok-bright); }
   .device-fields .meta-val.mono { font-family:ui-monospace,"SF Mono",Menlo,monospace;
@@ -615,7 +644,8 @@
     line-height:1.55; }
   .verify-head .vh-email { font-size:15px; font-weight:500; }
   .code-boxes { display:flex; gap:8px; justify-content:center;
-    background:var(--card); border-radius:16px; padding:16px 12px;
+    background:var(--card); border:1px solid var(--line);
+    border-radius:16px; padding:16px 12px;
     position:relative; cursor:text; }
   .code-box { width:40px; height:48px; border-radius:10px;
     border:1.5px solid var(--line); display:grid; place-items:center;
@@ -630,7 +660,8 @@
     color:var(--accent); font-size:16px; font-family:inherit; cursor:pointer;
     padding:6px; }
   .text-btn:disabled { color:var(--faint); }
-  .phone-card { background:var(--card); border-radius:24px; padding:0 16px; }
+  .phone-card { background:var(--card); border:1px solid var(--line);
+    border-radius:24px; padding:0 16px; overflow:hidden; }
   .phone-row { display:flex; align-items:center; padding:14px 0;
     font-size:16px; cursor:pointer; }
   .phone-row + .phone-row { border-top:1px solid var(--line); }
@@ -640,6 +671,642 @@
       animation:none !important; transition:none !important;
     }
   }
+
+  /* ===== 全 UI 精修层：iOS 质感统一 ===== */
+  html { -webkit-text-size-adjust:100%; }
+  body {
+    padding-left:calc(var(--pad-x) + env(safe-area-inset-left));
+    padding-right:calc(var(--pad-x) + env(safe-area-inset-right));
+    font-size:calc(16px * var(--u));
+    letter-spacing:-.01em;
+    overflow-x:hidden;
+  }
+  /* 全局禁文字选中/长按 callout（输入框与日志除外） */
+  body, body * {
+    -webkit-user-select:none; user-select:none;
+    -webkit-touch-callout:none;
+    -webkit-user-drag:none;
+  }
+  input, textarea, pre.log {
+    -webkit-user-select:text; user-select:text;
+    -webkit-touch-callout:default;
+  }
+  img { pointer-events:none; }
+  .app-row img, .drawer-head img { pointer-events:none; }
+  ::selection { background:transparent; }
+  input::selection, textarea::selection { background:rgba(10,132,255,.28); }
+
+  h1 { font-size:calc(34px * var(--u)); font-weight:700; letter-spacing:-.025em; }
+  .section-head { margin:calc(22px * var(--u)) 2px calc(10px * var(--u)); }
+  .section-head h2 { font-size:calc(22px * var(--u)); font-weight:700; letter-spacing:-.02em; }
+  .group-label {
+    font-size:calc(14px * var(--u)); font-weight:600; letter-spacing:.01em;
+    margin:calc(24px * var(--u)) 4px calc(8px * var(--u));
+  }
+  .app-name { font-size:calc(17px * var(--u)); font-weight:600; letter-spacing:-.015em; }
+  .app-icon { width:calc(52px * var(--u)); height:calc(52px * var(--u));
+    border-radius:calc(13px * var(--u));
+    box-shadow:inset 0 0 0 .5px rgba(0,0,0,.08); }
+  .app-row { padding:calc(14px * var(--u)) 8px; }
+  .group-row { padding:calc(15px * var(--u)) 8px; }
+  .meta-row, .phone-row, .account-row { padding-top:calc(13px * var(--u));
+    padding-bottom:calc(13px * var(--u)); }
+
+  /* 卡片统一：外层一圈发丝边 + 柔和阴影 */
+  .list, .group, .card, .account-card, .account-empty, .add-head,
+  .add-form, .meta-card, .progress-card, .cert-card, .device-fields,
+  .phone-card, .hero-card, .wf-card, .code-boxes {
+    box-shadow:var(--card-shadow);
+  }
+  .list, .group { border-radius:calc(20px * var(--u)); }
+  .card, .account-card, .meta-card, .device-fields, .cert-card,
+  .phone-card, .progress-card { border-radius:calc(18px * var(--u)); }
+
+  /* 按钮按压态统一 */
+  button, .pill, .plus, .group-row.clickable, .account-row,
+  .meta-row.clickable, .cert-app-row, .tabbar > div {
+    transition:transform .18s var(--ease), opacity .18s var(--ease),
+      background .18s var(--ease);
+  }
+  button:active, .pill:active { transform:scale(.975); }
+  button:disabled { transform:none; }
+  button.big { box-shadow:0 8px 20px rgba(10,132,255,.28); }
+  button.big:active { box-shadow:0 3px 10px rgba(10,132,255,.24); }
+  button.big:disabled { box-shadow:none; }
+  button.outline:active, button.action:active { background:var(--press); }
+  .group-row.clickable:active, .account-row:active,
+  .meta-row.clickable:active, .cert-app-row:active { background:var(--press); }
+  input:focus, textarea:focus {
+    outline:none; border-color:var(--accent) !important;
+    box-shadow:0 0 0 3px rgba(10,132,255,.18);
+  }
+
+  /* 底栏/抽屉/弹窗/toast 毛玻璃统一 */
+  .tabbar {
+    box-shadow:0 10px 34px rgba(0,0,0,.16),inset 0 .5px 0 rgba(255,255,255,.35);
+    border:.5px solid var(--line);
+    backdrop-filter:blur(26px) saturate(180%);
+    -webkit-backdrop-filter:blur(26px) saturate(180%);
+    width:min(calc(100vw - 2 * var(--pad-x)),520px);
+  }
+  .drawer {
+    box-shadow:0 -14px 48px rgba(0,0,0,.22);
+    border-top:.5px solid var(--line);
+    backdrop-filter:blur(30px) saturate(170%);
+    -webkit-backdrop-filter:blur(30px) saturate(170%);
+  }
+  .toast {
+    background:rgba(28,30,38,.88); color:#fff;
+    backdrop-filter:blur(22px) saturate(160%);
+    -webkit-backdrop-filter:blur(22px) saturate(160%);
+    border:.5px solid rgba(255,255,255,.14);
+    box-shadow:0 14px 36px rgba(0,0,0,.28);
+    font-size:15px; font-weight:500; padding:12px 20px;
+    animation:toast-in .38s var(--spring) both;
+  }
+  @keyframes toast-in {
+    from { opacity:0; transform:translateX(-50%) translateY(14px) scale(.94); }
+    to { opacity:1; transform:translateX(-50%) translateY(0) scale(1); }
+  }
+  .sys-alert {
+    background:var(--menu-bg); border-radius:16px;
+    border:.5px solid var(--line);
+    box-shadow:0 24px 64px rgba(0,0,0,.30);
+    backdrop-filter:blur(30px) saturate(180%);
+    -webkit-backdrop-filter:blur(30px) saturate(180%);
+    transition:transform .3s var(--spring), opacity .22s var(--ease);
+  }
+  .sys-alert-msg { color:var(--muted); }
+  .sys-scrim.menu-scrim {
+    background:rgba(0,0,0,.16);
+    backdrop-filter:blur(7px) saturate(140%);
+    -webkit-backdrop-filter:blur(7px) saturate(140%);
+  }
+
+  /* iOS context menu 复刻 */
+  .ctx-menu {
+    width:min(264px,calc(100vw - 24px));
+    background:var(--menu-bg); border-radius:16px;
+    border:.5px solid var(--line);
+    box-shadow:0 22px 56px rgba(0,0,0,.26),0 4px 14px rgba(0,0,0,.12);
+    backdrop-filter:blur(32px) saturate(190%);
+    -webkit-backdrop-filter:blur(32px) saturate(190%);
+    opacity:0; transform:scale(.84) translateY(8px); pointer-events:none;
+    transition:transform .3s var(--spring), opacity .2s var(--ease);
+    will-change:transform,opacity;
+  }
+  .ctx-menu.open { opacity:1; transform:scale(1) translateY(0);
+    pointer-events:auto; }
+  .ctx-menu.closing { opacity:0; transform:scale(.95) translateY(3px);
+    pointer-events:none; transition:transform .16s var(--ease),opacity .16s var(--ease); }
+  .ctx-menu button {
+    min-height:47px; padding:11px 16px; font-size:17px; font-weight:400;
+    letter-spacing:-.01em; gap:24px;
+  }
+  .ctx-menu button .ctx-label { flex:1; min-width:0; overflow:hidden;
+    text-overflow:ellipsis; white-space:nowrap; }
+  .ctx-menu button .ctx-icon { flex:none; width:21px; height:21px;
+    display:grid; place-items:center; color:var(--text); }
+  .ctx-menu button.destructive .ctx-icon { color:var(--bad); }
+  .ctx-menu button .ctx-check { flex:none; width:21px; text-align:center;
+    color:var(--accent); font-weight:600; }
+  .ctx-menu button:active { background:var(--press); transform:none; }
+
+  /* 待安装/已安装左右分页 */
+  .pager-viewport {
+    overflow:hidden; touch-action:pan-y; overscroll-behavior-x:contain;
+    margin:0 calc(-1 * var(--pad-x)); padding:0 var(--pad-x);
+  }
+  .pager-track {
+    display:flex; align-items:flex-start; width:100%;
+    transition:transform .4s var(--spring); will-change:transform;
+  }
+  .pager-track.dragging { transition:none; }
+  .pager-pane { flex:0 0 100%; min-width:0; padding-right:0; }
+  .pager-pane + .pager-pane { margin-left:calc(2 * var(--pad-x)); }
+  .tab-ink { transition:transform .4s var(--spring); }
+  .tab-ink.dragging { transition:none; }
+
+  /* 小屏（375）收紧、大屏（430）舒展 */
+  @media (max-width:389px) {
+    .tabs > div:not(.tab-ink) { font-size:16px; }
+    .app-right { font-size:14px; }
+    .drawer { padding-left:18px; padding-right:18px; }
+  }
+  @media (min-width:420px) {
+    main { max-width:560px; }
+    .drawer { max-width:560px; }
+  }
+  @media (prefers-reduced-motion:reduce) {
+    .pager-track, .tab-ink, .ctx-menu, .sys-alert, .toast {
+      transition-duration:.01s; animation-duration:.01s;
+    }
+  }
+
+  /* 底部 tab 丝滑过渡：胶囊滑动+颜色渐变+交叉淡入，统一 .34s */
+  .tabbar {
+    position:relative;
+    width:min(calc(100vw - 96px),340px); min-width:264px;
+  }
+  .tab-capsule {
+    position:absolute; top:6px; bottom:6px; left:6px;
+    width:calc((100% - 16px) / 2); border-radius:99px;
+    background:var(--tab-sel); pointer-events:none;
+    transition:transform .38s var(--spring);
+    will-change:transform;
+  }
+  .tab-capsule.right { transform:translateX(calc(100% + 4px)); }
+  .tabbar > div {
+    flex:1; padding:8px 0; position:relative; z-index:1;
+    color:var(--muted);
+    transition:color .34s var(--ease), transform .2s var(--ease);
+  }
+  .tabbar > div.sel { background:transparent; color:var(--accent); }
+  .tabbar > div .tic { transition:transform .34s var(--spring); }
+  .tabbar > div.sel .tic { transform:scale(1.07); }
+  .tabbar > div:active { transform:scale(.96); }
+  .view-enter { animation:view-crossfade .34s var(--ease) both; }
+  @keyframes view-crossfade {
+    from { opacity:0; transform:translateY(7px) scale(.996); }
+    to { opacity:1; transform:translateY(0) scale(1); }
+  }
+  .sub-enter, .sub-back-enter { animation-duration:.34s; }
+  .title-swap { animation:title-swap .34s var(--ease) both; }
+  @keyframes title-swap {
+    from { opacity:0; transform:translateY(5px); }
+    to { opacity:1; transform:translateY(0); }
+  }
+
+  /* ===== 液态玻璃层 ===== */
+  .tabbar, .navbar .nav-left, .navbar .nav-right, .plus,
+  .ctx-menu, .sys-alert, .toast {
+    background:var(--glass-bg);
+    backdrop-filter:blur(26px) saturate(190%) brightness(1.06);
+    -webkit-backdrop-filter:blur(26px) saturate(190%) brightness(1.06);
+    border:.5px solid var(--glass-edge);
+    box-shadow:
+      inset 0 1px 0 var(--glass-hi),
+      inset 0 -1px 0 var(--glass-shade),
+      inset 1px 0 0 rgba(255,255,255,.10),
+      0 14px 38px rgba(0,0,0,.16);
+  }
+  .tabbar { overflow:hidden; }
+  .tabbar::before, .drawer::before, .ctx-menu::before,
+  .sys-alert::before {
+    content:""; position:absolute; inset:0; pointer-events:none;
+    background:linear-gradient(165deg,
+      rgba(255,255,255,.34) 0%, rgba(255,255,255,.10) 34%,
+      rgba(255,255,255,0) 58%);
+    border-radius:inherit;
+  }
+  @media (prefers-color-scheme:dark) {
+    .tabbar::before, .drawer::before, .ctx-menu::before,
+    .sys-alert::before {
+      background:linear-gradient(165deg,
+        rgba(255,255,255,.14) 0%, rgba(255,255,255,.04) 34%,
+        rgba(255,255,255,0) 58%);
+    }
+  }
+  .tab-capsule {
+    background:linear-gradient(180deg,
+      rgba(255,255,255,.55), rgba(255,255,255,.18));
+    box-shadow:inset 0 1px 0 var(--glass-hi),
+      inset 0 -1px 0 var(--glass-shade), 0 4px 14px rgba(0,0,0,.10);
+  }
+  @media (prefers-color-scheme:dark) {
+    .tab-capsule {
+      background:linear-gradient(180deg,
+        rgba(255,255,255,.20), rgba(255,255,255,.07));
+    }
+  }
+  .drawer {
+    background:var(--glass-drawer);
+    backdrop-filter:blur(36px) saturate(190%) brightness(1.05);
+    -webkit-backdrop-filter:blur(36px) saturate(190%) brightness(1.05);
+    border-top:.5px solid var(--glass-edge);
+    box-shadow:
+      inset 0 1px 0 var(--glass-hi),
+      inset 0 18px 34px -22px rgba(255,255,255,.45),
+      0 -16px 52px rgba(0,0,0,.24);
+  }
+  .ctx-menu, .sys-alert { position:fixed; }
+  .ctx-menu button, .sys-alert-btns button { position:relative; }
+  .toast {
+    background:rgba(28,30,38,.72);
+    border:.5px solid rgba(255,255,255,.20);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.28),
+      0 16px 40px rgba(0,0,0,.30);
+  }
+  /* 按压形变反馈（液态挤压） */
+  .plus, .navbar .nav-left, .navbar .nav-right {
+    transition:transform .32s var(--spring), background .2s var(--ease),
+      opacity .2s var(--ease);
+  }
+  .plus:active, .navbar .nav-left:active, .navbar .nav-right:active {
+    transform:scale(.88,.92); background:var(--press);
+  }
+  .tabbar > div:active { transform:scale(.93,.96); }
+  .ctx-menu button:active { transform:scale(.985); }
+  button.big:active { transform:scale(.972,.982); }
+  .pill:active { transform:scale(.94,.96); }
+  /* 无 backdrop-filter 降级：实底保持可读 */
+  @supports not ((backdrop-filter:blur(1px)) or
+                 (-webkit-backdrop-filter:blur(1px))) {
+    .tabbar, .navbar .nav-left, .navbar .nav-right, .plus,
+    .ctx-menu, .sys-alert { background:var(--card); }
+    .drawer { background:var(--bg); }
+    .toast { background:rgba(28,30,38,.94); }
+  }
+
+  /* ===== 二级抽屉 / 页面固定 / 防跳动 / 全面适配层 =====
+     原则：轮询只原地改文字与 transform/opacity；高度按内容定档；
+     优先一屏全展示，实在超屏才在抽屉内部滚动。 */
+  :root {
+    --stable-height:100dvh;
+    --visual-height:100dvh;
+    --keyboard-inset:0px;
+    --safe-top:env(safe-area-inset-top,0px);
+    --safe-bottom:env(safe-area-inset-bottom,0px);
+    --safe-left:env(safe-area-inset-left,0px);
+    --safe-right:env(safe-area-inset-right,0px);
+    --u:clamp(.88,min(calc(100vw / 390),calc(var(--stable-height) / 844)),1.1);
+    --drawer-h:min(560px,calc(var(--stable-height) * .82));
+    --subdrawer-h:min(420px,calc(var(--stable-height) * .58));
+  }
+  html { min-height:100%; overscroll-behavior-y:none; }
+  body {
+    min-height:var(--stable-height);
+    padding-top:calc(14px + var(--safe-top));
+    padding-bottom:calc(110px + var(--safe-bottom));
+    padding-left:calc(var(--pad-x) + var(--safe-left));
+    padding-right:calc(var(--pad-x) + var(--safe-right));
+  }
+  body.overlay-locked {
+    position:fixed; left:0; right:0; width:100%;
+    overflow:hidden; overscroll-behavior:none; touch-action:none;
+  }
+  body.overlay-locked main { touch-action:none; }
+  .reserve-hidden { visibility:hidden !important; pointer-events:none !important; }
+
+  /* 所有图标：SVG 块级、几何中心对齐，不靠字体基线猜位置 */
+  svg { display:block; flex:none; }
+  .plus, .navbar .nav-left, .navbar .nav-right, .hero-info,
+  .cert-menu-btn, .ctx-icon, .ctx-check, .tabbar .tic,
+  .group-row .ic, .hero-icon, .vh-icon, .ah-icon, .ae-icon {
+    display:grid; place-items:center; line-height:0;
+  }
+  .plus-icon { width:22px; height:22px; }
+  .chev-icon { width:18px; height:18px; }
+  .row-chev { display:grid; place-items:center; flex:none;
+    width:20px; height:24px; color:var(--faint); line-height:0; }
+  .refresh-icon { width:15px; height:15px; }
+  .pill { display:inline-flex; align-items:center; justify-content:center; gap:5px;
+    min-width:104px; min-height:32px; }
+  .hero-info { width:36px; height:36px; padding:0; }
+  .cert-menu-btn { width:40px; height:40px; padding:0; letter-spacing:0; }
+  .log-toggle { display:grid; place-items:center; width:20px; height:24px;
+    transition:transform .25s var(--ease); }
+  .log-toggle.open { transform:rotate(90deg); }
+  .account-check, .phone-row .check { display:grid; place-items:center;
+    width:22px; height:24px; flex:none; line-height:0; }
+  .chev-updown { display:inline-grid; place-items:center; width:18px; height:18px;
+    margin-left:6px; vertical-align:-4px; line-height:0; }
+  .wd-action svg { margin:0; }
+
+  /* 顶栏与子页导航同高，切换不改页面起点；上传钮占位保留 */
+  .topbar, .navbar { min-height:56px; margin-bottom:14px; }
+  .navbar { margin-top:-6px; }
+  h1 { line-height:1.08; }
+  .plus { width:44px; height:44px; padding:0; font-size:0; }
+  .navbar .nav-right { font-size:0; }
+  .navbar .nav-left .chev { display:grid; place-items:center; margin:0; line-height:0; }
+
+  /* 待安装/已安装：等宽、标签与计数同一基线、计数等宽且预留两位 */
+  .tabs { height:38px; margin-top:14px; }
+  .tabs > div:not(.tab-ink) {
+    flex:1 1 0; min-width:0; height:30px;
+    display:flex; align-items:baseline; justify-content:center; gap:5px;
+    line-height:24px; padding:0;
+  }
+  .tab-label { font-size:calc(17px * var(--u)); line-height:24px; white-space:nowrap; }
+  .tabs .count {
+    display:inline-block; width:2ch; min-width:2ch; margin:0;
+    text-align:center; font-size:13px; line-height:18px;
+    font-variant-numeric:tabular-nums; font-feature-settings:"tnum" 1;
+  }
+  .section-head { min-height:34px; }
+  .list { min-height:104px; }
+  .empty { min-height:92px; display:grid; place-items:center; padding:20px 10px; }
+  .app-row { min-height:calc(80px * var(--u)); }
+  .app-icon-box { width:calc(52px * var(--u)); height:calc(52px * var(--u));
+    flex:none; display:grid; place-items:center; }
+  .app-icon { display:block; aspect-ratio:1 / 1; }
+  img.app-icon { object-fit:cover; }
+  .app-right { width:96px; min-height:44px; display:flex; flex-direction:column;
+    justify-content:center; }
+  .app-right .sub { min-height:18px; font-variant-numeric:tabular-nums; }
+  .row-progress {
+    position:absolute; left:calc(66px * var(--u)); right:16px; bottom:5px;
+    padding:0; opacity:0; transform:translateY(3px); pointer-events:none;
+    transition:opacity .25s var(--ease),transform .25s var(--ease);
+  }
+  .row-progress.show { opacity:1; transform:translateY(0); }
+  .bar { height:5px; }
+  .bar > div, .segment > div {
+    width:100%; transform:scaleX(0); transform-origin:left center;
+    transition:transform .45s var(--ease),background-color .3s var(--ease);
+  }
+
+  /* 状态卡改悬浮横幅：出现/消失不推列表；取消钮固定在底栏上方 */
+  #error-card, #result-card {
+    position:fixed; z-index:15;
+    left:calc(var(--pad-x) + var(--safe-left));
+    right:calc(var(--pad-x) + var(--safe-right));
+    top:calc(76px + var(--safe-top));
+    max-width:560px; margin:0 auto;
+    background:var(--glass-bg);
+    backdrop-filter:blur(26px) saturate(190%);
+    -webkit-backdrop-filter:blur(26px) saturate(190%);
+  }
+  #cancel-button {
+    position:fixed; z-index:15;
+    left:calc(var(--pad-x) + var(--safe-left));
+    right:calc(var(--pad-x) + var(--safe-right));
+    bottom:calc(92px + var(--safe-bottom));
+    max-width:560px; margin:0 auto;
+  }
+  .check-detail { min-height:24px; }
+  pre.log { height:min(340px,calc(var(--stable-height) * .42)); max-height:none;
+    overscroll-behavior:contain; }
+  #copy-log-val { min-width:76px; text-align:right; }
+
+  /* 主/二级抽屉同一套液态玻璃、抓手、标题、字段行、底部钮 */
+  .scrim { z-index:20; }
+  .drawer, .subdrawer {
+    position:fixed; left:0; right:0; bottom:0;
+    width:min(560px,100vw); max-width:560px; margin:0 auto;
+    display:flex; flex-direction:column; overflow:hidden;
+    border-radius:29px 29px 0 0;
+    padding:10px calc(22px + var(--safe-right))
+      calc(12px + var(--safe-bottom)) calc(22px + var(--safe-left));
+    background:var(--glass-drawer);
+    backdrop-filter:blur(36px) saturate(190%) brightness(1.05);
+    -webkit-backdrop-filter:blur(36px) saturate(190%) brightness(1.05);
+    border-top:.5px solid var(--glass-edge);
+    box-shadow:inset 0 1px 0 var(--glass-hi),
+      inset 0 18px 34px -22px rgba(255,255,255,.45),
+      0 -16px 52px rgba(0,0,0,.24);
+    transform:translateY(105%);
+    transition:transform .38s var(--spring);
+    will-change:transform;
+    overscroll-behavior:contain;
+  }
+  .drawer { z-index:21; height:var(--drawer-h);
+    max-height:calc(var(--stable-height) - var(--safe-top) - 8px); }
+  .drawer[data-tier="compact"] { --drawer-h:min(440px,calc(var(--stable-height) * .62)); }
+  .drawer[data-tier="standard"] { --drawer-h:min(560px,calc(var(--stable-height) * .82)); }
+  .drawer[data-tier="tall"] { --drawer-h:min(690px,calc(var(--stable-height) * .88)); }
+  .drawer[data-tier="pair"] { --drawer-h:min(780px,calc(var(--stable-height) * .93)); }
+  .sub-scrim {
+    position:fixed; inset:0; z-index:31; background:rgba(0,0,0,.30);
+    opacity:0; pointer-events:none; transition:opacity .3s var(--ease);
+  }
+  .sub-scrim.open { opacity:1; pointer-events:auto; }
+  .subdrawer { z-index:32; height:var(--subdrawer-h);
+    max-height:calc(var(--stable-height) - var(--safe-top) - 8px); }
+  .subdrawer[data-tier="compact"] { --subdrawer-h:min(360px,calc(var(--stable-height) * .56)); }
+  .subdrawer[data-tier="medium"] { --subdrawer-h:min(540px,calc(var(--stable-height) * .72)); }
+  .subdrawer[data-tier="tall"] { --subdrawer-h:min(690px,calc(var(--stable-height) * .88)); }
+  .drawer.open, .subdrawer.open { transform:translateY(0); }
+  .drawer.dragging, .subdrawer.dragging { transition:none; }
+  .drawer::before, .subdrawer::before {
+    content:""; position:absolute; inset:0; pointer-events:none;
+    background:linear-gradient(165deg,rgba(255,255,255,.30) 0%,
+      rgba(255,255,255,.08) 34%,rgba(255,255,255,0) 58%);
+    border-radius:inherit;
+  }
+  @media (prefers-color-scheme:dark) {
+    .drawer::before, .subdrawer::before {
+      background:linear-gradient(165deg,rgba(255,255,255,.13) 0%,
+        rgba(255,255,255,.035) 34%,rgba(255,255,255,0) 58%);
+    }
+  }
+  .drawer > *, .subdrawer > * { position:relative; }
+  .drawer-scroll {
+    flex:1 1 auto; min-height:0; overflow-y:auto;
+    -webkit-overflow-scrolling:touch; overscroll-behavior:contain;
+    scrollbar-width:none;
+  }
+  .drawer-scroll::-webkit-scrollbar { width:0; height:0; }
+  /* 配对抽屉一屏全展示：内容按屏高压缩，默认不内滚 */
+  .drawer.pair-fit .drawer-scroll { overflow:hidden; }
+  .drawer.pair-fit .progress-card { padding:14px 16px; margin-bottom:12px; }
+  .drawer.pair-fit .pair-card { margin-top:0; padding:14px 16px; }
+  .drawer.pair-fit .pair-code {
+    font-size:clamp(36px,11vw,52px); line-height:1.08; margin:6px 0 4px;
+  }
+  .drawer.pair-fit video.pip {
+    width:100%; aspect-ratio:16 / 9; height:auto;
+    max-height:min(176px,calc(var(--stable-height) * .23));
+    object-fit:cover; margin-top:10px;
+  }
+  .drawer.pair-fit .pair-card .action { min-height:48px; margin-top:10px; }
+  .drawer.pair-fit .pair-card .muted { margin:6px 0 0; line-height:1.45; }
+  .drawer-head { flex:none; align-items:center; }
+  .drawer-head .app-icon-box { width:56px; height:56px; }
+  .drawer-head .app-icon { width:56px; height:56px; }
+  .drawer-head .d-name, .drawer-head .d-sub {
+    white-space:normal; overflow:visible; text-overflow:clip;
+    overflow-wrap:anywhere; line-height:1.25;
+  }
+  .drawer-title { flex:none; line-height:1.25; overflow-wrap:anywhere; }
+  .meta-row { align-items:flex-start; min-height:48px; }
+  .meta-key { max-width:42%; line-height:1.35; overflow-wrap:anywhere; }
+  .meta-val {
+    white-space:normal; overflow:visible; text-overflow:clip;
+    overflow-wrap:anywhere; line-height:1.35; min-width:0;
+  }
+  .stage-title { min-height:26px; line-height:1.3; overflow-wrap:anywhere; }
+  .stage-tip { min-height:46px; overflow-wrap:anywhere; }
+  .bundle-note { min-height:20px; margin-top:8px; }
+  .drawer-foot { flex:none; display:flex; flex-direction:column; gap:10px; }
+  .drawer-foot button.big { flex:none; }
+  .drawer-foot .retry-reserve { margin:0; }
+  .subdrawer .meta-card { margin:0; }
+  .sub-option { cursor:pointer; }
+  .sub-option:active { background:var(--press); }
+  .sub-check { display:grid; place-items:center; width:24px; height:24px;
+    flex:none; color:var(--accent); line-height:0; }
+  .sub-input-card {
+    background:var(--card); border:1px solid var(--line);
+    border-radius:18px; padding:6px 16px; box-shadow:var(--card-shadow);
+  }
+  .sub-input-card input {
+    width:100%; min-height:54px; margin:0; padding:14px 0;
+    border:none; border-radius:0; background:transparent;
+    font-size:17px; line-height:1.35;
+  }
+  .sub-input-card input:focus { box-shadow:none; border-color:transparent !important; }
+  .sub-input-card input.mono {
+    font-family:ui-monospace,"SF Mono",Menlo,monospace; font-size:15px;
+  }
+  .sub-note { min-height:22px; margin:10px 4px 0; color:var(--muted);
+    font-size:13px; line-height:1.5; overflow-wrap:anywhere; }
+  .sub-note.bad { color:var(--bad); }
+  .sub-icon-preview {
+    width:104px; height:104px; margin:2px auto 16px;
+    display:grid; place-items:center;
+  }
+  .sub-icon-preview .app-icon { width:104px; height:104px; border-radius:24px; }
+  .sub-list-sub { color:var(--muted); font-size:13px; line-height:1.4;
+    overflow-wrap:anywhere; margin-top:3px; }
+  .sub-list-main { flex:1; min-width:0; overflow-wrap:anywhere; line-height:1.35; }
+
+  /* 键盘：页面已锁定；只有带输入的二级/提问抽屉跟随可视区，
+     主签名抽屉与背景不位移 */
+  body.keyboard-open .subdrawer.keyboard-aware,
+  body.keyboard-open .drawer.has-input {
+    bottom:var(--keyboard-inset);
+    max-height:calc(var(--visual-height) - var(--safe-top) - 8px);
+  }
+  body.keyboard-open .subdrawer.keyboard-aware {
+    height:min(var(--subdrawer-h),calc(var(--visual-height) - var(--safe-top) - 8px));
+  }
+  body.keyboard-open .drawer.has-input {
+    height:min(var(--drawer-h),calc(var(--visual-height) - var(--safe-top) - 8px));
+  }
+
+  /* 菜单/弹窗在二级抽屉之上，尺寸钳制在安全区内 */
+  .sys-scrim { z-index:60; }
+  .sys-alert { z-index:61; width:min(300px,calc(100vw - 48px));
+    max-height:calc(var(--visual-height) - var(--safe-top) - var(--safe-bottom) - 32px);
+    overflow-y:auto; }
+  .ctx-menu { z-index:62; width:min(264px,calc(100vw - 24px));
+    max-height:calc(var(--visual-height) - 24px); overflow-y:auto;
+    overscroll-behavior:contain; }
+  .toast { z-index:70; max-width:min(88vw,520px); overflow-wrap:anywhere; }
+
+  /* 小屏/横屏/矮屏：压缩间距与图高，优先一屏，超屏才内滚 */
+  @media (max-width:389px) {
+    .drawer, .subdrawer {
+      padding-left:calc(18px + var(--safe-left));
+      padding-right:calc(18px + var(--safe-right));
+    }
+    .app-right { width:84px; }
+    .code-boxes { gap:6px; padding:14px 8px; }
+    .code-box { flex:1 1 0; width:auto; max-width:40px; height:46px; }
+  }
+  @media (orientation:landscape) {
+    main { max-width:680px; }
+    .drawer, .subdrawer { width:min(640px,100vw); max-width:640px; }
+    .tabbar { width:min(calc(100vw - 160px),340px); }
+  }
+  @media (max-height:560px) {
+    :root { --pad-x:clamp(14px,4vw,20px); }
+    body { padding-top:calc(8px + var(--safe-top));
+      padding-bottom:calc(92px + var(--safe-bottom)); }
+    h1 { font-size:28px; }
+    .topbar, .navbar { min-height:48px; margin-bottom:8px; }
+    .drawer, .subdrawer { border-radius:24px 24px 0 0; padding-top:7px; }
+    .grabber { margin-bottom:8px; }
+    .drawer-title { margin-bottom:9px; font-size:19px; }
+    .drawer-head { margin-bottom:10px; }
+    .drawer-head .app-icon-box, .drawer-head .app-icon { width:44px; height:44px; }
+    .meta-row { min-height:42px; padding-top:9px; padding-bottom:9px; }
+    .stage-tip { min-height:24px; margin-top:7px; }
+    .progress-card { padding:12px 14px; margin-bottom:10px; }
+    .segments { margin-top:10px; }
+    .drawer.pair-fit .drawer-scroll { overflow-y:auto; }
+    .drawer.pair-fit .pair-code { font-size:36px; }
+    .drawer.pair-fit video.pip { max-height:104px; }
+    .drawer-foot { margin-top:10px; padding-top:9px; gap:8px; }
+    button.big { min-height:48px; }
+    .hero-card { padding:16px; }
+    .add-head { padding:16px; }
+    .verify-head { padding-top:12px; }
+  }
+  @media (prefers-reduced-motion:reduce) {
+    .drawer, .subdrawer, .sub-scrim, .row-progress, .log-toggle {
+      transition-duration:.01s !important;
+    }
+  }
+  @supports not ((backdrop-filter:blur(1px)) or
+                 (-webkit-backdrop-filter:blur(1px))) {
+    .subdrawer, #error-card, #result-card { background:var(--bg); }
+  }
+
+
+  .meta-val.mono { font-family:ui-monospace,"SF Mono",Menlo,monospace;
+    font-size:14.5px; }
+  .cert-app-row .app-icon-box { width:44px; height:44px; }
+  .sub-icon-preview .app-icon.letter { font-size:52px; }
+  .sys-alert { top:calc(var(--visual-height) / 2); }
+  .toast { bottom:calc(96px + var(--safe-bottom) + var(--keyboard-inset)); }
+  /* 矮屏配对抽屉继续压缩比例，一屏全展示优先 */
+  @media (max-height:740px) {
+    .drawer.pair-fit .progress-card { padding:12px 14px; margin-bottom:10px; }
+    .drawer.pair-fit .stage-tip { min-height:24px; margin-top:7px; }
+    .drawer.pair-fit .pair-card { padding:12px 14px; }
+    .drawer.pair-fit .pair-code { font-size:clamp(34px,10vw,44px); }
+    .drawer.pair-fit video.pip {
+      max-height:min(132px,calc(var(--stable-height) * .19)); }
+    .drawer.pair-fit .pair-card .action { min-height:46px; }
+  }
+  /* 动态字号：支持 -apple-system-body 的 WebView 跟随系统字号，
+     关键文字用 em 缩放；行高/换行/抽屉内滚兜底不溢出 */
+  @supports (font:-apple-system-body) {
+    body { font:-apple-system-body;
+      font-family:-apple-system,"SF Pro Text","PingFang SC","Helvetica Neue",sans-serif; }
+    h1 { font-size:2em; }
+    .section-head h2 { font-size:1.3em; }
+    .tab-label { font-size:1em; }
+    .app-name, .account-email, .meta-row, .group-row { font-size:1em; }
+    .drawer-title { font-size:1.18em; }
+    .stage-title { font-size:1.12em; }
+    button.big, .wd-action { font-size:1em; }
+    .muted, .stage-tip, .hero-card p { font-size:.88em; }
+  }
+
 </style>
 </head>
 <body>
@@ -653,14 +1320,14 @@
     <div class="topbar-left">
       <h1 id="page-title">Seal</h1>
     </div>
-    <label class="plus" id="upload-button" title="上传 IPA">+<input type="file" id="upload-input" accept=".ipa,application/octet-stream" class="hidden"></label>
+    <label class="plus" id="upload-button" title="上传 IPA" aria-label="上传 IPA"><svg class="plus-icon" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><input type="file" id="upload-input" accept=".ipa,application/octet-stream" class="hidden"></label>
   </div>
 
   <!-- 应用页 -->
   <section id="view-apps">
     <div class="tabs">
-      <div id="tab-pending">待安装<span class="count" id="count-pending">0</span></div>
-      <div id="tab-installed">已安装<span class="count" id="count-installed">0</span></div>
+      <div id="tab-pending"><span class="tab-label">待安装</span><span class="count" id="count-pending">0</span></div>
+      <div id="tab-installed"><span class="tab-label">已安装</span><span class="count" id="count-installed">0</span></div>
       <div class="tab-ink right" id="tab-ink"></div>
     </div>
 
@@ -675,11 +1342,21 @@
       <p id="result-message"></p>
     </section>
 
-    <div class="section-head">
-      <h2 id="list-title">已安装应用</h2>
-      <button class="pill hidden" id="refresh-all" type="button">↻ 续签全部</button>
+    <div class="pager-viewport" id="pager-viewport">
+      <div class="pager-track" id="pager-track">
+        <div class="pager-pane">
+          <div class="section-head"><h2>待安装应用</h2></div>
+          <div class="list" id="list-pending"></div>
+        </div>
+        <div class="pager-pane">
+          <div class="section-head">
+            <h2>已安装应用</h2>
+            <button class="pill reserve-hidden" id="refresh-all" type="button"><svg class="refresh-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 3v4h-4"/></svg><span>续签全部</span></button>
+          </div>
+          <div class="list" id="list-installed"></div>
+        </div>
+      </div>
     </div>
-    <div class="list" id="app-list"></div>
     <button class="action danger hidden" id="cancel-button" type="button">取消</button>
   </section>
 
@@ -687,13 +1364,13 @@
   <section id="view-me" class="hidden">
     <div class="group-label">签名</div>
     <div class="group">
-      <div class="group-row clickable" id="me-device-row"><span class="ic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M10.5 5h3"/></svg></span><span class="grow">设备配对</span><span class="val" id="me-paired">—</span><span style="color:var(--faint)">›</span></div>
-      <div class="group-row clickable" id="me-account-row"><span class="ic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="10" r="3.2"/><path d="M5.6 19.2c1.2-2.6 3.6-4 6.4-4s5.2 1.4 6.4 4"/></svg></span><span class="grow">Apple ID</span><span class="val" id="me-login">—</span><span style="color:var(--faint)">›</span></div>
-      <div class="group-row clickable" id="me-cert-row"><span class="ic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="15" height="13" rx="2"/><path d="M6 6V5a2 2 0 0 1 2-2h11a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2h-1"/><circle cx="10.5" cy="10.5" r="2.2"/><path d="M6.2 16.5c.8-1.8 2.4-2.7 4.3-2.7s3.5.9 4.3 2.7"/></svg></span><span class="grow">签名证书</span><span class="val" id="me-cert">—</span><span style="color:var(--faint)">›</span></div>
+      <div class="group-row clickable" id="me-device-row"><span class="ic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M10.5 5h3"/></svg></span><span class="grow">设备配对</span><span class="val" id="me-paired">—</span><span class="row-chev"><svg class="chev-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8.25 4.5 7.5 7.5-7.5 7.5"/></svg></span></div>
+      <div class="group-row clickable" id="me-account-row"><span class="ic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="10" r="3.2"/><path d="M5.6 19.2c1.2-2.6 3.6-4 6.4-4s5.2 1.4 6.4 4"/></svg></span><span class="grow">Apple ID</span><span class="val" id="me-login">—</span><span class="row-chev"><svg class="chev-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8.25 4.5 7.5 7.5-7.5 7.5"/></svg></span></div>
+      <div class="group-row clickable" id="me-cert-row"><span class="ic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="15" height="13" rx="2"/><path d="M6 6V5a2 2 0 0 1 2-2h11a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2h-1"/><circle cx="10.5" cy="10.5" r="2.2"/><path d="M6.2 16.5c.8-1.8 2.4-2.7 4.3-2.7s3.5.9 4.3 2.7"/></svg></span><span class="grow">签名证书</span><span class="val" id="me-cert">—</span><span class="row-chev"><svg class="chev-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8.25 4.5 7.5 7.5-7.5 7.5"/></svg></span></div>
     </div>
     <div class="group-label">诊断</div>
     <div class="group">
-      <div class="group-row clickable" id="log-row"><span class="ic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3h7l4 4v14H7Z"/><path d="M14 3v4h4M10 12h5M10 16h5"/></svg></span><span class="grow">诊断日志</span><span class="val" id="log-toggle">›</span></div>
+      <div class="group-row clickable" id="log-row"><span class="ic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3h7l4 4v14H7Z"/><path d="M14 3v4h4M10 12h5M10 16h5"/></svg></span><span class="grow">诊断日志</span><span class="val log-toggle" id="log-toggle"><svg class="chev-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8.25 4.5 7.5 7.5-7.5 7.5"/></svg></span></div>
       <div class="group-row clickable" id="copy-log-row"><span class="ic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg></span><span class="grow">复制日志</span><span class="val" id="copy-log-val"></span></div>
     </div>
     <pre class="log hidden" id="log"></pre>
@@ -701,11 +1378,11 @@
   </section>
 
   <!-- 设备页（wd PairingSettingsView：hero 状态卡→配对流程卡→
-       设备连接诊断卡→管理按钮；无分组标题、无常驻警告文案） -->
+       字段卡→管理按钮；无分组标题、无常驻警告文案） -->
   <section id="view-device" class="hidden">
     <div class="device-stack">
       <div class="hero-card">
-        <button class="hero-info" id="device-info" type="button" aria-label="配对详情">ⓘ</button>
+        <button class="hero-info" id="device-info" type="button" aria-label="配对详情"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><circle cx="12" cy="8" r=".6" fill="currentColor" stroke="none"/></svg></button>
         <div class="hero-icon" id="device-hero-icon"></div>
         <h2 id="device-status">准备配对</h2>
         <p id="device-status-note">在这台 iPhone 上完成系统确认。</p>
@@ -724,18 +1401,9 @@
         </div>
         <button class="wd-action primary" id="pair-button" type="button">开始设备配对</button>
       </div>
-      <div class="wf-card" id="check-card">
-        <div class="diag-head">
-          <span class="diag-icon"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 10a8 8 0 0 1 14-3M20 14a8 8 0 0 1-14 3"/><path d="M18.5 3.5v4h-4M5.5 20.5v-4h4"/></svg></span>
-          <div>
-            <h2>设备连接诊断</h2>
-            <p id="check-detail">等待验证设备连接</p>
-          </div>
-        </div>
-        <div id="check-lines"></div>
-        <button class="wd-action outline" id="check-button" type="button">检查设备连接</button>
-      </div>
+      <p class="check-detail reserve-hidden" id="check-detail"></p>
       <div class="mgmt-stack">
+        <button class="wd-action outline" id="check-button" type="button">检查设备连接</button>
         <button class="wd-action outline hidden" id="repair-button" type="button">重新配对</button>
         <label class="wd-action outline" id="import-pairing-row">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v10m0 0 4-4m-4 4-4-4"/><path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>
@@ -753,7 +1421,7 @@
   <!-- 账号列表（wd CertificatesRootView：标题 Apple ID 证书，右上 +） -->
   <section id="view-account" class="hidden">
     <div class="account-empty hidden" id="account-empty">
-      <div class="ae-icon">◉</div>
+      <div class="ae-icon"><svg width="46" height="46" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="10" r="3.2"/><path d="M5.6 19.2c1.2-2.6 3.6-4 6.4-4s5.2 1.4 6.4 4"/></svg></div>
       <div class="ae-title">还没有 Apple ID</div>
       <div class="ae-desc">添加并验证 Apple ID 后即可签名、续签。</div>
     </div>
@@ -815,6 +1483,16 @@
   <div class="drawer-foot" id="drawer-foot"></div>
 </div>
 
+<div class="sub-scrim" id="sub-scrim"></div>
+<div class="subdrawer" id="subdrawer" role="dialog" aria-modal="true">
+  <div class="grabber"></div>
+  <h2 class="drawer-title" id="subdrawer-title"></h2>
+  <div class="drawer-scroll" id="subdrawer-scroll">
+    <div id="subdrawer-body"></div>
+  </div>
+  <div class="drawer-foot" id="subdrawer-foot"></div>
+</div>
+
 <div class="sys-scrim" id="sys-scrim"></div>
 <div class="sys-alert" id="sys-alert" role="alertdialog" aria-modal="true">
   <div class="sys-alert-text">
@@ -825,7 +1503,8 @@
 </div>
 <div class="ctx-menu" id="ctx-menu" role="menu"></div>
 <div class="toast hidden" id="toast"></div>
-<div class="tabbar-wrap" id="tabbar-wrap"><div class="tabbar">
+<div class="tabbar-wrap" id="tabbar-wrap"><div class="tabbar" id="tabbar">
+  <span class="tab-capsule" id="tab-capsule"></span>
   <div id="nav-apps" class="sel"><span class="tic"><svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><rect x="3.5" y="3.5" width="7.5" height="7.5" rx="2"/><rect x="13" y="3.5" width="7.5" height="7.5" rx="2"/><rect x="3.5" y="13" width="7.5" height="7.5" rx="2"/><rect x="13" y="13" width="7.5" height="7.5" rx="2"/></svg></span>应用</div>
   <div id="nav-me"><span class="tic"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="8" r="3.6"/><path d="M4.5 20c1-3.6 4-5.4 7.5-5.4s6.5 1.8 7.5 5.4"/></svg></span>我的</div>
 </div></div>
@@ -859,12 +1538,118 @@ let lastInstallBundleId = "";  // 重试沿用上次自定义 ID
 let lastInstallAccount = "";
 let signMemory = "auto";  // 打开签名抽屉时按应用登记恢复，顶层无 app
 let signIconPng = "";
+let signNameValue = "";   // 签名抽屉当前 App 名称（二级抽屉编辑）
+let signBundleValue = ""; // 签名抽屉当前 Bundle ID（二级抽屉编辑）
+let subDrawerOpen = false;
+let subDrawerKind = "";
 let lastInstallOptions = {};
 let drawerAppId = "";
 let drawerApp = null;       // 打开时快照，运行中用最新登记表数据刷新
 let drawerSuppressedFor = ""; // 用户关掉进度抽屉后，本轮不再自动弹
 let lastStageTitle = "";
 let prevPhase = "idle";
+
+/* 全局禁文字选中与长按 callout（输入框/日志除外），蓝点不再出现 */
+["selectstart", "contextmenu", "dragstart"].forEach((name) => {
+  document.addEventListener(name, (event) => {
+    const t = event.target;
+    const tag = t && t.tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA" ||
+        (t && t.classList && t.classList.contains("log"))) return;
+    event.preventDefault();
+  }, true);
+});
+
+const nextFrame = (fn) => {
+  if (window.requestAnimationFrame) window.requestAnimationFrame(fn);
+  else setTimeout(fn, 16);
+};
+
+/* 适配：stable-height 只随方向/窗口变，不随键盘变，抽屉档位不跳；
+   visual-height/keyboard-inset 只供带输入的二级/提问抽屉避键盘。 */
+let viewportSyncTimer = null;
+function setRootVar(name, value) {
+  const root = document.documentElement;
+  if (root && root.style && root.style.setProperty) {
+    root.style.setProperty(name, value);
+  }
+}
+function syncViewport(syncPagerToo) {
+  const vv = window.visualViewport;
+  const visualHeight = vv && vv.height ? vv.height : window.innerHeight;
+  const offsetTop = vv && vv.offsetTop ? vv.offsetTop : 0;
+  const keyboardInset = Math.max(0,
+    Math.round((window.innerHeight || visualHeight) - visualHeight - offsetTop));
+  if (keyboardInset < 80) {
+    setRootVar("--stable-height", Math.round(window.innerHeight || visualHeight) + "px");
+  }
+  setRootVar("--visual-height", Math.round(visualHeight) + "px");
+  setRootVar("--keyboard-inset", keyboardInset + "px");
+  if (document.body && document.body.classList) {
+    document.body.classList.toggle("keyboard-open", keyboardInset >= 80);
+  }
+  if (syncPagerToo && typeof syncPager === "function") syncPager();
+}
+function scheduleViewportSync() {
+  clearTimeout(viewportSyncTimer);
+  viewportSyncTimer = setTimeout(() => syncViewport(true), 30);
+}
+if (window.addEventListener) {
+  window.addEventListener("resize", scheduleViewportSync);
+  window.addEventListener("orientationchange", () => {
+    closeContextMenu();
+    scheduleViewportSync();
+    setTimeout(() => syncViewport(true), 260);
+  });
+}
+if (window.visualViewport && window.visualViewport.addEventListener) {
+  window.visualViewport.addEventListener("resize", scheduleViewportSync);
+  window.visualViewport.addEventListener("scroll", scheduleViewportSync);
+}
+syncViewport();
+
+/* 页面固定：抽屉/二级抽屉/菜单/弹窗共用引用计数锁。
+   首个浮层打开时冻结 body 并记滚动位，全部关闭才恢复原位。 */
+const overlayLocks = new Set();
+let lockedScrollY = 0;
+function lockPage(token) {
+  if (overlayLocks.has(token)) return;
+  if (!overlayLocks.size) {
+    lockedScrollY = window.scrollY ||
+      (document.documentElement && document.documentElement.scrollTop) || 0;
+    if (document.body) {
+      document.body.style.top = (-lockedScrollY) + "px";
+      document.body.classList.add("overlay-locked");
+    }
+  }
+  overlayLocks.add(token);
+}
+function unlockPage(token) {
+  if (!overlayLocks.delete(token)) return;
+  if (overlayLocks.size) return;
+  if (document.body) {
+    document.body.classList.remove("overlay-locked");
+    document.body.style.top = "";
+  }
+  if (window.scrollTo) window.scrollTo(0, lockedScrollY);
+}
+
+const PLUS_ICON = '<svg class="plus-icon" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
+const CHEVRON_LEFT = '<svg class="chev-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15.75 4.5-7.5 7.5 7.5 7.5"/></svg>';
+const CHEVRON_RIGHT = '<svg class="chev-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8.25 4.5 7.5 7.5-7.5 7.5"/></svg>';
+const CHECK_ICON = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4.5 12.5 5 5 10-11"/></svg>';
+const ELLIPSIS_ICON = '<svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>';
+const UPDOWN_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 9 5-5 5 5M7 15l5 5 5-5"/></svg>';
+function chevNode() {
+  const node = el("span", "row-chev");
+  node.innerHTML = CHEVRON_RIGHT;
+  return node;
+}
+function checkNode() {
+  const node = el("span", "sub-check");
+  node.innerHTML = CHECK_ICON;
+  return node;
+}
 
 function toast(text) {
   const box = $("toast");
@@ -885,8 +1670,13 @@ function showAlert(options) {
 }
 function presentNextAlert() {
   const options = sysAlertQueue.shift();
-  if (!options) { sysAlertOpen = false; return; }
+  if (!options) {
+    sysAlertOpen = false;
+    unlockPage("alert");
+    return;
+  }
   sysAlertOpen = true;
+  lockPage("alert");
   closeContextMenu();
   $("sys-alert-title").textContent = options.title || "";
   $("sys-alert-msg").textContent = options.message || "";
@@ -905,6 +1695,7 @@ function presentNextAlert() {
     });
     btns.appendChild(button);
   });
+  $("sys-scrim").classList.remove("menu-scrim");
   $("sys-scrim").classList.add("open");
   $("sys-alert").classList.add("open");
 }
@@ -913,36 +1704,83 @@ function errorAlert(title, message) {
              buttons: [{label: "知道了", role: "default"}]});
 }
 
-/* 仿 iOS 长按上下文菜单：圆角卡、分隔线、破坏性项红字 */
+/* iOS context menu 复刻：毛玻璃卡、SF 风格图标、弹簧缩放、
+   位置钳制不溢出、背景轻模糊 */
+const CTX_ICONS = {
+  trash: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2m3 0-1 13a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1L6 7"/><path d="M10 11v6M14 11v6"/></svg>',
+  copy: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="9.5" y="9.5" width="10.5" height="10.5" rx="2.5"/><path d="M14.5 5.5v-1a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v6.5a2 2 0 0 0 2 2h1"/></svg>',
+  verify: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="8" r="3.6"/><path d="M3.5 20c.8-3.4 3.4-5.2 6.5-5.2 1.5 0 2.9.4 4 1.2"/><path d="m15.5 18.5 2 2 3.5-4"/></svg>',
+  check: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m4.5 12.5 5 5 10-11"/></svg>'
+};
+let ctxCloseTimer = null;
 function closeContextMenu() {
-  $("ctx-menu").classList.remove("open");
-  if (!sysAlertOpen) $("sys-scrim").classList.remove("open");
+  const menu = $("ctx-menu");
+  if (!menu.classList.contains("open")) return;
+  menu.classList.remove("open");
+  menu.classList.add("closing");
+  clearTimeout(ctxCloseTimer);
+  ctxCloseTimer = setTimeout(() => {
+    menu.classList.remove("closing");
+    unlockPage("menu");
+  }, 180);
+  if (!sysAlertOpen) {
+    $("sys-scrim").classList.remove("open");
+    $("sys-scrim").classList.remove("menu-scrim");
+  }
 }
 function showContextMenu(items, x, y) {
   const menu = $("ctx-menu");
+  lockPage("menu");
+  clearTimeout(ctxCloseTimer);
+  menu.classList.remove("closing");
   menu.replaceChildren();
   items.forEach((spec) => {
     const button = el("button", spec.destructive ? "destructive" : "");
     button.type = "button";
-    button.appendChild(el("span", "", spec.label));
-    if (spec.destructive) button.appendChild(el("span", "", "⊖"));
+    if (spec.checked !== undefined) {
+      const check = el("span", "ctx-check");
+      if (spec.checked) check.innerHTML = CTX_ICONS.check;
+      button.appendChild(check);
+    }
+    button.appendChild(el("span", "ctx-label", spec.label));
+    const iconName = spec.icon ||
+      (spec.destructive ? "trash" : "");
+    if (iconName && CTX_ICONS[iconName]) {
+      const icon = el("span", "ctx-icon");
+      icon.innerHTML = CTX_ICONS[iconName];
+      button.appendChild(icon);
+    }
     button.addEventListener("click", () => {
       closeContextMenu();
       spec.onClick();
     });
     menu.appendChild(button);
   });
+  /* 先量尺寸（不可见）再定位，出现动画不闪、不溢出 */
+  menu.style.visibility = "hidden";
   menu.style.left = "0px";
   menu.style.top = "0px";
-  $("sys-scrim").classList.add("open");
   menu.classList.add("open");
   const rect = menu.getBoundingClientRect();
-  const left = Math.max(12, Math.min(x, window.innerWidth - rect.width - 12));
-  const top = Math.max(12, Math.min(y, window.innerHeight - rect.height - 12));
+  const margin = 12;
+  const viewW = window.visualViewport && window.visualViewport.width
+    ? window.visualViewport.width : window.innerWidth;
+  const viewH = window.visualViewport && window.visualViewport.height
+    ? window.visualViewport.height : window.innerHeight;
+  const left = Math.max(margin,
+    Math.min(x, viewW - rect.width - margin));
+  const top = Math.max(margin,
+    Math.min(y, viewH - rect.height - margin));
   menu.style.transformOrigin =
-    (x - left) + "px " + (y - top) + "px";
+    Math.max(0, Math.min(rect.width, x - left)) + "px " +
+    Math.max(0, Math.min(rect.height, y - top)) + "px";
   menu.style.left = left + "px";
   menu.style.top = top + "px";
+  menu.classList.remove("open");
+  menu.style.visibility = "";
+  $("sys-scrim").classList.add("menu-scrim");
+  $("sys-scrim").classList.add("open");
+  nextFrame(() => menu.classList.add("open"));
 }
 $("sys-scrim").addEventListener("click", () => {
   /* 系统弹窗不点遮罩关闭；上下文菜单点遮罩关闭 */
@@ -1081,10 +1919,18 @@ function appIconNode(app) {
     const img = document.createElement("img");
     img.className = "app-icon";
     img.alt = "";
+    img.width = 104;
+    img.height = 104;
+    img.decoding = "async";
+    img.draggable = false;
     img.src = app.source === "seal" ? SEAL_ICON : app.icon;
     return img;
   }
   return el("div", "app-icon letter", (app.name || "?").slice(0, 1).toUpperCase());
+}
+function appIconKey(app) {
+  return app.source === "seal" ? "seal"
+    : (app.icon || "letter:" + (app.name || "?").slice(0, 1));
 }
 
 function appLists(state) {
@@ -1121,131 +1967,261 @@ function confirmDeleteApp(app, which) {
   });
 }
 
+let pagerDragging = false;
+let pagerSynced = false;
+let pagerSuppressClickUntil = 0;
+function pagerMetrics() {
+  const track = $("pager-track");
+  const pane = $("list-pending");
+  const paneW = (pane && pane.offsetWidth) || 0;
+  let gap = 40;
+  if (track && track.children && track.children.length > 1) {
+    const second = track.children[1];
+    if (typeof second.offsetLeft === "number" && paneW) {
+      gap = Math.max(0, second.offsetLeft - paneW);
+    }
+  }
+  return {track: track, paneW: paneW, step: paneW + gap};
+}
+function syncPager() {
+  const m = pagerMetrics();
+  if (!m.track) return;
+  const index = tab === "installed" ? 1 : 0;
+  if (!pagerSynced) {
+    m.track.classList.add("dragging");
+    m.track.style.transform = "translateX(" + (-index * m.step) + "px)";
+    nextFrame(() => m.track.classList.remove("dragging"));
+    pagerSynced = true;
+  } else if (!pagerDragging) {
+    const tx = "translateX(" + (-index * m.step) + "px)";
+    if (m.track.style.transform !== tx) m.track.style.transform = tx;
+  }
+  const pendingCls = tab === "pending" ? "sel" : "";
+  const installedCls = tab === "installed" ? "sel" : "";
+  if ($("tab-pending").className !== pendingCls) {
+    $("tab-pending").className = pendingCls;
+  }
+  if ($("tab-installed").className !== installedCls) {
+    $("tab-installed").className = installedCls;
+  }
+  const ink = $("tab-ink");
+  ink.classList.remove("dragging");
+  if (ink.style.transform) ink.style.transform = "";
+  const inkCls = "tab-ink" + (tab === "installed" ? " right" : "");
+  if (ink.className !== inkCls) ink.className = inkCls;
+}
+function setTab(name) {
+  if (tab === name) { syncPager(); return; }
+  tab = name;
+  syncPager();  /* 只滑页，不重渲染列表，位置尺寸不动 */
+}
 function renderApps(state) {
   const apps = appLists(state);
-  $("count-pending").textContent = apps.pending.length;
-  $("count-installed").textContent = apps.installed.length;
-  $("tab-pending").className = tab === "pending" ? "sel" : "";
-  $("tab-installed").className = tab === "installed" ? "sel" : "";
-  $("tab-ink").className = "tab-ink" + (tab === "installed" ? " right" : "");
-  $("list-title").textContent = tab === "pending" ? "待安装应用" : "已安装应用";
+  setText($("count-pending"), String(apps.pending.length));
+  setText($("count-installed"), String(apps.installed.length));
   const refreshAll = $("refresh-all");
   refreshAll.classList.toggle(
-    "hidden", !(tab === "installed" && apps.installed.length > 0));
+    "reserve-hidden", !(apps.installed.length > 0));
   refreshAll.disabled = state.phase === "running";
   $("upload-button").classList.toggle("disabled", state.phase === "running");
-
-  const list = $("app-list");
-  list.replaceChildren();
-  const rows = tab === "pending" ? apps.pending : apps.installed;
-  if (!rows.length) {
-    list.appendChild(el("div", "empty", tab === "pending"
-      ? "暂无待安装应用"
-      : "暂无已安装应用"));
-    return;
+  syncPager();
+  if (pagerDragging) return;  /* 跟手滑动中不重建列表，免得跳 */
+  renderAppPane(state, "pending", apps.pending);
+  renderAppPane(state, "installed", apps.installed);
+}
+/* 列表原地更新：行节点按 which+id 复用，轮询只改文字/类/transform，
+   不整表重建、不重绑长按、不让图标与进度撑高。 */
+function placeChild(parent, node, index) {
+  if (parent.children[index] === node) return;
+  const ref = parent.children[index] || null;
+  if (parent.insertBefore) parent.insertBefore(node, ref);
+  else if (ref) {
+    const at = parent.children.indexOf(node);
+    if (at >= 0) parent.children.splice(at, 1);
+    parent.children.splice(index, 0, node);
+  } else parent.appendChild(node);
+}
+function removeChildNode(parent, node) {
+  if (parent.removeChild) {
+    try { parent.removeChild(node); return; } catch (e) {}
   }
-  rows.forEach((app) => {
-    const running = state.phase === "running" &&
-      state.running_app_id === app.id;
-    const row = el("div", "app-row");
-    row.appendChild(appIconNode(app));
-    const main = el("div", "app-main");
-    const nameLine = el("div", "app-name", app.name);
-    const version = tab === "installed"
-      ? (app.installed_version || app.version) : app.version;
-    if (version) {
-      nameLine.appendChild(el("span", "ver", "v" + version));
-    } else if (app.source === "seal") {
-      nameLine.appendChild(el("span", "ver", "官方包"));
-    }
-    main.appendChild(nameLine);
-    main.appendChild(el("div", "app-id",
-      (tab === "installed" && app.signed_id) ? app.signed_id : (app.bundle_id || "")));
-    row.appendChild(main);
-
-    const right = el("div", "app-right");
-    if (running) {
-      const step = currentStep(state);
-      right.appendChild(el("div", "", stageTitle(step, state.mode) + "…"));
-      const allSteps = asArray(state.steps);
-      const doneCount = allSteps.filter((s) => s && s.status === "done").length;
-      right.appendChild(el("div", "sub act",
-        doneCount + "/" + allSteps.length));
-    } else if (tab === "pending") {
-      right.appendChild(el("div", "",
-        fmtSize(app.size) || (app.source === "seal" ? "官方包" : "")));
-      if (fmtTime(app.imported_at)) {
-        right.appendChild(el("div", "sub", fmtTime(app.imported_at)));
+  const at = parent.children.indexOf(node);
+  if (at >= 0) parent.children.splice(at, 1);
+}
+function buildAppRow(which) {
+  const row = el("div", "app-row");
+  const iconBox = el("div", "app-icon-box");
+  const main = el("div", "app-main");
+  const nameLine = el("div", "app-name");
+  const nameText = el("span", "app-name-text");
+  const version = el("span", "ver");
+  nameLine.appendChild(nameText);
+  nameLine.appendChild(version);
+  const idLine = el("div", "app-id");
+  main.appendChild(nameLine);
+  main.appendChild(idLine);
+  const right = el("div", "app-right");
+  const rightTop = el("div");
+  const rightSub = el("div", "sub");
+  right.appendChild(rightTop);
+  right.appendChild(rightSub);
+  const progress = el("div", "row-progress");
+  const bar = el("div", "bar");
+  const fill = el("div");
+  bar.appendChild(fill);
+  progress.appendChild(bar);
+  row.appendChild(iconBox);
+  row.appendChild(main);
+  row.appendChild(right);
+  row.appendChild(progress);
+  row._nodes = {iconBox, nameText, version, idLine,
+                rightTop, rightSub, progress, fill};
+  row._iconKey = null;
+  attachLongPress(row, (x, y) => {
+    const app = row._app;
+    if (!app || row._phase === "running") return;
+    if (which === "pending" && app.source === "seal") return;
+    showContextMenu([which === "installed"
+      ? {label: "删除记录", destructive: true,
+         onClick: () => confirmDeleteApp(app, "installed")}
+      : {label: "移除 IPA", destructive: true,
+         onClick: () => confirmDeleteApp(app, "pending")}], x, y);
+  });
+  row.addEventListener("click", () => {
+    const app = row._app;
+    if (!app || Date.now() < pagerSuppressClickUntil) return;
+    if (row._phase === "running") {
+      if (row._running) {
+        openProgressDrawer(app,
+          row._mode === "refresh" ? "refresh" : "install");
       }
-    } else {
-      const days = daysLeft(app.expires);
-      if (days === null) {
-        right.appendChild(el("div", "", "—"));
-      } else if (days <= 0) {
-        right.appendChild(el("div", "sub bad", "已过期"));
-      } else {
-        right.appendChild(el("div", "", days + "天"));
-      }
+      return;
     }
-    row.appendChild(right);
-
-    /* wd 长按 contextMenu 删除；官方 Seal 待安装不可删 */
-    if (!(tab === "pending" && app.source === "seal")) {
-      attachLongPress(row, (x, y) => {
-        if (state.phase === "running") return;
-        const items = [];
-        if (tab === "installed") {
-          items.push({label: "查看详情",
-                      onClick: () => openActionDrawer(app)});
-          items.push({label: "删除记录", destructive: true,
-                      onClick: () => confirmDeleteApp(app, "installed")});
-        } else {
-          items.push({label: "移除 IPA", destructive: true,
-                      onClick: () => confirmDeleteApp(app, "pending")});
+    if (which === "installed") openActionDrawer(app);
+    else openSignDrawer(app);
+  });
+  return row;
+}
+function renderAppPane(state, which, rows) {
+  const list = $(which === "pending" ? "list-pending" : "list-installed");
+  const desired = new Set();
+  if (!rows.length) {
+    if (!list._emptyNode) {
+      list._emptyNode = el("div", "empty", which === "pending"
+        ? "暂无待安装应用" : "暂无已安装应用");
+    }
+    desired.add(list._emptyNode);
+    placeChild(list, list._emptyNode, 0);
+  } else {
+    rows.forEach((app, index) => {
+      const key = which + ":" + app.id;
+      let row = null;
+      for (let i = 0; i < list.children.length; i++) {
+        if (list.children[i].dataset &&
+            list.children[i].dataset.rowKey === key) {
+          row = list.children[i];
+          break;
         }
-        showContextMenu(items, x, y);
-      });
-    }
-
-    row.addEventListener("click", () => {
-      if (state.phase === "running") {
-        if (running) openProgressDrawer(app, state.mode === "refresh" ? "refresh" : "install");
-        return;
       }
-      if (tab === "installed") {
-        openActionDrawer(app);
-      } else {
-        openSignDrawer(app);
+      if (!row) {
+        row = buildAppRow(which);
+        row.dataset.rowKey = key;
       }
-    });
-    list.appendChild(row);
-
-    if (running) {
-      const step = currentStep(state);
-      const wrap = el("div", "row-progress");
-      const bar = el("div", "bar");
-      const fill = el("div");
-      let pct = typeof step.progress === "number" ? step.progress : null;
-      if (pct === null) {
+      desired.add(row);
+      const running = state.phase === "running" &&
+        state.running_app_id === app.id;
+      row._app = app;
+      row._phase = state.phase;
+      row._mode = state.mode;
+      row._running = running;
+      const nodes = row._nodes;
+      const iconKey = appIconKey(app);
+      if (row._iconKey !== iconKey) {
+        row._iconKey = iconKey;
+        nodes.iconBox.replaceChildren(appIconNode(app));
+      }
+      setText(nodes.nameText, app.name || "");
+      if (nodes.nameText.title !== (app.name || "")) {
+        nodes.nameText.title = app.name || "";
+      }
+      const version = which === "installed"
+        ? (app.installed_version || app.version) : app.version;
+      setText(nodes.version,
+        version ? "v" + version : (app.source === "seal" ? "官方包" : ""));
+      const idText = (which === "installed" && app.signed_id)
+        ? app.signed_id : (app.bundle_id || "");
+      setText(nodes.idLine, idText);
+      if (nodes.idLine.title !== idText) nodes.idLine.title = idText;
+      let top = "";
+      let sub = "";
+      let subCls = "sub";
+      if (running) {
+        const step = currentStep(state);
+        top = stageTitle(step, state.mode) + "…";
         const allSteps = asArray(state.steps);
-        const doneCount = allSteps
-          .filter((s) => s && (s.status === "done" || s.status === "skipped")).length;
-        pct = Math.round(doneCount * 100 / Math.max(1, allSteps.length));
+        const doneCount = allSteps.filter(
+          (st) => st && st.status === "done").length;
+        sub = doneCount + "/" + allSteps.length;
+        subCls = "sub act";
+      } else if (which === "pending") {
+        top = fmtSize(app.size) || (app.source === "seal" ? "官方包" : "");
+        sub = fmtTime(app.imported_at) || "";
+      } else {
+        const days = daysLeft(app.expires);
+        if (days === null) top = "—";
+        else if (days <= 0) { sub = "已过期"; subCls = "sub bad"; }
+        else top = days + "天";
       }
-      fill.style.width = Math.max(0, Math.min(100, pct)) + "%";
-      bar.appendChild(fill);
-      wrap.appendChild(bar);
-      list.appendChild(wrap);
-    }
+      setText(nodes.rightTop, top);
+      setText(nodes.rightSub, sub);
+      setClass(nodes.rightSub, subCls);
+      let pct = 0;
+      if (running) {
+        const step = currentStep(state);
+        pct = typeof step.progress === "number" ? step.progress : null;
+        if (pct === null) {
+          const allSteps = asArray(state.steps);
+          const doneCount = allSteps.filter((st) => st &&
+            (st.status === "done" || st.status === "skipped")).length;
+          pct = Math.round(doneCount * 100 / Math.max(1, allSteps.length));
+        }
+      }
+      const scale = "scaleX(" +
+        (Math.max(0, Math.min(100, pct)) / 100) + ")";
+      if (nodes.fill.style.transform !== scale) {
+        nodes.fill.style.transform = scale;
+      }
+      nodes.progress.classList.toggle("show", running);
+      placeChild(list, row, index);
+    });
+  }
+  Array.prototype.slice.call(list.children).forEach((child) => {
+    if (!desired.has(child)) removeChildNode(list, child);
   });
 }
 
 /* ---------- 抽屉 ---------- */
 
+function drawerTierFor(kind) {
+  if (kind === "sign" || kind === "install" || kind === "refresh" ||
+      kind === "login") return "tall";
+  if (kind === "pair") return "pair";
+  if (kind === "check") return "compact";
+  return "standard";  /* action */
+}
 function setDrawerOpen(open) {
   drawerOpen = open;
-  $("drawer").classList.toggle("open", open);
+  const drawer = $("drawer");
+  if (drawer.dataset) drawer.dataset.tier = drawerTierFor(drawerKind);
+  drawer.classList.toggle("pair-fit", drawerKind === "pair");
+  drawer.classList.toggle("open", open);
   $("scrim").classList.toggle("open", open);
+  if (open) lockPage("drawer");
+  else {
+    closeSubDrawer(true);
+    drawer.classList.remove("has-input");
+    unlockPage("drawer");
+  }
 }
 
 function closeDrawer() {
@@ -1269,10 +2245,9 @@ function drawerDismissDisabled() {
 
 /* 抽屉触摸拖拽跟手下滑：抓手/标题/头部起拖，超阈值或快速下滑
    关闭，否则回弹（入场/退场同一 .35s 曲线） */
-function attachDrawerDrag() {
-  const drawer = $("drawer");
-  const zones = [drawer.querySelector(".grabber"),
-                 $("drawer-title"), $("drawer-head")];
+function attachSheetDrag(sheet, scrim, isOpen, canDismiss, onClose) {
+  const zones = [sheet.querySelector(".grabber"),
+                 sheet.querySelector(".drawer-title")];
   let startY = 0;
   let startT = 0;
   let dy = 0;
@@ -1281,13 +2256,13 @@ function attachDrawerDrag() {
     if (!zone) return;
     zone.classList.add("drag-zone");
     zone.addEventListener("pointerdown", (event) => {
-      if (!drawerOpen || drawerDismissDisabled()) return;
+      if (!isOpen() || !canDismiss()) return;
       dragging = true;
       dy = 0;
       startY = event.clientY;
       startT = Date.now();
-      drawer.classList.add("dragging");
-      $("scrim").style.transition = "none";
+      sheet.classList.add("dragging");
+      scrim.style.transition = "none";
       if (zone.setPointerCapture) {
         try { zone.setPointerCapture(event.pointerId); } catch (e) {}
       }
@@ -1295,30 +2270,102 @@ function attachDrawerDrag() {
     zone.addEventListener("pointermove", (event) => {
       if (!dragging) return;
       dy = Math.max(0, event.clientY - startY);
-      drawer.style.transform = "translateY(" + dy + "px)";
-      $("scrim").style.opacity =
-        String(Math.max(0, 1 - dy / 320));
+      sheet.style.transform = "translateY(" + dy + "px)";
+      scrim.style.opacity = String(Math.max(0, 1 - dy / 320));
     });
     const end = () => {
       if (!dragging) return;
       dragging = false;
-      drawer.classList.remove("dragging");
-      $("scrim").style.transition = "";
+      sheet.classList.remove("dragging");
+      scrim.style.transition = "";
       const velocity = dy / Math.max(1, Date.now() - startT);
       if (dy > 110 || (dy > 30 && velocity > 0.5)) {
-        drawer.style.transform = "translateY(105%)";
-        $("scrim").style.opacity = "";
-        closeDrawer();
-        setTimeout(() => { drawer.style.transform = ""; }, 380);
+        sheet.style.transform = "translateY(105%)";
+        scrim.style.opacity = "";
+        onClose();
+        setTimeout(() => { sheet.style.transform = ""; }, 400);
       } else {
-        drawer.style.transform = "";
-        $("scrim").style.opacity = "";
+        sheet.style.transform = "";
+        scrim.style.opacity = "";
       }
       dy = 0;
     };
     zone.addEventListener("pointerup", end);
     zone.addEventListener("pointercancel", end);
   });
+}
+function attachDrawerDrag() {
+  attachSheetDrag($("drawer"), $("scrim"),
+    () => drawerOpen && !subDrawerOpen,
+    () => !drawerDismissDisabled(),
+    () => closeDrawer());
+  attachSheetDrag($("subdrawer"), $("sub-scrim"),
+    () => subDrawerOpen,
+    () => true,
+    () => closeSubDrawer());
+}
+
+/* 二级抽屉：叠在主抽屉上，主抽屉位置不动；点遮罩/拖拽回主抽屉。
+   与主抽屉同一套抓手/标题/字段行/底部钮/液态玻璃。 */
+function setSubDrawerOpen(open, tier, keyboardAware) {
+  subDrawerOpen = open;
+  const sheet = $("subdrawer");
+  if (sheet.dataset && tier) sheet.dataset.tier = tier;
+  sheet.classList.toggle("keyboard-aware", !!keyboardAware);
+  sheet.classList.toggle("open", open);
+  $("sub-scrim").classList.toggle("open", open);
+  if (open) lockPage("subdrawer");
+  else unlockPage("subdrawer");
+}
+function closeSubDrawer(instant) {
+  if (!subDrawerOpen) return;
+  subDrawerKind = "";
+  const sheet = $("subdrawer");
+  if (instant) {
+    sheet.classList.add("dragging");
+    setSubDrawerOpen(false);
+    sheet.style.transform = "";
+    nextFrame(() => sheet.classList.remove("dragging"));
+  } else {
+    setSubDrawerOpen(false);
+  }
+}
+function openSubDrawer(kind, title, tier, build, keyboardAware) {
+  subDrawerKind = kind;
+  setText($("subdrawer-title"), title);
+  const body = $("subdrawer-body");
+  const foot = $("subdrawer-foot");
+  body.replaceChildren();
+  foot.replaceChildren();
+  const scroll = $("subdrawer-scroll");
+  if (scroll) scroll.scrollTop = 0;
+  build(body, foot);
+  setSubDrawerOpen(true, tier, keyboardAware);
+}
+function subFootButtons(foot, primaryLabel, onPrimary, cancelLabel) {
+  const primary = el("button", "big", primaryLabel);
+  primary.type = "button";
+  primary.addEventListener("click", onPrimary);
+  foot.appendChild(primary);
+  const cancel = el("button", "big outline", cancelLabel || "取消");
+  cancel.type = "button";
+  cancel.addEventListener("click", () => closeSubDrawer());
+  foot.appendChild(cancel);
+  return primary;
+}
+function subOptionRow(label, sub, checked, onClick) {
+  const row = el("div", "meta-row sub-option");
+  const main = el("div", "sub-list-main");
+  main.appendChild(el("div", "", label));
+  if (sub) main.appendChild(el("div", "sub-list-sub", sub));
+  row.appendChild(main);
+  if (checked !== undefined) {
+    const check = checkNode();
+    if (!checked) check.classList.add("reserve-hidden");
+    row.appendChild(check);
+  }
+  row.addEventListener("click", onClick);
+  return row;
 }
 
 /* 抽屉骨架只在打开/切换抽屉时建一次；进度推进、轮询、阶段切换
@@ -1431,7 +2478,8 @@ function updateSegments(segments, state, step, phase) {
       width = "100%";
     }
     setClass(seg, cls);
-    if (fill.style.width !== width) fill.style.width = width;
+    const scale = "scaleX(" + (parseFloat(width) / 100) + ")";
+    if (fill.style.transform !== scale) fill.style.transform = scale;
   });
 }
 
@@ -1450,7 +2498,7 @@ function buildDrawerSkeleton() {
   lastStageTitle = "";
 
   if (kind !== "pair" && kind !== "login" && kind !== "check") {
-    nodes.iconBox = el("div");
+    nodes.iconBox = el("div", "app-icon-box");
     nodes.iconKey = null;
     const box = el("div");
     box.style.minWidth = "0";
@@ -1472,6 +2520,8 @@ function buildDrawerSkeleton() {
     signBundleTouched = false;
     signMemory = app.memory_limit_mode || "auto";
     signIconPng = "";
+    signNameValue = app.custom_name || app.name || "";
+    signBundleValue = signDefaultId;
     const card = el("div", "meta-card");
     const addRow = (key) => {
       const row = el("div", "meta-row");
@@ -1482,108 +2532,64 @@ function buildDrawerSkeleton() {
     const statusRow = addRow("状态");
     statusRow.appendChild(el("span", "meta-val", "待签名"));
     const nameRow = addRow("App 名称");
-    nodes.nameInput = document.createElement("input");
-    nodes.nameInput.className = "meta-input";
-    nodes.nameInput.type = "text";
-    nodes.nameInput.autocomplete = "off";
-    nodes.nameInput.maxLength = 60;
-    nodes.nameInput.value = app.custom_name || app.name || "";
-    if (app.source === "seal") nodes.nameInput.readOnly = true;
-    nameRow.appendChild(nodes.nameInput);
-    nameRow.appendChild(el("span", "row-chev", "›"));
+    nodes.nameVal = el("span", "meta-val", signNameValue);
+    nameRow.appendChild(nodes.nameVal);
+    if (app.source !== "seal") {
+      nameRow.classList.add("clickable");
+      nameRow.appendChild(chevNode());
+      nameRow.addEventListener("click", openNameSubDrawer);
+    }
     const iconRow = addRow("App 图标");
-    iconRow.classList.add("clickable");
     nodes.iconVal = el("span", "meta-val",
       app.custom_icon ? "已更换" : "使用原图");
     iconRow.appendChild(nodes.iconVal);
-    iconRow.appendChild(el("span", "row-chev", "›"));
-    nodes.iconInput = document.createElement("input");
-    nodes.iconInput.type = "file";
-    nodes.iconInput.accept = "image/*";
-    nodes.iconInput.className = "hidden";
-    iconRow.appendChild(nodes.iconInput);
     if (app.source !== "seal") {
-      iconRow.addEventListener("click", () => nodes.iconInput.click());
-    } else { iconRow.classList.remove("clickable"); }
-    nodes.iconInput.addEventListener("change", () => {
-      const file = nodes.iconInput.files && nodes.iconInput.files[0];
-      nodes.iconInput.value = "";
-      if (file) pickSignIcon(file);
-    });
+      iconRow.classList.add("clickable");
+      iconRow.appendChild(chevNode());
+      iconRow.addEventListener("click", openIconSubDrawer);
+    }
     const accountRow = addRow("Apple ID");
     accountRow.classList.add("clickable");
     nodes.signAccountVal = el("span", "meta-val");
     accountRow.appendChild(nodes.signAccountVal);
-    accountRow.appendChild(el("span", "row-chev", "›"));
+    accountRow.appendChild(chevNode());
     accountRow.addEventListener("click", pickSignAccount);
     const bundleRow = addRow("Bundle ID");
-    nodes.bundleInput = document.createElement("input");
-    nodes.bundleInput.className = "meta-input";
-    nodes.bundleInput.type = "text";
-    nodes.bundleInput.autocomplete = "off";
-    nodes.bundleInput.autocapitalize = "none";
-    nodes.bundleInput.spellcheck = false;
-    nodes.bundleInput.value = signDefaultId;
-    nodes.bundleInput.placeholder = app.bundle_id || "";
-    nodes.bundleInput.addEventListener("input", () => {
-      signBundleTouched =
-        nodes.bundleInput.value.trim() !== signDefaultId;
-      setBundleNote("");
-    });
-    bundleRow.appendChild(nodes.bundleInput);
-    bundleRow.appendChild(el("span", "row-chev", "›"));
+    bundleRow.classList.add("clickable");
+    nodes.bundleVal = el("span", "meta-val mono", signBundleValue);
+    bundleRow.appendChild(nodes.bundleVal);
+    bundleRow.appendChild(chevNode());
+    bundleRow.addEventListener("click", openBundleSubDrawer);
     const memoryRow = addRow("提高内存限制");
-    memoryRow.classList.add("clickable");
     nodes.memoryVal = el("span", "meta-val",
       {auto: "自动", off: "关闭", on: "开启"}[signMemory] || "自动");
     memoryRow.appendChild(nodes.memoryVal);
-    memoryRow.appendChild(el("span", "row-chev", "›"));
-    if (app.source === "seal") memoryRow.classList.remove("clickable");
-    memoryRow.addEventListener("click", () => {
-      if (app.source === "seal") return;
-      const rect = memoryRow.getBoundingClientRect();
-      showContextMenu([
-        {label: (signMemory === "auto" ? "✓ " : "") + "自动",
-         onClick: () => { signMemory = "auto";
-           nodes.memoryVal.textContent = "自动"; }},
-        {label: (signMemory === "off" ? "✓ " : "") + "关闭",
-         onClick: () => { signMemory = "off";
-           nodes.memoryVal.textContent = "关闭"; }},
-        {label: (signMemory === "on" ? "✓ " : "") + "开启",
-         onClick: () => { signMemory = "on";
-           nodes.memoryVal.textContent = "开启"; }}
-      ], rect.left, rect.bottom);
-    });
+    if (app.source !== "seal") {
+      memoryRow.classList.add("clickable");
+      memoryRow.appendChild(chevNode());
+      memoryRow.addEventListener("click", openMemorySubDrawer);
+    }
     const exts = app.extensions || [];
     const extRow = addRow("扩展");
     extRow.appendChild(el("span", "meta-val",
       exts.length ? exts.length + " 个" : "无"));
     if (exts.length) {
       extRow.classList.add("clickable");
-      extRow.appendChild(el("span", "row-chev", "›"));
-      extRow.addEventListener("click", () => {
-        const rect = extRow.getBoundingClientRect();
-        showContextMenu(exts.map((e) => ({
-          label: e.name || e.bundle_id || "扩展",
-          onClick: () => {}
-        })), rect.left, rect.bottom);
-      });
+      extRow.appendChild(chevNode());
+      extRow.addEventListener("click", () =>
+        openListSubDrawer("扩展", exts));
     }
     const plugins = app.plugins || [];
     const pluginRow = addRow("插件");
     pluginRow.appendChild(el("span", "meta-val", plugins.length + " 个"));
     if (plugins.length) {
       pluginRow.classList.add("clickable");
-      pluginRow.appendChild(el("span", "row-chev", "›"));
-      pluginRow.addEventListener("click", () => {
-        const rect = pluginRow.getBoundingClientRect();
-        showContextMenu(plugins.map((pl) => ({
-          label: pl.name || "插件", onClick: () => {}
-        })), rect.left, rect.bottom);
-      });
+      pluginRow.appendChild(chevNode());
+      pluginRow.addEventListener("click", () =>
+        openListSubDrawer("插件", plugins));
     }
     body.appendChild(card);
-    nodes.bundleNote = el("p", "bundle-note");
+    nodes.bundleNote = el("p", "bundle-note reserve-hidden");
     body.appendChild(nodes.bundleNote);
     nodes.signButton = el("button", "big", "签名并安装");
     nodes.signButton.type = "button";
@@ -1630,7 +2636,8 @@ function buildDrawerSkeleton() {
       body.appendChild(meta.card);
     }
     /* wd 失败态 footer 有重试入口（primaryRecoveryTitle/重试） */
-    nodes.retryButton = el("button", "big hidden", "重试");
+    nodes.retryButton = el("button",
+      "big retry-reserve " + (isTask ? "hidden" : "reserve-hidden"), "重试");
     nodes.retryButton.type = "button";
     nodes.retryButton.addEventListener("click", () => {
       const app = drawerApp;
@@ -1667,8 +2674,14 @@ function buildDrawerSkeleton() {
 function updateDrawerHead(app) {
   const nodes = drawerNodes;
   if (!nodes.headName) return;
-  const iconKey = app.source === "seal" ? "seal"
-    : (app.icon || "letter:" + (app.name || "?").slice(0, 1));
+  if (signIconPng && drawerKind === "sign") {
+    setText(nodes.headName, signNameValue || app.name || "");
+    const version0 = app.installed_version || app.version;
+    setText(nodes.headSub, (version0 ? "v" + version0 : "官方包") +
+      (app.size ? " · " + fmtSize(app.size) : ""));
+    return;
+  }
+  const iconKey = appIconKey(app);
   if (nodes.iconKey !== iconKey) {
     nodes.iconKey = iconKey;
     nodes.iconBox.replaceChildren(appIconNode(app));
@@ -1686,8 +2699,11 @@ function updateFootButton(running, done, failed) {
   const canRetry = failed && phaseNotCancelled() &&
     drawerKind !== "login";
   if (nodes.retryButton) {
-    nodes.retryButton.classList.toggle("hidden", !canRetry);
-    nodes.retryButton.style.marginBottom = canRetry ? "10px" : "";
+    nodes.retryButton.classList.toggle("reserve-hidden", !canRetry);
+    nodes.retryButton.classList.toggle("hidden",
+      !canRetry && (drawerKind === "pair" || drawerKind === "check" ||
+        drawerKind === "login"));
+    nodes.retryButton.disabled = !canRetry;
   }
   nodes.footMode = running ? "cancel" : "close";
   setClass(nodes.footButton,
@@ -1709,9 +2725,191 @@ function setBundleNote(error) {
   const account = accountOf(lastState);
   const selected = asArray(account.accounts).find(
     (a) => a && a.email === signAccountEmail);
-  setText(nodes.bundleNote, error || "");
-  nodes.bundleNote.classList.toggle("hidden", !error);
+  setText(nodes.bundleNote, error || " ");
+  nodes.bundleNote.classList.toggle("reserve-hidden", !error);
   setClass(nodes.bundleNote, "bundle-note" + (error ? " bad" : ""));
+}
+function refreshSignValues() {
+  const nodes = drawerNodes;
+  if (!nodes) return;
+  if (nodes.nameVal) setText(nodes.nameVal, signNameValue);
+  if (nodes.bundleVal) setText(nodes.bundleVal, signBundleValue);
+  if (nodes.memoryVal) {
+    setText(nodes.memoryVal,
+      {auto: "自动", off: "关闭", on: "开启"}[signMemory] || "自动");
+  }
+  if (nodes.iconVal) {
+    const app = drawerApp || {};
+    setText(nodes.iconVal,
+      (signIconPng || app.custom_icon) ? "已更换" : "使用原图");
+  }
+  renderDrawer(lastState);
+}
+function openNameSubDrawer() {
+  const app = drawerApp || {};
+  openSubDrawer("name", "App 名称", "compact", (body, foot) => {
+    const card = el("div", "sub-input-card");
+    const input = document.createElement("input");
+    input.type = "text";
+    input.className = "meta-input";
+    input.autocomplete = "off";
+    input.maxLength = 60;
+    input.value = signNameValue;
+    input.placeholder = app.name || "";
+    input.enterKeyHint = "done";
+    card.appendChild(input);
+    body.appendChild(card);
+    body.appendChild(el("p", "sub-note", " "));
+    const done = () => {
+      signNameValue = input.value.trim() || (app.name || "");
+      closeSubDrawer();
+      refreshSignValues();
+    };
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") done();
+    });
+    subFootButtons(foot, "完成", done);
+    setTimeout(() => { try { input.focus({preventScroll: true}); } catch (e) { input.focus(); } }, 360);
+  }, true);
+}
+function openBundleSubDrawer() {
+  const app = drawerApp || {};
+  openSubDrawer("bundle", "Bundle ID", "compact", (body, foot) => {
+    const card = el("div", "sub-input-card");
+    const input = document.createElement("input");
+    input.type = "text";
+    input.className = "meta-input mono";
+    input.autocomplete = "off";
+    input.autocapitalize = "none";
+    input.autocorrect = "off";
+    input.spellcheck = false;
+    input.value = signBundleValue;
+    input.placeholder = app.bundle_id || "";
+    input.enterKeyHint = "done";
+    card.appendChild(input);
+    body.appendChild(card);
+    const note = el("p", "sub-note", " ");
+    body.appendChild(note);
+    const done = () => {
+      const value = input.value.trim();
+      if (value && !validBundleId(value)) {
+        setText(note, "Bundle ID 格式不对：要用反向域名，如 com.example.app。");
+        note.classList.add("bad");
+        try { input.focus({preventScroll: true}); } catch (e) { input.focus(); }
+        return;
+      }
+      signBundleValue = value || signDefaultId;
+      signBundleTouched = signBundleValue !== signDefaultId;
+      setBundleNote("");
+      closeSubDrawer();
+      refreshSignValues();
+    };
+    input.addEventListener("input", () => {
+      setText(note, " ");
+      note.classList.remove("bad");
+    });
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") done();
+    });
+    subFootButtons(foot, "完成", done);
+    setTimeout(() => { try { input.focus({preventScroll: true}); } catch (e) { input.focus(); } }, 360);
+  }, true);
+}
+function openMemorySubDrawer() {
+  openSubDrawer("memory", "提高内存限制", "compact", (body, foot) => {
+    const card = el("div", "meta-card");
+    [["auto", "自动"], ["off", "关闭"], ["on", "开启"]].forEach(
+      ([value, label]) => {
+        card.appendChild(subOptionRow(label, "",
+          signMemory === value, () => {
+            signMemory = value;
+            closeSubDrawer();
+            refreshSignValues();
+          }));
+      });
+    body.appendChild(card);
+    subFootButtons(foot, "完成", () => closeSubDrawer(), "取消");
+  });
+}
+function openListSubDrawer(title, items) {
+  const tier = items.length > 6 ? "tall" : items.length > 3 ? "medium" : "compact";
+  openSubDrawer(title === "扩展" ? "extensions" : "plugins",
+    title, tier, (body, foot) => {
+      const card = el("div", "meta-card");
+      items.forEach((item) => {
+        const row = el("div", "meta-row");
+        const main = el("div", "sub-list-main");
+        main.appendChild(el("div", "",
+          item.name || item.bundle_id || title));
+        const sub = [item.bundle_id, item.version ? "v" + item.version : ""]
+          .filter(Boolean).join(" · ");
+        if (sub && sub !== item.name) {
+          main.appendChild(el("div", "sub-list-sub", sub));
+        }
+        row.appendChild(main);
+        card.appendChild(row);
+      });
+      body.appendChild(card);
+      subFootButtons(foot, "完成", () => closeSubDrawer(), "关闭");
+    });
+}
+function openIconSubDrawer() {
+  const app = drawerApp || {};
+  openSubDrawer("icon", "App 图标", "medium", (body, foot) => {
+    const previewBox = el("div", "sub-icon-preview");
+    const renderPreview = () => {
+      previewBox.replaceChildren();
+      if (signIconPng) {
+        const img = document.createElement("img");
+        img.className = "app-icon";
+        img.alt = "";
+        img.width = 208;
+        img.height = 208;
+        img.decoding = "async";
+        img.src = "data:image/png;base64," + signIconPng;
+        previewBox.appendChild(img);
+      } else {
+        previewBox.appendChild(appIconNode(app));
+      }
+    };
+    renderPreview();
+    body.appendChild(previewBox);
+    const card = el("div", "meta-card");
+    const statusRow = el("div", "meta-row");
+    statusRow.appendChild(el("span", "meta-key", "当前图标"));
+    const statusVal = el("span", "meta-val",
+      (signIconPng || app.custom_icon) ? "已更换" : "使用原图");
+    statusRow.appendChild(statusVal);
+    card.appendChild(statusRow);
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = "image/*";
+    input.className = "hidden";
+    input.addEventListener("change", () => {
+      const file = input.files && input.files[0];
+      input.value = "";
+      if (!file) return;
+      pickSignIcon(file, () => {
+        renderPreview();
+        setText(statusVal, "已更换");
+        refreshSignValues();
+      });
+    });
+    card.appendChild(subOptionRow("选择图片", "", undefined,
+      () => input.click()));
+    if (signIconPng) {
+      card.appendChild(subOptionRow("撤销更换", "", undefined, () => {
+        signIconPng = "";
+        if (drawerNodes) drawerNodes.iconKey = null;
+        renderPreview();
+        setText(statusVal, app.custom_icon ? "已更换" : "使用原图");
+        refreshSignValues();
+      }));
+    }
+    body.appendChild(card);
+    body.appendChild(input);
+    subFootButtons(foot, "完成", () => closeSubDrawer(), "取消");
+  });
 }
 function pickSignAccount() {
   const account = accountOf(lastState);
@@ -1721,29 +2919,40 @@ function pickSignAccount() {
     openAddAccount(false);
     return;
   }
-  const rect = drawerNodes.signAccountVal.getBoundingClientRect();
-  showContextMenu(accounts.map((item) => ({
-    label: (item.email === signAccountEmail ? "✓ " : "") + item.email,
-    onClick: () => selectSignAccount(item)
-  })), rect.left, rect.bottom);
+  const tier = accounts.length > 6 ? "tall"
+    : accounts.length > 3 ? "medium" : "compact";
+  openSubDrawer("account", "Apple ID", tier, (body, foot) => {
+    const card = el("div", "meta-card");
+    accounts.forEach((item) => {
+      const sub = [item.team_name || item.team_id || "",
+        item.logged_in ? "可用" : "去验证"].filter(Boolean).join(" · ");
+      card.appendChild(subOptionRow(item.email, sub,
+        item.email === signAccountEmail, () => {
+          closeSubDrawer();
+          selectSignAccount(item);
+        }));
+    });
+    body.appendChild(card);
+    subFootButtons(foot, "完成", () => closeSubDrawer(), "取消");
+  });
 }
 function selectSignAccount(item) {
   signAccountEmail = item.email;
-  if (!signBundleTouched && drawerNodes && drawerNodes.bundleInput) {
+  if (!signBundleTouched) {
     const app = drawerApp || {};
     signDefaultId = item.email === signInitialEmail
       ? signInitialDefault
       : (item.team_id && app.bundle_id
           ? app.bundle_id + "." + item.team_id
           : (app.bundle_id || ""));
-    drawerNodes.bundleInput.value = signDefaultId;
+    signBundleValue = signDefaultId;
   }
   setBundleNote("");
-  renderDrawer(lastState);
+  refreshSignValues();
   /* 同时更新当前选中账号 */
   action({action: "select_account", email: item.email});
 }
-function pickSignIcon(file) {
+function pickSignIcon(file, onDone) {
   const nodes = drawerNodes;
   const img = new Image();
   const url = URL.createObjectURL(file);
@@ -1756,14 +2965,19 @@ function pickSignIcon(file) {
     ctx.drawImage(img, (img.width - side) / 2, (img.height - side) / 2,
       side, side, 0, 0, 180, 180);
     signIconPng = canvas.toDataURL("image/png").split(",")[1] || "";
-    if (nodes && nodes.iconVal) nodes.iconVal.textContent = "已更换";
+    if (nodes && nodes.iconVal) setText(nodes.iconVal, "已更换");
     if (nodes && nodes.iconBox) {
       const preview = document.createElement("img");
       preview.className = "app-icon";
+      preview.alt = "";
+      preview.width = 112;
+      preview.height = 112;
+      preview.decoding = "async";
       preview.src = "data:image/png;base64," + signIconPng;
       nodes.iconBox.replaceChildren(preview);
       nodes.iconKey = "custom-icon";
     }
+    if (onDone) onDone();
   };
   img.onerror = () => {
     URL.revokeObjectURL(url);
@@ -1774,11 +2988,11 @@ function pickSignIcon(file) {
 function submitSignDrawer() {
   const app = drawerApp;
   const nodes = drawerNodes;
-  if (!app || !nodes || !nodes.bundleInput) return;
-  const value = nodes.bundleInput.value.trim();
+  if (!app || !nodes) return;
+  const value = (signBundleValue || "").trim();
   if (value && !validBundleId(value)) {
     setBundleNote("Bundle ID 格式不对：要用反向域名，如 com.example.app。");
-    nodes.bundleInput.focus();
+    openBundleSubDrawer();
     return;
   }
   /* 等于默认（原 ID+TeamID 或未登录时的原 ID）发空走默认；
@@ -1792,14 +3006,14 @@ function submitSignDrawer() {
   }
   lastInstallBundleId = sendId;
   lastInstallAccount = signAccountEmail;
-  const nameValue = nodes.nameInput
-    ? nodes.nameInput.value.trim() : "";
+  const nameValue = (signNameValue || "").trim();
   lastInstallOptions = {
     app_name: nameValue && nameValue !== (app.name || "")
       ? nameValue : "",
     memory_limit: signMemory,
     icon_png_base64: signIconPng
   };
+  closeSubDrawer(true);
   openProgressDrawer(app, "install");
   action(Object.assign({action: "install_app", app_id: app.id,
           bundle_id: sendId, account_email: signAccountEmail},
@@ -1856,8 +3070,9 @@ function renderDrawer(state) {
 
   if (drawerKind === "sign") {
     setText($("drawer-title"), "签名");
-    setText(nodes.signAccountVal,
-      (signAccountEmail || "未登录") + " ›");
+    setText(nodes.signAccountVal, signAccountEmail || "未登录");
+    if (nodes.nameVal) setText(nodes.nameVal, signNameValue);
+    if (nodes.bundleVal) setText(nodes.bundleVal, signBundleValue);
     if (!nodes.bundleNote.classList.contains("bad")) setBundleNote("");
     return;
   }
@@ -1948,6 +3163,7 @@ function renderDrawer(state) {
   ]);
 }
 
+$("sub-scrim").addEventListener("click", () => closeSubDrawer());
 $("scrim").addEventListener("click", () => {
   /* wd interactiveDismissDisabled：运行中点遮罩不关，只能点取消 */
   if (drawerDismissDisabled()) return;
@@ -2039,9 +3255,9 @@ function renderPairing(pairing, state) {
   if (!pairing || !pairing.code) {
     if (state && state.current_step === "pair" && state.phase === "running") {
       fadeInCard(card);
-      $("pair-code").textContent = "------";
-      $("pair-hint").textContent =
-        "设置 → 隐私与安全性 → 开发者模式，点 Pair with Seal Installer。";
+      setText($("pair-code"), "------");
+      setText($("pair-hint"),
+        "设置 → 隐私与安全性 → 开发者模式，点 Pair with Seal Installer。");
       if (lastPairCode !== "waiting") {
         lastPairCode = "waiting";
         drawPipCanvas("------", 1);
@@ -2054,10 +3270,10 @@ function renderPairing(pairing, state) {
     return;
   }
   fadeInCard(card);
-  $("pair-code").textContent = pairing.code;
-  $("pair-hint").textContent =
+  setText($("pair-code"), pairing.code);
+  setText($("pair-hint"),
     "在系统配对窗口按提示输入此配对码，然后返回安装器。" +
-    (pairing.attempt > 1 ? "（第 " + pairing.attempt + " 次）" : "");
+    (pairing.attempt > 1 ? "（第 " + pairing.attempt + " 次）" : ""));
   lastPairAttempt = pairing.attempt || 1;
   if (pairing.code !== lastPairCode) {
     lastPairCode = pairing.code;
@@ -2130,12 +3346,15 @@ function buildVerifyContent(container, question) {
     (question.options || []).forEach((option, index) => {
       const row = el("div", "phone-row");
       row.appendChild(el("span", "", optionLabel(option)));
-      const check = el("span", "check", index === 0 ? "✓" : "");
+      const check = el("span", "check");
+      check.innerHTML = CHECK_ICON;
+      if (index !== 0) check.classList.add("reserve-hidden");
       row.appendChild(check);
       rows.push(check);
       row.addEventListener("click", () => {
         selected = index;
-        rows.forEach((c, i) => { c.textContent = i === index ? "✓" : ""; });
+        rows.forEach((c, i) =>
+          c.classList.toggle("reserve-hidden", i !== index));
       });
       card.appendChild(row);
     });
@@ -2177,7 +3396,10 @@ function buildVerifyContent(container, question) {
     if (event.key === "Enter" && codeValue.length >= 6) confirm.click();
   });
   container.appendChild(confirm);
-  setTimeout(() => boxes.input.focus(), 80);
+  setTimeout(() => {
+    try { boxes.input.focus({preventScroll: true}); }
+    catch (e) { boxes.input.focus(); }
+  }, 80);
 }
 function renderQuestion(question) {
   const card = $("question-card");
@@ -2193,6 +3415,7 @@ function renderQuestion(question) {
     }
     if (lastQuestionId) {
       lastQuestionId = "";
+      $("drawer").classList.remove("has-input");
       fadeOutCard(card);
       setTimeout(() => {
         if (!lastQuestionId) $("question-body").replaceChildren();
@@ -2241,8 +3464,13 @@ function renderQuestion(question) {
     });
     body.appendChild(input);
     body.appendChild(button);
-    setTimeout(() => input.focus(), 50);
+    $("drawer").classList.add("has-input");
+    setTimeout(() => {
+      try { input.focus({preventScroll: true}); }
+      catch (e) { input.focus(); }
+    }, 50);
   } else if (question.kind === "code") {
+    $("drawer").classList.add("has-input");
     $("question-title").textContent = "双重认证";
     $("question-message").textContent = "";
     const stack = el("div", "verify-stack");
@@ -2274,15 +3502,10 @@ function renderQuestion(question) {
 
 function renderMe(state) {
   const account = accountOf(state);
-  const paired = $("me-paired");
-  paired.textContent = account.paired ? "已配对" : "未配对";
-  paired.className = "val";
-  const login = $("me-login");
-  login.textContent = account.email || (account.logged_in ? "已登录" : "未登录");
-  login.className = "val";
-  const cert = $("me-cert");
-  cert.textContent = account.cert_ready ? "可用" : "未获取";
-  cert.className = "val";
+  setText($("me-paired"), account.paired ? "已配对" : "未配对");
+  setText($("me-login"),
+    account.email || (account.logged_in ? "已登录" : "未登录"));
+  setText($("me-cert"), account.cert_ready ? "可用" : "未获取");
 }
 
 function setBusyButton(button, busy, label, busyLabel) {
@@ -2296,8 +3519,8 @@ function setBusyButton(button, busy, label, busyLabel) {
 
 const HERO_ICONS = {
   paired: '<svg width="42" height="42" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm-1.2 14.6-4-4 1.7-1.7 2.3 2.3 5.7-5.7 1.7 1.7Z"/></svg>',
-  ready: '<svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2.5" width="10" height="19" rx="2.5"/><path d="M10 5h2M15.5 12h5m0 0-2-2m2 2-2 2"/></svg>',
-  unpaired: '<svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2.5" width="10" height="19" rx="2.5"/><path d="M10 5h2M18.5 13v3.5M18.5 19.5v.01"/></svg>'
+  ready: '<svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="2.5" width="10" height="19" rx="2.5"/><path d="M8 5h2M13.5 12h6.5m0 0-2.5-2.5M20 12l-2.5 2.5"/></svg>',
+  unpaired: '<svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="2.5" width="10" height="19" rx="2.5"/><path d="M8.5 5h2M18 13v3.5M18 19.5v.01"/></svg>'
 };
 
 function renderDevice(state) {
@@ -2310,26 +3533,23 @@ function renderDevice(state) {
   const running = !!(state && state.phase === "running");
   /* hero 状态卡（wd pairingHero：图标+title2+subheadline 详情） */
   const heroIcon = $("device-hero-icon");
-  if (paired) {
-    heroIcon.innerHTML = HERO_ICONS.paired;
-    heroIcon.className = "hero-icon ok";
-    $("device-status").textContent = "已配对";
-    $("device-status-note").textContent = "等待验证设备连接";
-  } else if (importOnly) {
-    heroIcon.innerHTML = HERO_ICONS.unpaired;
-    heroIcon.className = "hero-icon warn";
-    $("device-status").textContent = "待配对";
-    $("device-status-note").textContent = "准备一份这台 iPhone 的配对文件。";
-  } else {
-    heroIcon.innerHTML = HERO_ICONS.ready;
-    heroIcon.className = "hero-icon";
-    $("device-status").textContent = "准备配对";
-    $("device-status-note").textContent = "在这台 iPhone 上完成系统确认。";
+  const heroKind = paired ? "paired" : importOnly ? "unpaired" : "ready";
+  if (heroIcon.dataset.kind !== heroKind) {
+    heroIcon.dataset.kind = heroKind;
+    heroIcon.innerHTML = HERO_ICONS[heroKind];
   }
+  setClass(heroIcon, "hero-icon" +
+    (paired ? " ok" : importOnly ? " warn" : ""));
+  setText($("device-status"),
+    paired ? "已配对" : importOnly ? "待配对" : "准备配对");
+  setText($("device-status-note"), paired
+    ? "可启动 Wi-Fi 签名与续签"
+    : importOnly ? "准备一份这台 iPhone 的配对文件。"
+    : "在这台 iPhone 上完成系统确认。");
   /* 配对流程卡只在未配对时出现（wd showsPairingSetup） */
   $("pair-workflow").classList.toggle("hidden", paired);
-  $("pair-workflow-title").textContent =
-    importOnly ? "使用电脑配对" : "在 iPhone 上配对";
+  setText($("pair-workflow-title"),
+    importOnly ? "使用电脑配对" : "在 iPhone 上配对");
   const progress = $("pair-progress");
   const stepNames = importOnly
     ? ["电脑导出", "导入文件", "验证连接"]
@@ -2356,21 +3576,21 @@ function renderDevice(state) {
   setBusyButton(pairButton,
     running && state.mode === "pair",
     "开始设备配对", "正在配对…");
-  /* 诊断卡（wd connectionDiagnostic）：检查按钮在卡内描边样式 */
+  /* 检查设备连接：按钮忙碌文案对齐客户端；结果只显示一句
+     原因+下一步（doctor 技术明细只进诊断日志，不上页面） */
   const checkButton = $("check-button");
   checkButton.disabled = running;
   setBusyButton(checkButton,
     running && state.mode === "check",
     "检查设备连接", "正在检查设备连接…");
-  if (running && state.mode === "check") {
-    $("check-detail").textContent = "正在检查设备连接…";
-  }
-  if (state && state.mode === "check" && asArray(state.messages).length) {
-    const box = $("check-lines");
-    box.replaceChildren();
-    asArray(state.messages).forEach((line) => {
-      box.appendChild(el("div", "check-line", line));
-    });
+  const checkDetail = $("check-detail");
+  const checkDone = state && state.mode === "check" &&
+    state.phase === "done" && asArray(state.messages).length;
+  checkDetail.classList.toggle("reserve-hidden", !checkDone);
+  if (checkDone) {
+    const line = String(asArray(state.messages).slice(-1)[0] || "");
+    setText(checkDetail, line);
+    checkDetail.classList.toggle("bad", line !== "设备连接正常。");
   }
   /* 截图：四段进度 + 字段卡（已配对时呈现，真实检测值） */
   const device = state.device || {};
@@ -2380,7 +3600,6 @@ function renderDevice(state) {
   prog.classList.toggle("hidden", !showFields);
   fields.classList.toggle("hidden", !showFields);
   if (showFields) {
-    $("device-status-note").textContent = "可启动 Wi-Fi 签名与续签";
     const stages = ["开发者模式", "设备配对", "回环隧道", "完成"];
     const progSig = stages.join("/");
     if (prog.dataset.sig !== progSig) {
@@ -2416,8 +3635,8 @@ function renderDevice(state) {
   setBusyButton(repairButton,
     running && state.mode === "pair",
     "重新配对", "正在配对…");
-  $("import-pairing-label").textContent =
-    paired ? "重新导入配对文件" : "导入配对文件";
+  setText($("import-pairing-label"),
+    paired ? "重新导入配对文件" : "导入配对文件");
   $("import-pairing-row").style.opacity = running ? ".45" : "";
   $("import-pairing-row").style.pointerEvents = running ? "none" : "";
   $("export-pairing-row").disabled = running;
@@ -2468,7 +3687,9 @@ function renderCert(state) {
   const installed = appLists(state).installed.filter(
     (a) => a && (!a.signing_email || !current.email ||
       a.signing_email === current.email));
-  const sig = JSON.stringify([current, installed.map((a) => a.id),
+  const sig = JSON.stringify([current,
+    installed.map((a) => [a.id, a.name, a.signed_id, a.bundle_id,
+      a.icon ? a.icon.length : 0, a.source]),
     account.cert_name, account.cert_expires, account.key_ready]);
   if (renderCert.sig === sig) return;
   renderCert.sig = sig;
@@ -2476,13 +3697,14 @@ function renderCert(state) {
   const card1 = el("div", "cert-card");
   const idRow = metaRow("Apple ID", current.email || account.email || "未登录");
   idRow.classList.add("clickable");
-  idRow.querySelector(".meta-val").appendChild(
-    el("span", "chev-updown", "⇅"));
+  const updown = el("span", "chev-updown");
+  updown.innerHTML = UPDOWN_ICON;
+  idRow.querySelector(".meta-val").appendChild(updown);
   idRow.addEventListener("click", () => {
     if (!accounts.length) { openAddAccount(false); return; }
     const rect = idRow.getBoundingClientRect();
     showContextMenu(accounts.map((item) => ({
-      label: (item.current ? "✓ " : "") + item.email,
+      label: item.email, checked: !!item.current,
       onClick: async () => {
         await action({action: "select_account", email: item.email});
         poll();
@@ -2498,7 +3720,8 @@ function renderCert(state) {
   const nameRow = el("div", "cert-name-row");
   nameRow.appendChild(el("div", "cert-name",
     current.cert_name || account.cert_name || "Seal-iPhone"));
-  const menuBtn = el("button", "cert-menu-btn", "···");
+  const menuBtn = el("button", "cert-menu-btn");
+  menuBtn.innerHTML = ELLIPSIS_ICON;
   menuBtn.type = "button";
   menuBtn.setAttribute("aria-label", "证书操作");
   menuBtn.addEventListener("click", () => {
@@ -2530,7 +3753,9 @@ function renderCert(state) {
   card2.appendChild(head);
   installed.forEach((app) => {
     const row = el("div", "cert-app-row");
-    row.appendChild(appIconNode(app));
+    const iconBox = el("div", "app-icon-box");
+    iconBox.appendChild(appIconNode(app));
+    row.appendChild(iconBox);
     const box = el("div");
     box.style.minWidth = "0";
     box.appendChild(el("div", "ca-name", app.name || ""));
@@ -2555,7 +3780,10 @@ function renderAccount(state) {
          次行 Team 名（无则「名称未记录」）+ 右已签名/可签名 */
       const row = el("div", "account-row");
       const line1 = el("div", "account-line");
-      if (item.current) line1.appendChild(el("span", "account-check", "✓"));
+      const accountCheck = el("span", "account-check");
+      accountCheck.innerHTML = CHECK_ICON;
+      if (!item.current) accountCheck.classList.add("reserve-hidden");
+      line1.appendChild(accountCheck);
       line1.appendChild(el("span", "account-email", item.email));
       const status = el("span",
         "account-status " + (item.logged_in ? "ok" : "go"),
@@ -2573,9 +3801,9 @@ function renderAccount(state) {
          点行切换当前账号保持（安装器功能） */
       attachLongPress(row, (x, y) => {
         showContextMenu([
-          {label: "复制邮箱",
+          {label: "复制邮箱", icon: "copy",
            onClick: () => copyText(item.email, "已复制邮箱")},
-          {label: "重新验证 Apple ID",
+          {label: "重新验证 Apple ID", icon: "verify",
            onClick: () => openAddAccount(true, item.email)},
           {label: "删除账号", destructive: true,
            onClick: () => confirmDeleteAccount(item)}
@@ -2667,11 +3895,11 @@ function render(state) {
   const errorCard = $("error-card");
   if (state.error && !drawerShowsOutcome) {
     errorCard.classList.remove("hidden");
-    $("error-title").textContent =
+    setText($("error-title"),
       state.phase === "cancelled" ? "已取消"
-        : ((state.error.title || "操作") + "失败");
-    $("error-message").textContent = state.error.message || "";
-    $("error-fix").textContent = state.error.fix || "";
+        : ((state.error.title || "操作") + "失败"));
+    setText($("error-message"), state.error.message || "");
+    setText($("error-fix"), state.error.fix || "");
   } else {
     errorCard.classList.add("hidden");
   }
@@ -2683,9 +3911,10 @@ function render(state) {
       ? new Date(state.result.expires * 1000).toLocaleDateString()
       : "7 天后";
     const name = state.result.app_name || "Seal";
-    $("result-title").textContent = state.result.profile_only ? "续签完成" : "安装完成";
-    $("result-message").textContent =
-      name + " " + (state.result.version || "") + " 可用到 " + until + "。";
+    setText($("result-title"),
+      state.result.profile_only ? "续签完成" : "安装完成");
+    setText($("result-message"),
+      name + " " + (state.result.version || "") + " 可用到 " + until + "。");
   } else {
     resultCard.classList.add("hidden");
   }
@@ -2699,8 +3928,12 @@ async function refreshLog() {
   if (pre.classList.contains("hidden")) return;
   const result = await api("/api/log");
   const lines = (result.data && result.data.lines) || [];
-  pre.textContent = lines.join("\n");
-  pre.scrollTop = pre.scrollHeight;
+  const text = lines.join("\n");
+  if (pre.textContent === text) return;
+  const nearBottom = !pre.scrollHeight ||
+    pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 48;
+  pre.textContent = text;
+  if (nearBottom) pre.scrollTop = pre.scrollHeight;
 }
 
 async function poll() {
@@ -2731,7 +3964,9 @@ function openAddAccount(replacing, email) {
   updateLoginButton();
   setView("addaccount");
 }
+const viewScroll = {};
 function setView(next) {
+  if (next === view) return;
   const subViews = ["device", "account", "addaccount", "cert"];
   const goingBack = (subViews.includes(view) && next === "me") ||
     (view === "addaccount" && next === "account");
@@ -2742,68 +3977,74 @@ function setView(next) {
     device: $("view-device"), account: $("view-account"),
     addaccount: $("view-addaccount"), cert: $("view-cert")
   };
-  const apply = () => {
-    view = next;
-    Object.keys(views).forEach((key) => {
-      views[key].classList.toggle("hidden", view !== key);
-      views[key].classList.remove("sub-exit");
-    });
-    const shown = views[view];
-    const enterClass = goingForward ? "sub-enter"
-      : goingBack ? "sub-back-enter" : "view-enter";
-    shown.classList.remove("view-enter", "sub-enter", "sub-back-enter");
-    void shown.offsetWidth;
-    shown.classList.add(enterClass);
-    $("nav-apps").className = view === "apps" ? "sel" : "";
-    $("nav-me").className = view === "apps" ? "" : "sel";
-    const isSub = subViews.includes(view);
-    document.body.classList.toggle("subpage", isSub);
-    /* 截图：子页保留底部胶囊栏 */
-    $("topbar").classList.toggle("hidden", isSub);
-    $("navbar").classList.toggle("hidden", !isSub);
-    if (!isSub) {
-      $("page-title").textContent = view === "apps" ? "Seal" : "我的";
-      $("upload-button").classList.toggle("hidden", view !== "apps");
+  viewScroll[view] = window.scrollY ||
+    (document.documentElement && document.documentElement.scrollTop) || 0;
+  view = next;
+  Object.keys(views).forEach((key) => {
+    views[key].classList.toggle("hidden", view !== key);
+    views[key].classList.remove("sub-exit");
+  });
+  const shown = views[view];
+  const enterClass = goingForward ? "sub-enter"
+    : goingBack ? "sub-back-enter" : "view-enter";
+  shown.classList.remove("view-enter", "sub-enter", "sub-back-enter");
+  void shown.offsetWidth;
+  shown.classList.add(enterClass);
+  const appsCls = view === "apps" ? "sel" : "";
+  const meCls = view === "apps" ? "" : "sel";
+  if ($("nav-apps").className !== appsCls) $("nav-apps").className = appsCls;
+  if ($("nav-me").className !== meCls) $("nav-me").className = meCls;
+  $("tab-capsule").classList.toggle("right", view !== "apps");
+  const isSub = subViews.includes(view);
+  document.body.classList.toggle("subpage", isSub);
+  /* 子页保留底部胶囊栏；顶栏/导航同高，上传钮占位保留不跳 */
+  $("topbar").classList.toggle("hidden", isSub);
+  $("navbar").classList.toggle("hidden", !isSub);
+  if (!isSub) {
+    const title = $("page-title");
+    const nextTitle = view === "apps" ? "Seal" : "我的";
+    if (title.textContent !== nextTitle) {
+      title.textContent = nextTitle;
+      title.classList.remove("title-swap");
+      void title.offsetWidth;
+      title.classList.add("title-swap");
+    }
+    $("upload-button").classList.toggle("reserve-hidden", view !== "apps");
+  } else {
+    const left = $("nav-left");
+    const right = $("nav-right");
+    left.replaceChildren();
+    right.replaceChildren();
+    right.className = "nav-right reserve-hidden";
+    right.onclick = null;
+    if (view === "addaccount") {
+      left.className = "nav-left cancel";
+      left.textContent = "取消";
+      left.onclick = () => setView("account");
+      setText($("nav-title"), verifyMode
+        ? "双重认证"
+        : (replacingAccount ? "重新验证" : "添加账号"));
     } else {
-      /* wd inline 导航栏：左返回/取消、居中小标题、右操作 */
-      const left = $("nav-left");
-      const right = $("nav-right");
-      left.replaceChildren();
-      right.replaceChildren();
-      right.className = "nav-right hidden";
-      right.onclick = null;
-      if (view === "addaccount") {
-        left.className = "nav-left cancel";
-        left.textContent = "取消";
-        left.onclick = () => setView("account");
-        $("nav-title").textContent = verifyMode
-          ? "双重认证"
-          : (replacingAccount ? "重新验证" : "添加账号");
-      } else {
-        left.className = "nav-left circle";
-        left.appendChild(el("span", "chev", "‹"));
-        left.setAttribute("aria-label", "返回");
-        left.onclick = () => setView("me");
-        $("nav-title").textContent =
-          view === "device" ? "设备"
-          : view === "cert" ? "签名证书" : "Apple ID 证书";
-        if (view === "account") {
-          right.textContent = "+";
-          right.className = "nav-right";
-          right.setAttribute("aria-label", "添加 ID");
-          right.onclick = () => openAddAccount(false);
-        }
+      left.className = "nav-left circle";
+      const chev = el("span", "chev");
+      chev.innerHTML = CHEVRON_LEFT;
+      left.appendChild(chev);
+      left.setAttribute("aria-label", "返回");
+      left.onclick = () => setView("me");
+      setText($("nav-title"),
+        view === "device" ? "设备"
+        : view === "cert" ? "签名证书" : "Apple ID 证书");
+      if (view === "account") {
+        right.innerHTML = PLUS_ICON;
+        right.className = "nav-right";
+        right.setAttribute("aria-label", "添加 ID");
+        right.onclick = () => openAddAccount(false);
       }
     }
-    if (view === "me") refreshLog();
-    window.scrollTo(0, 0);
-  };
-  if (goingBack) {
-    views[view].classList.add("sub-exit");
-    setTimeout(apply, 240);
-  } else {
-    apply();
   }
+  if (view === "me") refreshLog();
+  if (window.scrollTo) window.scrollTo(0, viewScroll[view] || 0);
+  syncViewport();
 }
 
 $("me-device-row").addEventListener("click", () => setView("device"));
@@ -2842,9 +4083,16 @@ function updateLoginButton() {
     replacingAccount ? "重新验证账号" : "添加账号", "正在登录…");
 }
 function scrollFieldIntoView(field) {
-  /* 键盘弹起时表单不被遮：等键盘动画后滚到可见区 */
+  /* 键盘弹起不乱跳：只在字段真被键盘遮住时做最小位移，
+     不做居中平滑滚动。 */
   setTimeout(() => {
-    field.scrollIntoView({block: "center", behavior: "smooth"});
+    syncViewport();
+    if (!field.getBoundingClientRect) return;
+    const rect = field.getBoundingClientRect();
+    const visualHeight = window.visualViewport && window.visualViewport.height
+      ? window.visualViewport.height : window.innerHeight;
+    const covered = rect.bottom - (visualHeight - 16);
+    if (covered > 0 && window.scrollBy) window.scrollBy(0, covered);
   }, 320);
 }
 ["login-email", "login-password"].forEach((id) => {
@@ -2955,8 +4203,96 @@ $("import-pairing-input").addEventListener("change", async (event) => {
 
 $("nav-apps").addEventListener("click", () => setView("apps"));
 $("nav-me").addEventListener("click", () => setView("me"));
-$("tab-pending").addEventListener("click", () => { tab = "pending"; render(lastState); });
-$("tab-installed").addEventListener("click", () => { tab = "installed"; render(lastState); });
+$("tab-pending").addEventListener("click", () => setTab("pending"));
+$("tab-installed").addEventListener("click", () => setTab("installed"));
+
+/* 列表区左右滑动切页：方向锁定（横向才接管，纵向放行滚动；
+   长按移动>10px 自行取消；抽屉是独立层不冲突），跟手+下划线
+   同步，松手按距离/速度吸附，边缘橡皮筋。 */
+(function attachPagerSwipe() {
+  const viewport = $("pager-viewport");
+  if (!viewport || !viewport.addEventListener) return;
+  let startX = 0, startY = 0, baseTx = 0, lock = "", pointerId = null;
+  let lastX = 0, lastT = 0, velocity = 0;
+  viewport.addEventListener("pointerdown", (event) => {
+    if (event.isPrimary === false) return;
+    if (drawerOpen || sysAlertOpen) return;
+    startX = lastX = event.clientX;
+    startY = event.clientY;
+    lastT = Date.now();
+    velocity = 0;
+    lock = "";
+    pointerId = event.pointerId;
+    const m = pagerMetrics();
+    baseTx = -(tab === "installed" ? 1 : 0) * m.step;
+  });
+  viewport.addEventListener("pointermove", (event) => {
+    if (pointerId === null || event.pointerId !== pointerId) return;
+    const dx = event.clientX - startX;
+    const dy = event.clientY - startY;
+    if (!lock) {
+      if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+      lock = Math.abs(dx) > Math.abs(dy) * 1.15 ? "x" : "y";
+      if (lock === "x") {
+        pagerDragging = true;
+        const m = pagerMetrics();
+        m.track.classList.add("dragging");
+        $("tab-ink").classList.add("dragging");
+        try { viewport.setPointerCapture(pointerId); } catch (e) {}
+      }
+    }
+    if (lock !== "x") return;
+    event.preventDefault();
+    const now = Date.now();
+    if (now > lastT) {
+      velocity = (event.clientX - lastX) / (now - lastT);
+      lastX = event.clientX;
+      lastT = now;
+    }
+    const m = pagerMetrics();
+    let tx = baseTx + dx;
+    if (tx > 0) tx = tx * 0.35;
+    if (tx < -m.step) tx = -m.step + (tx + m.step) * 0.35;
+    m.track.style.transform = "translateX(" + tx + "px)";
+    const progress = m.step ? Math.max(0, Math.min(1, -tx / m.step)) : 0;
+    const ink = $("tab-ink");
+    const inkW = ink.offsetWidth || 0;
+    ink.style.transform =
+      "translateX(" + (progress * (inkW + 16)) + "px)";
+    const pendingCls = progress < 0.5 ? "sel" : "";
+    const installedCls = progress >= 0.5 ? "sel" : "";
+    if ($("tab-pending").className !== pendingCls) {
+      $("tab-pending").className = pendingCls;
+    }
+    if ($("tab-installed").className !== installedCls) {
+      $("tab-installed").className = installedCls;
+    }
+  });
+  const finish = (event) => {
+    if (pointerId === null || event.pointerId !== pointerId) return;
+    const wasX = lock === "x";
+    pointerId = null;
+    lock = "";
+    if (!wasX) return;
+    pagerDragging = false;
+    pagerSuppressClickUntil = Date.now() + 350;
+    const m = pagerMetrics();
+    m.track.classList.remove("dragging");
+    const dx = event.clientX - startX;
+    let index = tab === "installed" ? 1 : 0;
+    if (velocity < -0.45 || dx < -m.step * 0.18) index = 1;
+    else if (velocity > 0.45 || dx > m.step * 0.18) index = 0;
+    setTab(index === 1 ? "installed" : "pending");
+  };
+  viewport.addEventListener("pointerup", finish);
+  viewport.addEventListener("pointercancel", finish);
+  viewport.addEventListener("click", (event) => {
+    if (Date.now() < pagerSuppressClickUntil) {
+      event.stopPropagation();
+      event.preventDefault();
+    }
+  }, true);
+})();
 $("refresh-all").addEventListener("click", () => action({action: "refresh_all"}));
 $("cancel-button").addEventListener("click", () => action({action: "cancel"}));
 
@@ -2996,11 +4332,11 @@ $("log-row").addEventListener("click", async () => {
   const pre = $("log");
   if (!pre.classList.contains("hidden")) {
     pre.classList.add("hidden");
-    $("log-toggle").textContent = "›";
+    $("log-toggle").classList.remove("open");
     return;
   }
   pre.classList.remove("hidden");
-  $("log-toggle").textContent = "›";
+  $("log-toggle").classList.add("open");
   refreshLog();
 });
 
@@ -3008,7 +4344,7 @@ $("copy-log-row").addEventListener("click", async () => {
   const pre = $("log");
   if (pre.classList.contains("hidden")) {
     pre.classList.remove("hidden");
-    $("log-toggle").textContent = "›";
+    $("log-toggle").classList.add("open");
     await refreshLog();
   }
   const text = pre.textContent || "";

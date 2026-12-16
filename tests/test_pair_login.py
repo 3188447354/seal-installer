@@ -371,15 +371,15 @@ class WebEntryTest(unittest.TestCase):
             # wd PairingSettingsView：hero 状态卡文案
             "准备配对", "在这台 iPhone 上完成系统确认。",
             "待配对", "准备一份这台 iPhone 的配对文件。",
-            "已配对", "等待验证设备连接",
+            "已配对", "可启动 Wi-Fi 签名与续签",
             # 流程卡标题/进度/指南原文
             "在 iPhone 上配对", "使用电脑配对",
             "首次配对请连接 Wi‑Fi 并开启回环工具。",
             "开始设备配对", "电脑导出", "导入文件", "验证连接",
             "系统确认", "用数据线连接 iPhone 和电脑",
             "安装器仅支持 iOS 17.4 及以上。",
-            # 诊断卡与管理按钮
-            "设备连接诊断", "检查设备连接", "正在检查设备连接…",
+            # 检查按钮并入管理组，结果只显示一句
+            "检查设备连接", "正在检查设备连接…", "check-detail",
             "重新配对", "重新导入配对文件", "导出配对文件",
             "hero-card", "pair-progress", "wd-action outline",
             "border-radius:12px",
@@ -388,8 +388,85 @@ class WebEntryTest(unittest.TestCase):
         # 自创呈现已去掉：大绿字状态卡、配对步骤分组、常驻红字警告
         for gone in ("status-big", "配对步骤", "pair-steps",
                      "class=\"warn\"",
+                     # doctor 技术明细不上页面：无诊断卡/逐项行
+                     "设备连接诊断", "check-card", "check-lines",
+                     "check-line", "diag-head",
                      "不能直接配对，请导入配对文件"):
             self.assertNotIn(gone, page)
+
+
+
+class RowBorderTests(unittest.TestCase):
+    """分组卡内行只留分隔线：行带圆角时底/顶边框两端上弯成内框。"""
+
+    def test_rows_have_no_own_radius_or_frame(self):
+        page = (
+            Path(__file__).resolve().parent.parent
+            / "seal_installer" / "page.html"
+        ).read_text(encoding="utf-8")
+        for row in (".app-row {", ".group-row {", ".account-row {",
+                    ".meta-row {", ".phone-row {", ".cert-app-row {"):
+            block = page.split(row, 1)[1].split("}", 1)[0]
+            self.assertNotIn("border-radius", block, row)
+            self.assertNotIn("border:", block, row)
+            self.assertNotIn("background:", block, row)
+        # 分隔线左缩进、直的
+        self.assertIn(".group-row::after", page)
+        self.assertIn("left:56px", page)
+        self.assertIn(".app-row::after", page)
+        self.assertIn("left:74px", page)
+        # 卡片只外层一圈边
+        for card in (".list {", ".group {", ".account-card {",
+                     ".meta-card {", ".device-fields {", ".cert-card {"):
+            block = page.split(card, 1)[1].split("}", 1)[0]
+            self.assertIn("border:1px solid var(--line)", block, card)
+
+
+
+class UiPolishTests(unittest.TestCase):
+    """长按菜单/禁选中/左右分页/底栏胶囊/自适应标记。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.page = (Path(__file__).resolve().parent.parent
+                    / "seal_installer" / "page.html").read_text(
+            encoding="utf-8")
+
+    def test_no_text_selection_or_callout(self):
+        self.assertIn("-webkit-touch-callout:none", self.page)
+        self.assertIn('"selectstart"', self.page)
+        self.assertIn('"contextmenu"', self.page)
+        # 输入框除外
+        self.assertIn("input, textarea, pre.log", self.page)
+
+    def test_context_menu_ios_style_and_delete_only(self):
+        for marker in ("ctx-menu", "menu-scrim", "CTX_ICONS",
+                       "backdrop-filter:blur(32px)",
+                       "删除记录", "移除 IPA"):
+            self.assertIn(marker, self.page)
+        self.assertNotIn("查看详情", self.page)
+        self.assertNotIn("⊖", self.page)
+
+    def test_pager_swipe_and_tab_capsule(self):
+        for marker in ("pager-viewport", "pager-track", "list-pending",
+                       "list-installed", "attachPagerSwipe",
+                       "touch-action:pan-y", "tab-capsule",
+                       "view-crossfade"):
+            self.assertIn(marker, self.page)
+
+    def test_liquid_glass(self):
+        for marker in ("--glass-bg", "saturate(190%)",
+                       "inset 0 1px 0 var(--glass-hi)",
+                       "scale(.88,.92)", "@supports not",
+                       "prefers-color-scheme:dark"):
+            self.assertIn(marker, self.page)
+
+    def test_responsive_scaling(self):
+        for marker in ("--u:clamp(.94", "--pad-x:clamp(16px",
+                       "env(safe-area-inset-left)",
+                       "@media (max-width:389px)",
+                       "@media (min-width:420px)"):
+            self.assertIn(marker, self.page)
 
 
 if __name__ == "__main__":

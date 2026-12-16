@@ -140,7 +140,9 @@ class RegistryTest(unittest.TestCase):
             self.assertEqual(record2.id, record.id)
             self.assertEqual(record2.version, "2.4.0")
             # 装完 -> 已安装；删已安装只删登记
-            registry.mark_installed(record.id, expires=int(time.time()) + 86400)
+            registry.mark_installed(record.id, expires=int(time.time()) + 86400,
+                                   signed_id="com.example.demo.ABC1234567",
+                                   team_id="ABC1234567")
             self.assertEqual(len(registry.snapshot()["installed"]), 1)
             self.assertTrue(registry.delete(record.id, "installed"))
             self.assertEqual(len(registry.snapshot()["installed"]), 0)
@@ -459,6 +461,73 @@ class DrawerSnapshotTest(unittest.TestCase):
         # 底部栏只有应用/我的，无源页
         self.assertNotIn("nav-sources", page)
         self.assertNotIn(">源<", page)
+
+
+class InstalledProofTest(unittest.TestCase):
+    """还没有安装的不要出现在已安装：无签名身份不算装成功。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_seal_pending_only_until_signed(self):
+        registry = AppRegistry(self.dir)
+        registry.ensure_seal_official(version="1.1.6", size=100)
+        snap = registry.snapshot()
+        self.assertEqual([a["id"] for a in snap["pending"]], ["seal-official"])
+        self.assertEqual(snap["installed"], [])
+        # 保险库记录残缺：只有 installed_at 没签名身份，不误登记
+        registry.ensure_seal_official(
+            version="1.1.6", installed_at=1700000000, expires=1700604800)
+        snap = registry.snapshot()
+        self.assertEqual(snap["installed"], [])
+        self.assertEqual([a["id"] for a in snap["pending"]], ["seal-official"])
+        # 真正签名安装成功（带签名身份）才进已安装
+        registry.ensure_seal_official(
+            version="1.1.6", installed_at=1700000000, expires=1700604800,
+            signed_id="com.mjorb.seal.ABC1234567", team_id="ABC1234567")
+        snap = registry.snapshot()
+        self.assertEqual([a["id"] for a in snap["installed"]], ["seal-official"])
+
+    def test_old_misregistered_record_heals_on_load(self):
+        registry = AppRegistry(self.dir)
+        registry.ensure_seal_official(version="1.1.6", size=100)
+        # 手工写一份旧误登记数据：installed_at 有、signed_id 空
+        data = json.loads((self.dir / "apps.json").read_text())
+        data["apps"][0]["installed_at"] = 1700000000
+        data["apps"][0]["expires"] = 1700604800
+        data["apps"][0]["installed_version"] = "1.1.6"
+        (self.dir / "apps.json").write_text(json.dumps(data))
+        healed = AppRegistry(self.dir)
+        snap = healed.snapshot()
+        self.assertEqual(snap["installed"], [])
+        self.assertEqual([a["id"] for a in snap["pending"]], ["seal-official"])
+        # 落盘也已清理，待安装包保留
+        data = json.loads((self.dir / "apps.json").read_text())
+        self.assertEqual(data["apps"][0]["installed_at"], 0)
+        self.assertEqual(data["apps"][0]["expires"], 0)
+
+    def test_upload_pending_not_installed_and_refresh_guard(self):
+        registry = AppRegistry(self.dir)
+        src = make_ipa(self.dir / "demo.ipa")
+        temp = self.dir / "up.tmp"
+        temp.write_bytes(src.read_bytes())
+        record = registry.add_upload(temp, inspect_upload(src))
+        snap = registry.snapshot()
+        self.assertEqual(snap["installed"], [])
+        self.assertEqual(len(snap["pending"]), 1)
+        service = object.__new__(AppService)
+        service.registry = registry
+        self.assertIsNone(service.prepare(record.id, "refresh"))
+        registry.mark_installed(
+            record.id, signed_id="com.example.demo.ABC1234567",
+            team_id="ABC1234567", expires=int(time.time()) + 86400)
+        snap = registry.snapshot()
+        self.assertEqual([a["id"] for a in snap["installed"]], [record.id])
+        self.assertIsNotNone(service.prepare(record.id, "refresh"))
 
 
 if __name__ == "__main__":

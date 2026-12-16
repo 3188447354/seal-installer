@@ -4,7 +4,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from seal_installer.doctor import parse_ifconfig, render, run_doctor
+from seal_installer.doctor import (
+    CheckResult, parse_ifconfig, render, run_doctor, summary_sentence,
+)
 from seal_installer.state import StateStore, redact
 
 IFCONFIG_SAMPLE = """lo0: flags=8049<UP,LOOPBACK,RUNNING,MULTICAST> mtu 16384
@@ -19,6 +21,26 @@ en2: flags=8963<UP,BROADCAST,SMART,RUNNING,PROMISC,SIMPLEX,MULTICAST> mtu 1500
 class DoctorTests(unittest.TestCase):
     def test_parse_ifconfig(self):
         self.assertEqual(parse_ifconfig(IFCONFIG_SAMPLE), {"en0": "192.168.1.23"})
+
+    def test_summary_sentence_one_line_no_tech_detail(self):
+        results = [
+            CheckResult("宿主", "ok", "a-Shell / a-Shell mini"),
+            CheckResult("Wi-Fi", "fail", "en0 192.168.1.23", "连接 Wi-Fi"),
+            CheckResult("回环 VPN", "fail", "10.7.0.1 没有回环响应", "打开回环"),
+            CheckResult("设备配对服务", "warn", "10.7.0.1:49152 未响应", "重启"),
+        ]
+        line = summary_sentence(results)
+        self.assertEqual(line, "未连接 Wi-Fi，请连接 Wi-Fi 后重试。")
+        for tech in ("en0", "192.168", "10.7.0.1", "49152", "***IP***"):
+            self.assertNotIn(tech, line)
+
+    def test_summary_sentence_warn_and_ok(self):
+        self.assertIsNone(summary_sentence(
+            [CheckResult("Wi-Fi", "ok", "en0 192.168.1.23")]))
+        self.assertEqual(
+            summary_sentence([CheckResult(
+                "设备配对服务", "warn", "10.7.0.1:49152 未响应", "重启")]),
+            "设备配对服务未响应，请重启 iPhone 后重试。")
 
     def test_offline_doctor_renders(self):
         results = run_doctor(offline=True)

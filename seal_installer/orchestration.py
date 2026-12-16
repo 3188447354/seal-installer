@@ -24,7 +24,7 @@ from urllib.parse import urlparse
 
 from . import accounts as accounts_mod
 from . import bootstrap_package, secret_store
-from .doctor import has_failure, render, run_doctor
+from .doctor import has_failure, run_doctor, summary_sentence
 from .identity import mapped_bundle_id, seal_bundle_id, validate_bundle_id
 from .manifest import (
     ManifestError,
@@ -605,21 +605,22 @@ class VendorCore:
 
     def doctor(self, ctx: Context) -> None:
         results = run_doctor(offline=ctx.config.offline_doctor)
+        # 技术明细（宿主/Python/接口/IP/端口）只进诊断日志，不上页面。
         for result in results:
-            ctx.event(
-                "doctor",
-                "info",
-                f"{result.name}：{result.detail}"
-                + (f"（{result.fix}）" if result.fix and result.status != "ok" else ""),
+            _log(
+                f"[doctor] {result.status} {result.name}：{result.detail}"
+                + (f"（{result.fix}）"
+                   if result.fix and result.status != "ok" else "")
             )
+        summary = summary_sentence(results)
+        if ctx.mode == "check":
+            # 检查设备连接：页面只收到一句结果，不算流程失败。
+            ctx.event("doctor", "info", summary or "设备连接正常。")
+            return
         if has_failure(results):
-            if ctx.mode == "check":
-                # 检查设备连接：结果逐项已发给页面，不算流程失败。
-                ctx.event("doctor", "info", "有项目未通过。")
-                return
             raise StepError(
                 "doctor",
-                "环境检查未通过：\n" + render(results),
+                summary or "设备连接未通过，请检查后重试。",
             )
 
     # -- pair ------------------------------------------------------------

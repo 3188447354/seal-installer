@@ -261,3 +261,30 @@ def render(results: list[CheckResult]) -> str:
 
 def has_failure(results: list[CheckResult]) -> bool:
     return any(result.status == "fail" for result in results)
+
+
+#: 页面只显示一句原因+下一步（技术明细只进诊断日志）：
+#: 按检查项映射成用户能照做的话，不带接口名/IP/端口/版本号。
+_SUMMARY = {
+    "宿主": "请在 a-Shell mini 里运行安装器后重试。",
+    "Python": "运行环境版本过低，请更新 a-Shell mini 后重试。",
+    "cryptography": "运行环境缺少签名组件，请更新 a-Shell mini 后重试。",
+    "存储": "存储空间不足或不可写，请清理空间后重试。",
+    "Wi-Fi": "未连接 Wi-Fi，请连接 Wi-Fi 后重试。",
+    "回环 VPN": "回环隧道未连接，请开启回环工具后重试。",
+    "设备配对服务": "设备配对服务未响应，请重启 iPhone 后重试。",
+}
+
+
+def summary_sentence(results: list[CheckResult]) -> str | None:
+    """首个未通过项的一句原因+下一步；全过返回 None。
+
+    fail 优先于 warn；同级按检查顺序（Wi-Fi 在回环之前，
+    先报更靠前的前提）。
+    """
+    for status in ("fail", "warn"):
+        for result in results:
+            if result.status == status:
+                return _SUMMARY.get(
+                    result.name, "设备连接未通过，请检查后重试。")
+    return None

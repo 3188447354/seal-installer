@@ -2,8 +2,10 @@
 
 登记表存 state_dir/apps.json（StateStore 原子写 0600），上传的 IPA
 存 state_dir/apps/<id>.ipa。记录同时带待安装与已安装信息：一个应用
-可以既在待安装（有包可装/更新）又在已安装（装过且未过期记录），
-与原生 Seal 列表一致。秘密不进登记表（只有名字/版本/包名/大小/
+已安装只放真正签名安装成功过的：installed_at 与签名身份
+signed_id 必须同时有（signed_id 只在安装成功/保险库安装记录
+同步时写入），只有 installed_at 的旧误登记加载时自愈清理，
+待安装包不会因此冒进已安装。秘密不进登记表（只有名字/版本/包名/大小/
 时间/到期/签名身份；签名身份含 TeamID，只在本机页面显示时脱敏处理
 由 web 层负责，登记表本身是本机 0600 文件）。
 """
@@ -78,7 +80,8 @@ class AppRecord:
 
     @property
     def installed(self) -> bool:
-        return bool(self.installed_at)
+        # 真正签名安装成功过才算：时间 + 签名身份缺一不可。
+        return bool(self.installed_at and self.signed_id)
 
     def public(self, *, drawer: bool = False) -> dict:
         """给页面的字段。
@@ -427,6 +430,7 @@ class AppRegistry:
         self._load()
 
     def _load(self) -> None:
+        healed = False
         try:
             data = self._store.load()
         except Exception:
@@ -439,7 +443,19 @@ class AppRegistry:
                 record = AppRecord(**fields)
             except TypeError:
                 continue
+            if record.installed_at and not record.signed_id:
+                # 旧误登记自愈：没签名身份=没真正装成功过，清掉
+                # 已安装痕迹，只保留待安装包本身。
+                record.installed_at = 0
+                record.expires = 0
+                record.installed_version = ""
+                healed = True
             self._records[record.id] = record
+        if healed:
+            try:
+                self._save_locked()
+            except Exception:
+                pass
 
     def _save_locked(self) -> None:
         self._store.save(
@@ -482,13 +498,15 @@ class AppRegistry:
                 record.version = version
             if size:
                 record.size = int(size)
-            if installed_at and installed_at >= record.installed_at:
-                record.installed_at = int(installed_at)
-                record.installed_version = version or record.installed_version
-            if expires:
-                record.expires = int(expires)
             if signed_id:
                 record.signed_id = signed_id
+            # 没有签名身份不认已安装（保险库记录残缺时不误登记）
+            if (installed_at and record.signed_id
+                    and installed_at >= record.installed_at):
+                record.installed_at = int(installed_at)
+                record.installed_version = version or record.installed_version
+                if expires:
+                    record.expires = int(expires)
             if team_id:
                 record.team_id = team_id
             if cert_serial:

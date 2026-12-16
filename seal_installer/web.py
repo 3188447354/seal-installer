@@ -1822,6 +1822,8 @@ class AppService:
         record = self.registry.get(app_id)
         if record is None:
             return None
+        if mode == "refresh" and not record.installed:
+            return None  # 没真正装成功过的不能续签，更不能续签出已安装
         if record.is_seal:
             return record
         # 续签沿用已装自定义图标：把图标文件路径挂到记录上给编排层

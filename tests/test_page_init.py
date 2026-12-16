@@ -20,17 +20,38 @@ const snapshot = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
 
 function makeEl(tag) {
   const el = {
-    tagName: (tag || "div").toUpperCase(), children: [], style: {},
+    tagName: (tag || "div").toUpperCase(), children: [],
+    style: {setProperty(k, v) { this[k] = v; }},
     dataset: {}, listeners: {}, value: "", textContent: "",
     className: "", disabled: false, offsetWidth: 100, files: [],
     _classes: new Set(),
-    appendChild(c) { this.children.push(c); return c; },
+    appendChild(c) {
+      const at = this.children.indexOf(c);
+      if (at >= 0) this.children.splice(at, 1);
+      this.children.push(c); return c;
+    },
+    insertBefore(c, ref) {
+      const at = this.children.indexOf(c);
+      if (at >= 0) this.children.splice(at, 1);
+      const refAt = ref ? this.children.indexOf(ref) : -1;
+      if (refAt >= 0) this.children.splice(refAt, 0, c);
+      else this.children.push(c);
+      return c;
+    },
+    removeChild(c) {
+      const at = this.children.indexOf(c);
+      if (at < 0) throw new Error("not a child");
+      this.children.splice(at, 1); return c;
+    },
     replaceChildren(...cs) { this.children = cs; },
     addEventListener(name, fn) {
       (this.listeners[name] = this.listeners[name] || []).push(fn);
     },
     setAttribute() {}, getAttribute() { return null; },
-    querySelector() { return makeEl(); },
+    querySelector(sel) {
+      if (!this._qs) this._qs = {};
+      return this._qs[sel] || (this._qs[sel] = makeEl());
+    },
     getBoundingClientRect() {
       return {width: 100, height: 50, left: 0, bottom: 50, top: 0};
     },
@@ -57,12 +78,16 @@ global.document = {
   getElementById: (id) => byId[id] || (byId[id] = makeEl()),
   createElement: (tag) => makeEl(tag),
   createTextNode: (t) => ({textContent: t}),
-  body: makeEl("body"), hidden: false,
+  body: makeEl("body"), documentElement: makeEl("html"),
+  hidden: false,
   addEventListener() {},
+  querySelector() { return makeEl(); },
 };
 global.window = {
-  addEventListener() {}, scrollTo() {},
+  addEventListener() {}, scrollTo() {}, scrollBy() {}, scrollY: 0,
   innerWidth: 430, innerHeight: 932,
+  visualViewport: {width: 430, height: 932, offsetTop: 0,
+                   addEventListener() {}},
   getSelection: () => ({removeAllRanges() {}, addRange() {}}),
 };
 global.location = {search: "?code=test", hash: ""};
@@ -82,12 +107,15 @@ eval(js);
   const out = {
     countPending: String(byId["count-pending"].textContent),
     countInstalled: String(byId["count-installed"].textContent),
-    listRows: byId["app-list"].children.length,
-    listTitle: byId["list-title"].textContent,
+    listRows: byId["list-installed"].children.length,
+    listTitle: byId["tab-installed"].className,
   };
+  const installedRow = byId["list-installed"].children[0];
   byId["tab-pending"].fire("click", {});
-  out.titleAfterTab = byId["list-title"].textContent;
-  out.rowsAfterTab = byId["app-list"].children.length;
+  out.titleAfterTab = byId["tab-pending"].className;
+  out.rowsAfterTab = byId["list-pending"].children.length;
+  out.rowReused = byId["list-installed"].children[0] === installedRow;
+  out.bodyLocked = document.body._classes.has("overlay-locked");
   byId["nav-me"].fire("click", {});
   out.meShown = !byId["view-me"]._classes.has("hidden");
   out.appsHidden = byId["view-apps"]._classes.has("hidden");
@@ -153,13 +181,49 @@ class PageInitTest(unittest.TestCase):
         out = self.run_page(OLD_SNAPSHOT)
         self.assertEqual(out["countPending"], "2")
         self.assertEqual(out["countInstalled"], "1")
-        self.assertEqual(out["listTitle"], "已安装应用")
+        self.assertEqual(out["listTitle"], "sel")
         self.assertEqual(out["listRows"], 1)
-        self.assertEqual(out["titleAfterTab"], "待安装应用")
+        self.assertEqual(out["titleAfterTab"], "sel")
         self.assertEqual(out["rowsAfterTab"], 2)
+        self.assertTrue(out["rowReused"])
+        self.assertFalse(out["bodyLocked"])
         self.assertTrue(out["meShown"])
         self.assertTrue(out["appsHidden"])
         self.assertTrue(out["uploadChangeBound"])
+
+    def test_subdrawer_fixed_page_and_adaptation_markers(self):
+        page = (ROOT / "seal_installer" / "page.html").read_text(
+            encoding="utf-8")
+        for marker in (
+            # 二级抽屉：六类参数全部二级层
+            "subdrawer", "sub-scrim", "openSubDrawer", "closeSubDrawer",
+            "openNameSubDrawer", "openBundleSubDrawer",
+            "openMemorySubDrawer", "openListSubDrawer",
+            "openIconSubDrawer", "pickSignAccount",
+            # 页面固定
+            "overlay-locked", "lockPage", "unlockPage", "overlayLocks",
+            # 防跳动：原地更新 + transform/opacity
+            "buildAppRow", "dataset.rowKey", "scaleX(",
+            "reserve-hidden",
+            # 抽屉完整/定档/配对一屏
+            'data-tier="pair"', "pair-fit", "--drawer-h",
+            "--subdrawer-h",
+            # 全面适配
+            "visualViewport", "--stable-height", "--keyboard-inset",
+            "orientation:landscape", "max-height:560px",
+            "prefers-color-scheme:dark", "safe-area-inset",
+            # 图标居中 + 页签对齐
+            "plus-icon", "chev-icon", "tab-label",
+            "font-variant-numeric:tabular-nums", "width:2ch",
+            "align-items:baseline",
+        ):
+            self.assertIn(marker, page)
+        # 动画不改布局：无 width 过渡、无 fill.style.width
+        self.assertNotIn("transition:width", page)
+        self.assertNotIn("fill.style.width", page)
+        # 字形图标已全部换成居中 SVG
+        for glyph in ("›", "✓", "···", "⇅", "ⓘ", "◉", "↻"):
+            self.assertNotIn(glyph, page)
 
     def test_broken_snapshot_does_not_kill_page(self):
         out = self.run_page(BROKEN_SNAPSHOT)
