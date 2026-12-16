@@ -461,7 +461,7 @@ class GuideServer:
     @property
     def url(self) -> str:
         """一次性引导地址；只应交给内置浏览器，不写日志。"""
-        return f"http://{HOST}:{self.port}/#{self._bootstrap_code}"
+        return f"http://{HOST}:{self.port}/?code={self._bootstrap_code}"
 
     @property
     def origin(self) -> str:

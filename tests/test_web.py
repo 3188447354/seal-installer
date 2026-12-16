@@ -60,7 +60,7 @@ class Client:
         return result
 
     def bootstrap(self, url):
-        code = urlsplit(url).fragment
+        code = urlsplit(url).query.split("=", 1)[1]
         status, headers, body = self.request("GET", "/")
         assert status == 200, status
         status, _h, payload = self.request(
@@ -132,7 +132,7 @@ class GuideServerTests(unittest.TestCase):
         replay = Client(server.port)
         status, _h, _b = replay.request(
             "POST", "/api/bootstrap",
-            body={"code": urlsplit(server.url).fragment},
+            body={"code": urlsplit(server.url).query.split("=", 1)[1]},
             headers={"X-Seal-Request": "1"},
         )
         self.assertEqual(status, 403)

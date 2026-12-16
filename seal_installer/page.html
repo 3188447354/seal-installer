@@ -493,7 +493,7 @@ document.addEventListener("visibilitychange", () => {
 
 
 async function bootstrapSession() {
-  const code = location.hash.replace(/^#/, "");
+  const code = new URLSearchParams(location.search).get("code") || location.hash.replace(/^#/, "");
   if (!code) return;
   try {
     const response = await fetch("/api/bootstrap", {
