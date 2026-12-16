@@ -146,6 +146,7 @@ class AccountRegistry:
                 or self.has_key(email),
                 # 签名抽屉换账号时默认 Bundle ID 随 TeamID 更新要用
                 "team_id": str(account.get("team_id") or ""),
+                "team_name": str(account.get("team_name") or ""),
             })
         return result
 

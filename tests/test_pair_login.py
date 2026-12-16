@@ -362,6 +362,35 @@ class WebEntryTest(unittest.TestCase):
         wait_for(lambda: server.bridge.phase == "done")
         self.assertEqual(calls, [("pair", True)])
 
+    def test_page_device_wd_markers(self):
+        page = (
+            Path(__file__).resolve().parent.parent
+            / "seal_installer" / "page.html"
+        ).read_text(encoding="utf-8")
+        for marker in (
+            # wd PairingSettingsView：hero 状态卡文案
+            "准备配对", "在这台 iPhone 上完成系统确认。",
+            "待配对", "准备一份这台 iPhone 的配对文件。",
+            "已配对", "等待验证设备连接",
+            # 流程卡标题/进度/指南原文
+            "在 iPhone 上配对", "使用电脑配对",
+            "首次配对请连接 Wi‑Fi 并开启回环工具。",
+            "开始设备配对", "电脑导出", "导入文件", "验证连接",
+            "系统确认", "用数据线连接 iPhone 和电脑",
+            "安装器仅支持 iOS 17.4 及以上。",
+            # 诊断卡与管理按钮
+            "设备连接诊断", "检查设备连接", "正在检查设备连接…",
+            "重新配对", "重新导入配对文件", "导出配对文件",
+            "hero-card", "pair-progress", "wd-action outline",
+            "border-radius:12px",
+        ):
+            self.assertIn(marker, page)
+        # 自创呈现已去掉：大绿字状态卡、配对步骤分组、常驻红字警告
+        for gone in ("status-big", "配对步骤", "pair-steps",
+                     "class=\"warn\"",
+                     "不能直接配对，请导入配对文件"):
+            self.assertNotIn(gone, page)
+
 
 if __name__ == "__main__":
     unittest.main()

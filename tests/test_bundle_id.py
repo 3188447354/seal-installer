@@ -285,9 +285,9 @@ class WebBundleIDTest(unittest.TestCase):
             / "seal_installer" / "page.html"
         ).read_text(encoding="utf-8")
         for marker in ("签名安装", "openSignDrawer", "pickSignAccount",
-                       "signBundleTouched", "清空恢复默认",
-                       "登录后自动追加 TeamID"):
+                       "signBundleTouched", "meta-row input.meta-input"):
             self.assertIn(marker, page)
+        self.assertNotIn("清空恢复默认", page)
 
 
 if __name__ == "__main__":

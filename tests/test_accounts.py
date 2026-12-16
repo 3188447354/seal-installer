@@ -165,14 +165,35 @@ class WebAccountActionTest(unittest.TestCase):
             self.assertEqual(account["email"], "a@example.com")
             self.assertEqual(len(account["accounts"]), 1)
 
+    def test_snapshot_backfills_team_from_installer_record(self):
+        """单独登录旧版不写 Team：快照从安装记录 main_id 反推回填，
+        签名抽屉默认 Bundle ID 才能追加 TeamID。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = FakeVault()
+            service = AppService(
+                SimpleNamespace(state_dir=Path(tmp)), vault)
+            service.accounts.upsert("a@example.com")
+            secret_store.vault_set_json(
+                vault, secret_store.INSTALLER_RECORD,
+                {"main_id": "com.mjorb.seal.CT8QZ7352B",
+                 "signing_email": "a@example.com"})
+            extra = service.snapshot_extra()
+            self.assertEqual(
+                extra["account"]["accounts"][0]["team_id"], "CT8QZ7352B")
+            self.assertEqual(
+                service.accounts.get("a@example.com")["team_id"],
+                "CT8QZ7352B")
+
     def test_page_account_list_markers(self):
         page = (
             Path(__file__).resolve().parent.parent
             / "seal_installer" / "page.html"
         ).read_text(encoding="utf-8")
         for marker in (
-            "已添加账号", "登录", "重新验证", "select_account",
-            "delete_account", "当前账号", "无法再续签", "signing_email",
+            "Apple ID 证书", "添加账号", "重新验证", "select_account",
+            "delete_account", "还没有 Apple ID", "名称未记录",
+            "已签名", "view-addaccount", "navbar", "无法再续签",
+            "signing_email",
             # wd 长按菜单 + 删除系统弹窗 + 表单聚焦/禁用
             "复制邮箱", "重新验证 Apple ID", "删除 Apple ID？",
             "confirmDeleteAccount", "attachLongPress",

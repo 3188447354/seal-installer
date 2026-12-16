@@ -703,6 +703,8 @@ class VendorCore:
             if target:
                 ctx.target_email = target
             if not ctx.force_login and self._resume_session(ctx):
+                if ctx.mode == "login":
+                    self._capture_team(ctx)
                 return
             email = (
                 ctx.preset_email
@@ -723,7 +725,26 @@ class VendorCore:
                 self._fresh_login(ctx, ctx.email, password)
             finally:
                 ctx.password = None
+            if ctx.mode == "login":
+                self._capture_team(ctx)
                 password = ""
+
+    def _capture_team(self, ctx: Context) -> None:
+        """单独登录后顺带取 Team 写登记：不取的话签名抽屉默认
+        Bundle ID 没 TeamID 可追加。取不到不让登录失败。"""
+        try:
+            from .vendor.baristore.apple import portal as portal_mod
+
+            portal = portal_mod.Portal(ctx.gs, ctx.account)
+            team = self._select_team(ctx, portal)
+            ctx.team = team
+            self._registry(ctx).update_meta(
+                ctx.email,
+                team_id=str(getattr(team, "id", "") or ""),
+                team_name=str(getattr(team, "name", "") or ""),
+            )
+        except Exception as exc:
+            _log("login: capture team failed: %s" % _redact_text(str(exc)))
 
     def _resume_session(self, ctx: Context) -> bool:
         """用保险库里的会话续登；会话被 Apple 拒绝时返回 False 走密码登录。"""

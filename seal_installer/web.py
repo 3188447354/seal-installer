@@ -1416,6 +1416,40 @@ class AppService:
         except Exception:
             pass
 
+    def _backfill_team_ids(self, apps_snapshot: dict) -> None:
+        record = self._installer_record()
+        derived: dict[str, str] = {}
+        main_id = str(record.get("main_id") or "")
+        prefix = "com.mjorb.seal."
+        if main_id.startswith(prefix) and len(main_id) > len(prefix):
+            owner = str(record.get("signing_email") or "") or \
+                self.accounts.current_email()
+            if owner:
+                derived[owner.lower()] = main_id[len(prefix):]
+        for item in apps_snapshot.get("installed", []):
+            signed = str(item.get("signed_id") or "")
+            bundle = str(item.get("bundle_id") or "")
+            owner = str(item.get("signing_email") or "")
+            if owner and bundle and signed.startswith(bundle + "."):
+                derived.setdefault(owner.lower(), signed[len(bundle) + 1:])
+        for account in self.accounts.accounts():
+            email = str(account.get("email") or "")
+            if email and not account.get("team_id"):
+                team = derived.get(email.lower(), "")
+                if team and "." not in team:
+                    self.accounts.update_meta(email, team_id=team)
+
+    def _accounts_snapshot(self, apps_snapshot: dict) -> list[dict]:
+        counts: dict[str, int] = {}
+        for item in apps_snapshot.get("installed", []):
+            owner = str(item.get("signing_email") or "").lower()
+            if owner:
+                counts[owner] = counts.get(owner, 0) + 1
+        result = self.accounts.public()
+        for item in result:
+            item["signed_count"] = counts.get(item["email"].lower(), 0)
+        return result
+
     def snapshot_extra(self) -> dict:
         from . import secret_store
 
@@ -1442,6 +1476,13 @@ class AppService:
         # com.mjorb.seal.<TeamID>），切换账号默认随之变化；同一账号
         # 已登记的签名身份（含自定义）优先。Team 未知只给原 ID，
         # 页面提示登录后自动追加。
+        # Team 回填：单独登录（login-only）旧版不写 Team，账号登记里
+        # team_id 为空时默认 Bundle ID 就没追加后缀。从安装记录
+        # main_id（com.mjorb.seal.<TeamID>）和已装应用签名身份后缀
+        # 反推并回写登记，之后抽屉默认值正常追加。
+        self._backfill_team_ids(apps_snapshot)
+        current = self.accounts.current() or {}
+        email = str(current.get("email") or "")
         team_id = str(current.get("team_id") or "")
         for item in apps_snapshot["pending"]:
             record = self.registry.get(item["id"])
@@ -1472,7 +1513,7 @@ class AppService:
                 "key_ready": bool(email) and self.accounts.has_key(email),
                 "cert_ready": bool(current.get("cert_serial"))
                 or (bool(email) and self.accounts.has_key(email)),
-                "accounts": self.accounts.public(),
+                "accounts": self._accounts_snapshot(apps_snapshot),
             },
         }
 
