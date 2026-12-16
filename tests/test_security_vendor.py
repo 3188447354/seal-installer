@@ -24,6 +24,28 @@ class LogRedactionTests(unittest.TestCase):
         self.assertNotIn("key=secret", out)
 
 
+class LogClearTests(unittest.TestCase):
+    def test_clear_deletes_file_and_recent_then_recreates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {"SEAL_INSTALLER_HOME": tmp, "SEAL_INSTALLER_DEV": "1"}
+            with mock.patch.dict(os.environ, env, clear=False):
+                # 先关掉先前测试留下的旧句柄，否则行会写进旧路径
+                vendor_log.clear()
+                vendor_log.line("before clear")
+                log_path = Path(tmp) / "installer.log"
+                self.assertTrue(log_path.exists())
+                self.assertTrue(any("before clear" in line
+                                    for line in vendor_log.recent()))
+                self.assertTrue(vendor_log.clear())
+                self.assertFalse(log_path.exists())
+                self.assertEqual(vendor_log.recent(), [])
+                vendor_log.line("after clear")
+                text = log_path.read_text(encoding="utf-8")
+                self.assertIn("after clear", text)
+                self.assertNotIn("before clear", text)
+                vendor_log.clear()
+
+
 class StateHardeningTests(unittest.TestCase):
     def test_write_private_permissions_and_no_temp_left(self):
         with tempfile.TemporaryDirectory() as tmp:

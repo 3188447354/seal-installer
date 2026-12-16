@@ -6,13 +6,15 @@ from __future__ import annotations
 import http.client
 import json
 import re
+import tempfile
 import threading
 import time
 import unittest
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from seal_installer.orchestration import CancelledError, Event
-from seal_installer.web import GuideServer
+from seal_installer.web import GuideServer, clear_log_files
 
 
 def wait_for(predicate, timeout=5.0):
@@ -100,9 +102,10 @@ class GuideServerTests(unittest.TestCase):
         for server in self.servers:
             server.stop()
 
-    def make_server(self, runner, log_provider=None):
+    def make_server(self, runner, log_provider=None, log_clearer=None):
         server = GuideServer(
-            runner, "install", log_provider=log_provider or (lambda: [])
+            runner, "install", log_provider=log_provider or (lambda: []),
+            log_clearer=log_clearer,
         ).start()
         self.servers.append(server)
         client = Client(server.port)
@@ -296,6 +299,43 @@ class GuideServerTests(unittest.TestCase):
             lambda: client.state()["phase"] == "cancelled" and client.state()
         )
         self.assertIsNone(state["question"])
+
+    def test_clear_log_requires_confirm_and_calls_clearer(self):
+        calls = []
+        server, client = self.make_server(
+            lambda mode, cb, cancelled: {},
+            log_clearer=lambda: calls.append(1) or True,
+        )
+        client.bootstrap(server.url)
+        status, _ = client.action({"action": "clear_log"})
+        self.assertEqual(status, 400)
+        self.assertEqual(calls, [])
+        status, _ = client.action(
+            {"action": "clear_log", "confirmed": True})
+        self.assertEqual(status, 200)
+        self.assertEqual(calls, [1])
+
+    def test_clear_log_failure_reported(self):
+        server, client = self.make_server(
+            lambda mode, cb, cancelled: {},
+            log_clearer=lambda: False,
+        )
+        client.bootstrap(server.url)
+        status, data = client.action(
+            {"action": "clear_log", "confirmed": True})
+        self.assertEqual(status, 500)
+        self.assertIn("清空日志失败", data["error"])
+
+    def test_clear_log_files_deletes_both_locations(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base / "installer.log").write_text("old\n")
+            (base / "logs").mkdir()
+            (base / "logs" / "installer.log").write_text("older\n")
+            self.assertTrue(clear_log_files(
+                base, vendor_clear=lambda: True))
+            self.assertFalse((base / "installer.log").exists())
+            self.assertFalse((base / "logs" / "installer.log").exists())
 
     def test_quit_stops_server(self):
         server, client = self.make_server(lambda mode, cb, cancelled: {})

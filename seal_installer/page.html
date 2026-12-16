@@ -1601,6 +1601,7 @@
     margin:0; }
   #log-drawer .drawer-foot { display:flex; flex-direction:row; gap:10px; }
   #log-drawer .drawer-foot .big { flex:1 1 0; width:auto; min-width:0; }
+  #log-drawer #clear-log-button { color:var(--bad); border-color:var(--bad); }
 </style>
 </head>
 <body>
@@ -1783,6 +1784,7 @@
   <pre class="log" id="log"></pre>
   <div class="drawer-foot">
     <button class="big" id="copy-log-button" type="button">复制日志</button>
+    <button class="big outline" id="clear-log-button" type="button">清空日志</button>
     <button class="big outline" id="log-close-button" type="button">关闭</button>
   </div>
 </div>
@@ -4917,6 +4919,30 @@ $("copy-log-button").addEventListener("click", async () => {
   const button = $("copy-log-button");
   button.textContent = copied ? "已复制" : "请长按日志复制";
   setTimeout(() => { button.textContent = "复制日志"; }, 1800);
+});
+
+$("clear-log-button").addEventListener("click", () => {
+  showAlert({
+    title: "清空诊断日志？",
+    message: "清空后无法恢复。",
+    buttons: [
+      {label: "取消", role: "cancel"},
+      {label: "清空", role: "destructive", onClick: async () => {
+        const button = $("clear-log-button");
+        button.disabled = true;
+        const result = await action(
+          {action: "clear_log", confirmed: true});
+        button.disabled = false;
+        if (result.status === 200) {
+          $("log").textContent = "";
+          await refreshLog();
+          toast("日志已清空");
+        } else {
+          await refreshLog();
+        }
+      }}
+    ]
+  });
 });
 
 async function refreshList() {

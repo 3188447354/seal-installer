@@ -51,7 +51,7 @@ ALLOWED_ACTIONS = frozenset({
     "install_app", "refresh_app", "refresh_all", "delete_app",
     "pair_only", "login_only", "check_connection",
     "select_account", "delete_account", "set_tab",
-    "set_remember_passphrase", "refresh_list",
+    "set_remember_passphrase", "refresh_list", "clear_log",
 })
 RUN_MODES = ("install", "refresh", "pair", "login", "check")
 COOKIE_NAME = "seal_session"
@@ -544,6 +544,30 @@ def default_log_lines(state_dir: Path | None = None) -> list[str]:
     return [redact_text(line)[:500] for line in lines[-MAX_LOG_LINES:]]
 
 
+def clear_log_files(state_dir: Path | None = None, vendor_clear=None) -> bool:
+    """真删诊断日志：内存尾巴 + installer.log + 旧 logs/installer.log。
+
+    vendor_clear 清内存与 vendor 状态目录的日志文件（句柄先关再删，
+    见 vendor log.clear）；state_dir 下两个已知位置再逐个删，删不掉
+    返回 False，页面刷新后仍显示磁盘上真实剩下的内容。"""
+    if vendor_clear is None:
+        from .vendor.baristore.log import clear as vendor_clear
+    ok = bool(vendor_clear())
+    base = state_dir
+    if base is None:
+        from .vendor.baristore import state as vendor_state
+
+        base = Path(vendor_state.home())
+    for name in ("installer.log", "logs/installer.log"):
+        try:
+            (base / name).unlink()
+        except FileNotFoundError:
+            pass
+        except OSError:
+            ok = False
+    return ok
+
+
 def default_opener(url: str) -> bool:
     """在 a-Shell 内置浏览器打开页面；开发机退回系统浏览器。"""
     if os.environ.get("TERM_PROGRAM") == "a-Shell":
@@ -575,6 +599,7 @@ class GuideServer:
         mode: str = "install",
         *,
         log_provider: LogProvider | None = None,
+        log_clearer: Callable[[], bool] | None = None,
         port: int = 0,
         app_service: Any = None,
         update_checker: Callable[[], Any] | None = None,
@@ -592,6 +617,7 @@ class GuideServer:
             app_service.busy_provider = (
                 lambda: self.bridge._phase == "running")
         self.log_provider = log_provider or (lambda: default_log_lines())
+        self.log_clearer = log_clearer or (lambda: clear_log_files())
         self._requested_port = port
         self.port = port
         self._bootstrap_code = secrets.token_urlsafe(32)
@@ -930,6 +956,17 @@ class GuideServer:
             if not self.app_service.set_remember_passphrase(enabled):
                 return 409, {"ok": False,
                              "error": "当前口令不可用，重新运行 seal 后再开"}
+            return 200, {"ok": True}
+        if action == "clear_log":
+            if payload.get("confirmed") is not True:
+                return 400, {"ok": False, "error": "清空前需要确认"}
+            try:
+                cleared = self.log_clearer()
+            except Exception:
+                cleared = False
+            if not cleared:
+                return 500, {"ok": False,
+                             "error": "清空日志失败，请重试。"}
             return 200, {"ok": True}
         if action == "refresh_list":
             if self.app_service is None:
@@ -1525,6 +1562,7 @@ def serve(
     open_browser: bool = True,
     opener: Callable[[str], bool] | None = None,
     log_provider: LogProvider | None = None,
+    log_clearer: Callable[[], bool] | None = None,
     port: int = 0,
     app_service: Any = None,
     update_checker: Callable[[], Any] | None = None,
@@ -1535,7 +1573,8 @@ def serve(
     一次性地址让用户手动打开（地址只出现在这一次终端输出里）。
     """
     guide = GuideServer(
-        runner, mode, log_provider=log_provider, port=port,
+        runner, mode, log_provider=log_provider, log_clearer=log_clearer,
+        port=port,
         app_service=app_service, update_checker=update_checker,
     )
     guide.start()
@@ -2326,6 +2365,7 @@ def install_page(
         open_browser=open_browser,
         opener=opener,
         log_provider=lambda: default_log_lines(state_dir),
+        log_clearer=lambda: clear_log_files(state_dir),
         port=port,
         app_service=app_service,
         update_checker=update_checker,

@@ -124,6 +124,8 @@ eval(js);
   out.logDrawerOpen = byId["log-drawer"]._classes.has("open");
   out.copyLogBound =
     (byId["copy-log-button"].listeners.click || []).length > 0;
+  out.clearLogBound =
+    (byId["clear-log-button"].listeners.click || []).length > 0;
   byId["log-close-button"].fire("click", {});
   out.logDrawerClosed = !byId["log-drawer"]._classes.has("open");
   out.uploadChangeBound =
@@ -205,6 +207,7 @@ class PageInitTest(unittest.TestCase):
         self.assertTrue(out["uploadChangeBound"])
         self.assertTrue(out["logDrawerOpen"])
         self.assertTrue(out["copyLogBound"])
+        self.assertTrue(out["clearLogBound"])
         self.assertTrue(out["logDrawerClosed"])
         # 账号详情按客户端已签名 App 页：名额卡+应用名/App ID/
         # Bundle ID/有效期至
@@ -295,7 +298,9 @@ class PageInitTest(unittest.TestCase):
             "body.keyboard-open main {",
             # 诊断日志抽屉带复制/关闭
             'id="log-drawer"', 'id="log-scrim"',
-            'id="copy-log-button"', 'id="log-close-button"',
+            'id="copy-log-button"', 'id="clear-log-button"',
+            'id="log-close-button"', "清空诊断日志？",
+            'action: "clear_log", confirmed: true',
             "setLogDrawerOpen",
         ):
             self.assertIn(marker, page)

@@ -105,3 +105,34 @@ def line(text):
 def recent():
     with _lock:
         return list(_recent)
+
+
+def clear():
+    """Deletes the log file and the in-memory tail. The open append
+    handle must be closed first: unlinking under it would send later
+    lines to the deleted inode and no new file would appear.
+    Returns False (keeping the in-memory tail, so the page still shows
+    what is really on disk) when the file cannot be removed/truncated."""
+    global _file, _written
+    with _lock:
+        if _file is not None:
+            try:
+                _file.close()
+            except OSError:
+                pass
+            _file = None
+        path = state.path("installer.log")
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            try:
+                with open(path, "wb"):
+                    pass
+                os.chmod(path, 0o600)
+            except OSError:
+                return False
+        _recent.clear()
+        _written = 0
+        return True
