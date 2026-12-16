@@ -550,6 +550,33 @@ class InstalledProofTest(unittest.TestCase):
         self.assertEqual(registry.snapshot()["installed"], [])
         self.assertIsNone(registry.get(seal.id))
 
+    def test_reconcile_heals_version_from_device(self):
+        # 桌面 Seal 已更新到 1.1.8，旧登记还是安装器装的 1.1.6：
+        # 对账以设备实际版本为准修正，且重复同步旧安装记录
+        # 不许把版本盖回 1.1.6。
+        registry = AppRegistry(self.dir)
+        installed_at = int(time.time())
+        seal = registry.ensure_seal_official(
+            version="1.1.6", installed_at=installed_at,
+            signed_id="com.mjorb.seal.ABC1234567")
+        self.assertEqual(seal.installed_version, "1.1.6")
+        removed = registry.reconcile_installed({
+            "com.mjorb.seal.ABC1234567":
+                {"version": "1.1.8", "build": "8"}})
+        self.assertEqual(removed, [])
+        snap = registry.snapshot()
+        self.assertEqual(snap["installed"][0]["installed_version"], "1.1.8")
+        self.assertEqual(snap["installed"][0]["version"], "1.1.8")
+        # 同一次安装的旧记录重复同步：不回退
+        registry.ensure_seal_official(
+            version="1.1.6", installed_at=installed_at,
+            signed_id="com.mjorb.seal.ABC1234567")
+        self.assertEqual(
+            registry.get(seal.id).installed_version, "1.1.8")
+        # 落盘自愈：重开登记仍是设备版本
+        self.assertEqual(
+            AppRegistry(self.dir).get(seal.id).installed_version, "1.1.8")
+
     def test_reconcile_async_no_device_no_delete(self):
         import threading as _t
         service = AppService(

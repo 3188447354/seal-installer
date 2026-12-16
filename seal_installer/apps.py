@@ -506,7 +506,12 @@ class AppRegistry:
                     imported_at=int(time.time()),
                 )
                 self._records[SEAL_APP_ID] = record
-            if version:
+            # 版本只认真实安装：保险库安装记录是上次经安装器装的
+            # 版本，桌面后来更新过就以设备对账的真实版本为准。
+            # 同一次安装的重复同步不许把设备修正过的版本盖回旧值；
+            # 只有更新的安装（installed_at 更大）才更新版本。
+            newer_install = installed_at > record.installed_at
+            if version and (newer_install or not record.installed_version):
                 record.version = version
             if size:
                 record.size = int(size)
@@ -516,7 +521,9 @@ class AppRegistry:
             if (installed_at and record.signed_id
                     and installed_at >= record.installed_at):
                 record.installed_at = int(installed_at)
-                record.installed_version = version or record.installed_version
+                if version and (newer_install
+                                or not record.installed_version):
+                    record.installed_version = version
                 if expires:
                     record.expires = int(expires)
             if team_id:
@@ -736,17 +743,43 @@ class AppRegistry:
             self._save_locked()
             return True
 
-    def reconcile_installed(self, device_bundle_ids: set) -> list:
+    def reconcile_installed(self, device_apps) -> list:
         """与设备完整已装列表对账：登记已安装但设备上没有的
         （桌面已卸载）移除已安装记录；待安装包保留可重装，
         无待安装包的记录整条删。返回被移除的 app id 列表。
-        调用方必须只在确认拿到完整列表后调用。"""
+        调用方必须只在确认拿到完整列表后调用。
+
+        device_apps 为 {签名 Bundle ID: {version, build}} 时，
+        已安装版本以设备实际安装信息为准自愈修正（桌面更新过
+        的版本不许再显示旧登记/清单版本）；纯集合只对账存在性。
+        """
+        if isinstance(device_apps, dict):
+            device_info = device_apps
+            device_bundle_ids = set(device_apps)
+        else:
+            device_info = {}
+            device_bundle_ids = set(device_apps)
         removed = []
+        changed = False
         with self._lock:
             for record in list(self._records.values()):
                 if not record.installed:
                     continue
                 if record.signed_id in device_bundle_ids:
+                    info = device_info.get(record.signed_id) or {}
+                    real_version = str(info.get("version") or "")[:40]
+                    real_build = str(info.get("build") or "")[:40]
+                    if real_version and (
+                            record.installed_version != real_version
+                            or (record.is_seal
+                                and record.version != real_version)):
+                        record.installed_version = real_version
+                        if record.is_seal:
+                            record.version = real_version
+                        changed = True
+                    if real_build and record.build != real_build:
+                        record.build = real_build
+                        changed = True
                     continue
                 removed.append(record.id)
                 record.installed_at = 0
@@ -763,7 +796,7 @@ class AppRegistry:
                         except OSError:
                             pass
                     del self._records[record.id]
-            if removed:
+            if removed or changed:
                 self._save_locked()
         return removed
 

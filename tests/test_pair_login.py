@@ -573,7 +573,7 @@ class UiPolishTests(unittest.TestCase):
             self.assertIn(marker, self.page)
 
     def test_responsive_scaling(self):
-        for marker in ("--u:clamp(.94", "--pad-x:clamp(16px",
+        for marker in ("--u:clamp(.94", "--pad-x:20px;",
                        "env(safe-area-inset-left)",
                        "@media (max-width:389px)",
                        "@media (min-width:420px)"):

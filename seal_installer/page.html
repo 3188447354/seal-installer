@@ -24,7 +24,7 @@
     --spring:cubic-bezier(.22,1.25,.36,1);
     /* 尺寸自适应：以 390pt 为基准，375~430 之间平滑缩放 */
     --u:clamp(.94px,calc(100vw / 390),1.08px);
-    --pad-x:clamp(16px,5.2vw,22px);
+    --pad-x:20px;
     --glass-bg:rgba(252,252,254,.62);
     --glass-alert:rgba(250,250,252,.74);
     --glass-drawer:rgba(246,248,251,.74);
@@ -1525,7 +1525,7 @@
     box-shadow:none; }
   /* 我的页：页边距 20、分区距 22、组标题 14 semibold 左缩 8、
      标题与卡距 8（SettingsRootView settingsList/Section） */
-  #view-me { padding-left:20px; padding-right:20px; }
+  #view-me { padding-left:0; padding-right:0; } /* body 已有 20 边距，不再叠加缩窄 */
   .group-label { font-size:14px; font-weight:600;
     margin:22px 0 8px 8px; }
   /* 行：minHeight 56、图标 18 宽 34、间距 16、标题/值
@@ -2358,7 +2358,7 @@ function setTab(name, fromServer) {
         window.localStorage.setItem("seal-tab", name);
       }
     } catch (e) {}
-    if (tab !== name && sessionToken) {
+    if (sessionToken) {
       action({action: "set_tab", tab: name}).catch(() => {});
     }
   }
@@ -4212,10 +4212,7 @@ function render(state) {
   if (state.phase !== "running" && prevPhase === "running") {
     drawerSuppressedFor = "";
     suppressedTaskMode = "";
-    if (state.phase === "done" &&
-        (state.mode === "install" || state.mode === "refresh")) {
-      setTab("installed");
-    }
+    /* 完成不自动跳页签：停在用户当前页（待安装/已安装） */
   }
   prevPhase = state.phase;
 

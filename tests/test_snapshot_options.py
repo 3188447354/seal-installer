@@ -302,6 +302,12 @@ class AccountSnapshotTest(unittest.TestCase):
             self.assertEqual(service2.ui_tab(), "pending")
             self.assertEqual(
                 service2.snapshot_extra()["ui_tab"], "pending")
+            # 快照合并必须透传 ui_tab 到页面（曾被白名单丢掉，
+            # 真机重开永远回已安装）
+            from seal_installer.web import GuideBridge
+            bridge = GuideBridge("install")
+            bridge.extra_provider = service2.snapshot_extra
+            self.assertEqual(bridge.snapshot()["ui_tab"], "pending")
 
 
 class DeviceSnapshotTest(unittest.TestCase):

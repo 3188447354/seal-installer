@@ -228,6 +228,9 @@ class PageInitTest(unittest.TestCase):
             "stableHeightPx - visualHeight",
             # 页签保持：localStorage + 服务端 ui_tab
             "seal-tab", "ui_tab", "set_tab", "tabTouched",
+            # 我的页不叠加边距缩窄，与应用页同 20 边距全宽
+            "--pad-x:20px;",
+            "#view-me { padding-left:0; padding-right:0; }",
             # 全部弹窗统一液态玻璃原生 alert
             "--glass-alert", "sys-alert-btns.stacked",
             # 钥匙串自动填充

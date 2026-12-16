@@ -288,6 +288,7 @@ class GuideBridge:
                 "apps": {"pending": [], "installed": []},
                 "account": {},
                 "device": default_device,
+                "ui_tab": "installed",
             }
         try:
             extra = self.extra_provider() or {}
@@ -297,6 +298,10 @@ class GuideBridge:
             "apps": extra.get("apps") or {"pending": [], "installed": []},
             "account": extra.get("account") or {},
             "device": extra.get("device") or default_device,
+            # 页签保持：ui_tab 必须透传到页面，漏掉它恢复永远不生效
+            "ui_tab": extra.get("ui_tab")
+            if extra.get("ui_tab") in ("pending", "installed")
+            else "installed",
         }
 
     # ---------- 编排回调 ----------
@@ -1516,7 +1521,9 @@ class AppService:
         self._ui_tab = self._load_ui_tab()
 
     def _device_bundle_ids(self):
-        """设备完整已装 Bundle ID 集合；查不到返回 None（不误删）。"""
+        """设备完整已装信息 {Bundle ID: {version, build}}；
+        版本取设备实际 CFBundleShortVersionString，查不到返回
+        None（不误删）。"""
         if self.installed_probe is not None:
             return self.installed_probe()
         from . import secret_store
@@ -1537,7 +1544,10 @@ class AppService:
             session.close()
         # installed_apps 只在收到 Complete 后返回，即完整列表
         return {
-            str(a.get("CFBundleIdentifier"))
+            str(a["CFBundleIdentifier"]): {
+                "version": str(a.get("CFBundleShortVersionString") or ""),
+                "build": str(a.get("CFBundleVersion") or ""),
+            }
             for a in apps if a.get("CFBundleIdentifier")
         }
 
