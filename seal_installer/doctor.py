@@ -84,7 +84,7 @@ def check_storage(state_dir: Path | None = None) -> CheckResult:
             f"可用空间 {free_mb} MB",
             "至少留出 500 MB 给 Seal IPA 下载与签名",
         )
-    return CheckResult("存储", "ok", f"{target} 可写，可用 {free_mb} MB")
+    return CheckResult("存储", "ok", f"可写，可用 {free_mb} MB")
 
 
 def parse_ifconfig(text: str) -> dict[str, str]:
@@ -105,23 +105,22 @@ def parse_ifconfig(text: str) -> dict[str, str]:
 
 
 def check_wifi() -> CheckResult:
+    # 用 vendor netinfo 的解析（a-Shell ifconfig 格式有坑，Wi-Fi 不一定在 en0）。
     try:
-        output = subprocess.run(
-            ["ifconfig"], capture_output=True, text=True, timeout=5
-        ).stdout
-    except (OSError, subprocess.TimeoutExpired):
-        return CheckResult("Wi-Fi", "warn", "无法运行 ifconfig", "确认已连接 Wi-Fi")
-    interfaces = parse_ifconfig(output)
-    if interfaces:
-        detail = "，".join(f"{name} {addr}" for name, addr in interfaces.items())
-        return CheckResult("Wi-Fi", "ok", detail)
+        from .vendor.baristore.pairing import netinfo
+
+        info = netinfo.discover()
+    except Exception:
+        info = {}
+    wifi = info.get("wifi") if isinstance(info, dict) else None
+    if wifi:
+        return CheckResult("Wi-Fi", "ok", f"{wifi.get('iface', '')} {wifi.get('addr', '')}".strip())
     return CheckResult(
         "Wi-Fi",
         "fail",
         "没有检测到 Wi-Fi 接口地址",
         "连接 Wi-Fi 后重试；蜂窝网络下设备服务不可达",
     )
-
 
 def probe_loopback_udp(timeout: float = 1.5) -> bool:
     """回环探测：给 10.7.0.1 的自身端口发 UDP，只有回环 VPN 能送回来。"""

@@ -439,9 +439,19 @@ function render(state) {
   $("quit-button").textContent = state.phase === "done" ? "完成" : "退出";
 }
 
+async function refreshLog() {
+  const pre = $("log");
+  if (pre.classList.contains("hidden")) return;
+  const result = await api("/api/log");
+  const lines = (result.data && result.data.lines) || [];
+  pre.textContent = lines.length ? lines.join("\n") : "还没有日志。";
+  pre.scrollTop = pre.scrollHeight;
+}
+
 async function poll() {
   try {
     const result = await api("/api/state");
+    refreshLog();
     if (result.status === 200 && result.data.state) {
       render(result.data.state);
     } else if (result.status === 401) {

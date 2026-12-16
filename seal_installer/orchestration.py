@@ -141,6 +141,7 @@ class Context:
     record: dict = field(default_factory=dict)
 
     def event(self, step: str, status: str, message: str = "", progress=None) -> None:
+        _log(f"[{step}] {status} {message}".rstrip())
         self.callbacks.on_event(Event(step, status, message, progress))
 
     def check_cancelled(self, step: str) -> None:
