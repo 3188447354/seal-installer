@@ -66,23 +66,30 @@ def _installer_config() -> InstallerConfig:
     )
 
 
+def _read_secret(prompt: str) -> str:
+    """读口令。a-Shell 没有 tty，getpass 会直接返回空，改用普通输入。"""
+    if os.environ.get("TERM_PROGRAM") == "a-Shell":
+        return input(prompt)
+    return getpass.getpass(prompt)
+
+
 def _open_vault(state_dir: Path) -> Vault | None:
     """创建或解锁保险库；口令隐藏输入，取消返回 None。"""
     vault_path = state_dir / "vault.json"
     try:
         if vault_path.exists():
-            passphrase = getpass.getpass("保险库口令：")
+            passphrase = _read_secret("保险库口令：")
             if not passphrase:
                 print("已取消。")
                 return None
             return Vault.unlock(vault_path, passphrase)
-        print("首次运行：设置保险库口令（至少 8 位）。"
+        print("首次运行：设置保险库口令（至少 8 位，输入会显示在屏幕上）。"
               "配对记录、登录会话和签名私钥都加密存在里面，忘了口令只能重新配对登录。")
-        passphrase = getpass.getpass("设置保险库口令：")
+        passphrase = _read_secret("设置保险库口令：")
         if len(passphrase) < 8:
             print("口令至少 8 位，已取消。")
             return None
-        again = getpass.getpass("再输入一次：")
+        again = _read_secret("再输入一次：")
         if passphrase != again:
             print("两次口令不一致，已取消。")
             return None
@@ -112,7 +119,7 @@ def _terminal_callbacks() -> Callbacks:
     def ask_text(prompt: str, secret: bool) -> str | None:
         try:
             if secret:
-                value = getpass.getpass(prompt + "：")
+                value = _read_secret(prompt + "：")
             else:
                 value = input(prompt + "：")
         except (EOFError, KeyboardInterrupt):
