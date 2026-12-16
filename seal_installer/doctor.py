@@ -171,6 +171,52 @@ def check_loopback() -> CheckResult:
     )
 
 
+def network_state(loopback_timeout: float = 1.0) -> dict:
+    """页面设备状态用的一次网络探测：wifi/cellular/loopback 各
+    True/False/None（测不到给 None，不猜）。
+
+    wifi/cellular 来自 vendor netinfo 的 ifconfig 解析（en* 有地址=
+    Wi-Fi 已连，pdp_ip* 有地址=蜂窝数据开）；ifconfig 读不到时两者
+    None。loopback 是 doctor 的真实回环探测（UDP 不通再 TCP），
+    最长阻塞约 2×loopback_timeout 秒，调用方应放后台线程并缓存，
+    不要在快照请求里同步跑。
+    """
+    wifi = cellular = None
+    try:
+        from .vendor.baristore.pairing import netinfo
+
+        info = netinfo.discover()
+    except Exception:
+        info = {}
+    interfaces = info.get("interfaces") if isinstance(info, dict) else None
+    if interfaces:
+        wifi = bool(info.get("wifi"))
+        cellular = any(
+            re.fullmatch(r"pdp_ip\d+", str(iface.get("name") or ""))
+            and (
+                any(
+                    not str(entry.get("addr") or "").startswith(
+                        ("127.", "169.254.")
+                    )
+                    for entry in iface.get("inet") or []
+                )
+                or any(
+                    not str(addr).lower().startswith("fe80")
+                    for addr in iface.get("inet6") or []
+                )
+            )
+            for iface in interfaces
+            if isinstance(iface, dict)
+        )
+    elif isinstance(info, dict) and info.get("wifi"):
+        # ifconfig 无输出但路由地址推断出 Wi-Fi（netinfo 兜底）
+        wifi = True
+    loopback = probe_loopback_udp(loopback_timeout) or probe_loopback_tcp(
+        loopback_timeout
+    )
+    return {"wifi": wifi, "cellular": cellular, "loopback": loopback}
+
+
 def check_remote_pairing_port(timeout: float = 1.5) -> CheckResult:
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:

@@ -184,6 +184,31 @@ class WebAccountActionTest(unittest.TestCase):
                 service.accounts.get("a@example.com")["team_id"],
                 "CT8QZ7352B")
 
+    def test_snapshot_backfills_team_from_old_registry_record(self):
+        """MJ 旧数据形态：账号登记 team_id 空、保险库无安装记录，
+        apps.json 登记只有 signed_id（com.mjorb.seal.CT8QZ7352B）、
+        signing_email/team_id 都空。打开页面即应反推 Team，签名抽屉
+        默认 Bundle ID 显示追加值，归属写回登记。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = FakeVault()
+            service = AppService(
+                SimpleNamespace(state_dir=Path(tmp)), vault)
+            service.accounts.upsert("a@example.com")
+            service.registry.ensure_seal_official(
+                version="1.1.6", installed_at=1700000000,
+                expires=1700604800,
+                signed_id="com.mjorb.seal.CT8QZ7352B")
+            extra = service.snapshot_extra()
+            self.assertEqual(
+                extra["account"]["accounts"][0]["team_id"], "CT8QZ7352B")
+            pending = extra["apps"]["pending"]
+            seal = next(i for i in pending if i["source"] == "seal")
+            self.assertEqual(
+                seal["default_bundle_id"], "com.mjorb.seal.CT8QZ7352B")
+            record = service.registry.get(seal["id"])
+            self.assertEqual(record.signing_email, "a@example.com")
+            self.assertEqual(record.team_id, "CT8QZ7352B")
+
     def test_page_account_list_markers(self):
         page = (
             Path(__file__).resolve().parent.parent
@@ -201,6 +226,18 @@ class WebAccountActionTest(unittest.TestCase):
         ):
             self.assertIn(marker, page)
         self.assertNotIn("deleteAccountArmed", page)
+        # 真机四处：页签下划线不被标签样式撑高、我的页无 +、
+        # 行图标 SVG 非几何符号、值不全绿、导入 label 有描边样式
+        self.assertIn(".tabs > div:not(.tab-ink)", page)
+        self.assertIn(".tabs > .tab-ink", page)
+        self.assertIn(
+            '$("upload-button").classList.toggle("hidden", view !== "apps")',
+            page)
+        for glyph in ("▣", "⬢", "☰", "⧉"):
+            self.assertNotIn(glyph, page)
+        self.assertNotIn(".group-row .val.ok", page)
+        self.assertIn(".wd-action.outline", page)
+        self.assertNotIn("button.wd-action", page)
 
 
 if __name__ == "__main__":

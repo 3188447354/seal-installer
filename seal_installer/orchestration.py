@@ -37,11 +37,15 @@ from .manifest import (
 from .plan import INSTALL_STEPS
 from .release import ReleaseError, verify_signed_manifest
 from .seal_package import (
+    MEMORY_LIMIT_ENTITLEMENT,
     PackageError,
     PackageInfo,
     ProfileInfo,
+    clean_app_name,
+    clean_memory_limit,
     inspect_any_ipa,
     inspect_ipa,
+    validate_icon_png,
 )
 from .state import default_state_dir
 
@@ -134,6 +138,11 @@ class Context:
     # 用户在签名抽屉改的 Bundle ID；空=默认原 ID 追加当前账号 TeamID。
     # Seal 官方包同样可改，交接 target 跟随实际签名身份。
     custom_bundle_id: str = ""
+    # 签名抽屉的自定义名/图标/内存限制（仅上传应用；官方包拒绝）。
+    # 安装时来自页面选项并存登记，续签不带选项、沿用登记里已装的。
+    custom_app_name: str = ""
+    memory_limit: str = "auto"  # auto / off / on
+    icon_png: bytes | None = None
     # pair
     session: Any = None
     pairing_record: Any = None
@@ -302,7 +311,36 @@ class Installer:
                     ctx.custom_bundle_id = validate_bundle_id(raw_bundle_id)
                 except ValueError as exc:
                     raise ConfigError(str(exc)) from exc
-            # 密码/候选配对只在内存里过一手，调用方字典立即清空引用
+            if mode == "install":
+                # 自定义名/图标/内存限制开跑前校验；续签不带选项，
+                # 沿用登记里已装的（见下方 app 记录读取）。
+                try:
+                    raw_name = options.get("app_name")
+                    if raw_name is not None and str(raw_name).strip():
+                        ctx.custom_app_name = clean_app_name(raw_name)
+                    ctx.memory_limit = clean_memory_limit(
+                        options.get("memory_limit")
+                    )
+                    raw_icon = options.get("icon_png")
+                    if raw_icon:
+                        ctx.icon_png = validate_icon_png(raw_icon)
+                except ValueError as exc:
+                    raise ConfigError(str(exc)) from exc
+                if is_seal and (
+                    ctx.custom_app_name or ctx.icon_png
+                    or ctx.memory_limit != "auto"
+                ):
+                    # 交接包 target 按 bundleIdentifier/team/证书校验，
+                    # 本身不看显示名；但 Seal 自身续签与已装识别认
+                    # 官方身份与 entitlements 集合，改名/换图标/加减
+                    # 内存能力都可能让 Seal 认不出自己或续签时被
+                    # profile 授权集合变化卡住，官方包一律拒绝。
+                    raise ConfigError(
+                        "Seal 官方包不能改名、换图标或改内存限制："
+                        "会影响交接识别与 Seal 自身续签。"
+                    )
+            # 密码/候选配对只在内存里过一手，调用方字典立即清空引用；
+            # icon_png 不是秘密，留给调用方安装成功后存登记（续签沿用）。
             options["password"] = None
             options["candidate_pairing"] = None
         if app is not None:
@@ -319,6 +357,26 @@ class Installer:
             }
             preset = getattr(app, "ipa_path", None)
             ctx.preset_ipa_path = Path(preset) if preset else None
+            if mode == "refresh" and not ctx.is_seal:
+                # 续签沿用已装的自定义名/图标/内存模式：描述文件
+                # 刷新捷径天然保留，完整重装时按登记重新套用。
+                ctx.custom_app_name = str(
+                    getattr(app, "custom_name", "") or ""
+                )
+                try:
+                    ctx.memory_limit = clean_memory_limit(
+                        getattr(app, "memory_limit_mode", "auto")
+                    )
+                except ValueError:
+                    ctx.memory_limit = "auto"
+                icon_path = getattr(app, "icon_path", None)
+                if icon_path:
+                    try:
+                        ctx.icon_png = validate_icon_png(
+                            Path(icon_path).read_bytes()
+                        )
+                    except (OSError, ValueError):
+                        ctx.icon_png = None
         ctx.record = secret_store.vault_get_json(
             self.vault, secret_store.INSTALLER_RECORD
         ) or {}
@@ -386,6 +444,7 @@ class Installer:
             ctx.password = None
             ctx.preset_password = None
             ctx.candidate_pairing = None
+            ctx.icon_png = None
             try:
                 self.core.close(ctx)
             except Exception:
@@ -688,6 +747,19 @@ class VendorCore:
             )
         if not ctx.udid:
             raise StepError("pair", "拿不到这台设备的 UDID，请重新配对。")
+        # 设备 UDID/名字写安装记录：页面设备状态快照的兜底来源
+        # （配对记录 peer 里也有，导入的配对文件可能没有 peer 信息）。
+        try:
+            if ctx.record.get("device_udid") != ctx.udid or (
+                ctx.device_name
+                and ctx.record.get("device_name") != ctx.device_name
+            ):
+                ctx.record["device_udid"] = ctx.udid
+                if ctx.device_name:
+                    ctx.record["device_name"] = ctx.device_name
+                self._save_record(ctx)
+        except Exception:
+            pass
         _log("pair: session open, developer mode %s" % dev_mode)
 
     # -- login -----------------------------------------------------------
@@ -743,8 +815,102 @@ class VendorCore:
                 team_id=str(getattr(team, "id", "") or ""),
                 team_name=str(getattr(team, "name", "") or ""),
             )
+            self._capture_account_meta(ctx, portal, team)
         except Exception as exc:
             _log("login: capture team failed: %s" % _redact_text(str(exc)))
+
+    @staticmethod
+    def _cert_name_expires(cert_der: bytes) -> tuple[str, int]:
+        """证书本体 → (CN 名字, 到期 epoch)；解析不到 ("", 0)。"""
+        try:
+            from .vendor.baristore import der
+
+            info = der.cert_info(cert_der)
+            name = der.name_value(info.subject, "2.5.4.3") or ""
+            return name, int(info.not_after or 0)
+        except Exception:
+            return "", 0
+
+    def _capture_account_meta(self, ctx: Context, portal: Any,
+                              team: Any) -> None:
+        """登录时顺带记录证书名/到期与 App ID 已用数（页面账号状态）。
+
+        本地只有私钥没有证书本体，证书名/到期只能在门户看到证书时
+        记录：按登记的 cert_serial 或本机私钥公钥匹配门户证书列表。
+        全部 best-effort，失败不影响登录。
+        """
+        registry = self._registry(ctx)
+        email = accounts_mod.normalize_email(ctx.email or ctx.target_email)
+        if not email:
+            return
+        meta: dict[str, Any] = {}
+        try:
+            if getattr(team, "free", True):
+                meta["appid_used"] = len(portal.app_ids(team.id))
+            else:
+                meta["appid_used"] = None  # 付费 Team 无 10 名额概念
+        except Exception:
+            pass
+        try:
+            account = registry.get(email) or {}
+            serial = str(account.get("cert_serial") or "")
+            modulus = None
+            raw_key = ctx.vault.get(accounts_mod.key_entry(email))
+            if raw_key:
+                from .vendor.baristore import crypto
+
+                modulus = crypto.rsa_public_pkcs1(
+                    crypto.rsa_from_der(raw_key)
+                )
+            from .vendor.baristore import der
+            from .vendor.baristore.apple import portal as portal_mod
+
+            for entry in portal.certificates(team.id):
+                content = entry.get("certContent")
+                if not isinstance(content, bytes):
+                    continue
+                entry_serial = str(
+                    entry.get("serialNumber") or entry.get("serialNum") or ""
+                )
+                matched = bool(serial) and entry_serial == serial
+                if not matched and modulus is not None:
+                    try:
+                        matched = portal_mod.spki_matches(
+                            der.cert_info(content).spki, modulus
+                        )
+                    except Exception:
+                        matched = False
+                if not matched:
+                    continue
+                name, expires = self._cert_name_expires(content)
+                meta["cert_name"] = name or str(
+                    entry.get("machineName") or entry.get("name") or ""
+                )
+                if expires:
+                    meta["cert_expires"] = expires
+                if entry_serial:
+                    meta["cert_serial"] = entry_serial
+                break
+        except Exception as exc:
+            _log("login: capture cert meta failed: %s" % _redact_text(str(exc)))
+        if meta:
+            try:
+                registry.update_meta(email, **meta)
+            except Exception:
+                pass
+
+    def _record_appid_used(self, ctx: Context, used: int) -> None:
+        """记录门户 App ID 已用数（页面 can_sign=10-used）；付费 Team
+        清掉记录。失败不阻断签名。"""
+        try:
+            self._registry(ctx).update_meta(
+                ctx.email,
+                appid_used=(
+                    int(used) if getattr(ctx.team, "free", True) else None
+                ),
+            )
+        except Exception:
+            pass
 
     def _resume_session(self, ctx: Context) -> bool:
         """用保险库里的会话续登；会话被 Apple 拒绝时返回 False 走密码登录。"""
@@ -1115,11 +1281,14 @@ class VendorCore:
                     "portal", f"向 Apple 注册这台设备失败：{_redact_text(str(exc))}"
                 ) from exc
             ctx.cert = self._certificate(ctx, portal, team_id)
+            cert_name, cert_expires = self._cert_name_expires(ctx.cert.der)
             self._registry(ctx).update_meta(
                 ctx.email,
                 team_id=team_id,
                 team_name=str(getattr(ctx.team, "name", "") or ""),
                 cert_serial=str(getattr(ctx.cert, "serial", "") or ""),
+                cert_name=cert_name,
+                cert_expires=cert_expires,
             )
             self._capture_anisette_identity(ctx, ctx.gs)
             self._save_session(ctx)
@@ -1152,6 +1321,7 @@ class VendorCore:
                     "portal", f"读取 App ID 列表失败：{_redact_text(str(exc))}"
                 ) from exc
             by_identifier = {a.identifier: a for a in existing}
+            self._record_appid_used(ctx, len(existing))
             missing = [d for d in own_dirs if ids[d] not in by_identifier]
             if getattr(ctx.team, "free", True) and missing:
                 left = max(portal_mod.FREE_APP_IDS - len(existing), 0)
@@ -1191,6 +1361,7 @@ class VendorCore:
                     self._register_app_groups(
                         ctx, portal, team_id, by_identifier, ids
                     )
+                    self._ensure_memory_capability(ctx, portal, team_id, app_id)
                 ctx.event("portal", "progress", f"获取描述文件：{identifier}")
                 try:
                     profile = portal.profile(team_id, app_id)
@@ -1212,7 +1383,20 @@ class VendorCore:
                     )
                 except PackageError as exc:
                     raise StepError("portal", str(exc), retryable=False) from exc
+                if (
+                    directory == ctx.package.main.dir
+                    and ctx.memory_limit == "on"
+                    and MEMORY_LIMIT_ENTITLEMENT not in info.entitlements
+                ):
+                    raise StepError(
+                        "portal",
+                        "Apple 给的描述文件没有授权 increased-memory-limit"
+                        "（内存限制解除），已停止：这个账号开不了该能力，"
+                        "或门户请求还没生效，稍后重试。",
+                        retryable=False,
+                    )
                 profiles[directory] = (profile, info)
+            self._record_appid_used(ctx, len(by_identifier))
             ctx.profiles = profiles
             ctx.app_id_identifiers = app_id_identifiers
             ctx.expires = min(info.expires for _, info in profiles.values())
@@ -1255,6 +1439,39 @@ class VendorCore:
                 )
         except Exception as exc:
             _log("portal: app group failed: %s" % _redact_text(str(exc)))
+
+    def _ensure_memory_capability(self, ctx, portal, team_id, app_id) -> None:
+        """主 App 需要 increased-memory-limit 时向门户请求 capability
+        （vendor portal.add_increased_memory，免费 Team 可用），必须在
+        取描述文件之前，profile 才会带该 entitlement。
+
+        memory_limit=on：请求失败明确报错停下，不假装成功。
+        auto 且包本身带该 entitlement：同样请求以保留原能力，失败
+        只降级（签名时丢掉该项，与原有未授权能力处理一致）。
+        off/auto 且包不带：不请求。
+        """
+        wants = ctx.memory_limit == "on" or (
+            ctx.memory_limit == "auto"
+            and ctx.package is not None
+            and MEMORY_LIMIT_ENTITLEMENT in ctx.package.main.entitlements
+        )
+        if not wants:
+            return
+        try:
+            portal.add_increased_memory(team_id, app_id)
+            ctx.event("portal", "info", "已为这个应用开启内存限制解除")
+        except Exception as exc:
+            if ctx.memory_limit == "on":
+                raise StepError(
+                    "portal",
+                    "向 Apple 请求 increased-memory-limit（内存限制解除）"
+                    f"失败，已停止：{_redact_text(str(exc))}",
+                    retryable=False,
+                ) from exc
+            ctx.event(
+                "portal", "info",
+                "这个账号开不了内存限制解除，应用将按普通内存上限运行",
+            )
 
     def _select_team(self, ctx: Context, portal: Any) -> Any:
         try:
@@ -1425,6 +1642,7 @@ class VendorCore:
             app_ids = portal.app_ids(ctx.team.id)
         except Exception:
             return False
+        self._record_appid_used(ctx, len(app_ids))
         app_id = next((a for a in app_ids if a.identifier == ctx.main_id), None)
         if app_id is None:
             return False
@@ -1438,6 +1656,17 @@ class VendorCore:
                 cert_serial=ctx.cert.serial,
                 udid=ctx.udid,
             )
+            if (
+                ctx.memory_limit == "on"
+                and MEMORY_LIMIT_ENTITLEMENT not in info.entitlements
+            ):
+                # 已装应用带内存 entitlement、新 profile 没授权会装
+                # 上打不开；退回完整重装去门户重新请求 capability。
+                ctx.event(
+                    "portal", "info",
+                    "新描述文件没带内存限制解除，改为完整重装",
+                )
+                return False
             services.install_profile(ctx.session, profile)
         except Exception as exc:
             ctx.event(
@@ -1492,6 +1721,9 @@ class VendorCore:
                 progress=progress,
                 seal=ctx.is_seal,
                 main_id_override=ctx.main_id,
+                app_name=ctx.custom_app_name,
+                memory_limit=ctx.memory_limit,
+                icon_png=ctx.icon_png,
             )
         except PackageError as exc:
             raise StepError("sign", str(exc)) from exc

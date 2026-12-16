@@ -55,6 +55,16 @@ class AppRecord:
     cert_serial: str = ""
     installed_version: str = ""
     signing_email: str = ""  # 签这个应用的 Apple ID，续签自动用它
+    # 包结构详情（上传解析/清单已知；known=False 表示还没拿到真实数据）
+    extensions: list = field(default_factory=list)  # [{name, bundle_id}]
+    extensions_known: bool = False
+    plugins: list = field(default_factory=list)  # [{name}]
+    plugins_known: bool = False
+    memory_limit: bool | None = None  # 包 entitlements 是否含 increased-memory-limit；解析不到 None
+    # 安装时选的自定义（续签沿用已装的这套，含完整重装）
+    custom_name: str = ""
+    memory_limit_mode: str = "auto"  # auto / off / on
+    icon_file: str = ""  # state_dir/apps/ 下自定义图标 PNG 文件名
 
     @property
     def is_seal(self) -> bool:
@@ -91,6 +101,14 @@ class AppRecord:
             "icon": self.icon,
             "pending": self.pending,
             "installed": self.installed,
+            "extensions": [dict(e) for e in self.extensions],
+            "extensions_known": self.extensions_known,
+            "plugins": [dict(p) for p in self.plugins],
+            "plugins_known": self.plugins_known,
+            "memory_limit": self.memory_limit,
+            "custom_name": self.custom_name,
+            "memory_limit_mode": self.memory_limit_mode,
+            "custom_icon": bool(self.icon_file),
         }
         if drawer:
             data["signed_id"] = self.signed_id
@@ -106,6 +124,14 @@ class UploadInfo:
     build: str
     bundle_id: str
     icon: str = ""
+    extensions: list = field(default_factory=list)
+    plugins: list = field(default_factory=list)
+    memory_limit: bool | None = None
+
+
+MEMORY_LIMIT_ENTITLEMENT = (
+    "com.apple.developer.kernel.increased-memory-limit"
+)
 
 
 def _icon_data_uri(data: bytes) -> str:
@@ -162,6 +188,167 @@ def _extract_icon(reader: zipfile.ZipFile, app_dir: str, info: dict) -> str:
     return best
 
 
+def _main_entitlements(
+    reader: zipfile.ZipFile, app_dir: str, executable: str
+) -> dict | None:
+    """主可执行文件签名里的 entitlements；无签名/解析不到返回 None，
+    有签名但无 entitlements 槽返回 {}。只读 Mach-O 头与签名尾，
+    不把整个可执行文件读进内存。"""
+    from .vendor.baristore.sign import codesign
+
+    name = f"{app_dir}/{executable}"
+    try:
+        entry = reader.getinfo(name)
+    except KeyError:
+        return None
+    try:
+        with reader.open(entry) as handle:
+            head = codesign.read_exact(handle, 4096)
+            if head[:4] == b"\xca\xfe\xba\xbe":  # fat：取第一个 64 位切片
+                slices = [
+                    s for s in codesign.fat_slices(head)
+                    if s[0] & codesign.CPU_ARCH_ABI64
+                ]
+                if not slices:
+                    return None
+                _cpu, _sub, offset, size, _align = slices[0]
+                handle.seek(offset)
+                first = codesign.read_exact(handle, 4)
+                if not codesign.is_thin(first):
+                    return None
+                head = codesign.read_head(handle, size, first)
+                thin = codesign.Thin(head, size)
+                if not thin.signature:
+                    return None
+                _off, dataoff, datasize = thin.signature
+                if datasize > 1 << 24:
+                    return None
+                handle.seek(offset + dataoff)
+                signature = codesign.read_exact(handle, datasize)
+            elif codesign.is_thin(head[:4]):
+                handle.seek(0)
+                first = codesign.read_exact(handle, 4)
+                head = codesign.read_head(handle, entry.file_size, first)
+                thin = codesign.Thin(head, entry.file_size)
+                if not thin.signature:
+                    return None
+                _off, dataoff, datasize = thin.signature
+                if datasize > 1 << 24:
+                    return None
+                handle.seek(dataoff)
+                signature = codesign.read_exact(handle, datasize)
+            else:
+                return None
+    except Exception:
+        return None
+    raw = codesign.entitlements_in(signature)
+    if raw is None:
+        return {}
+    try:
+        parsed = plistlib.loads(raw)
+    except Exception:
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def package_details(reader: zipfile.ZipFile, app_dir: str,
+                    info: dict) -> dict:
+    """从已打开的 IPA 解析 extensions/plugins/memory_limit。
+
+    extensions：主 App PlugIns/ 与 Extensions/ 下的 .appex（名字取其
+    Info.plist 显示名，拿不到用目录名），bundle_id 取其
+    CFBundleIdentifier。plugins：PlugIns/ 下非 .appex 的直接子项 +
+    Frameworks/ 下的 .dylib（注入类插件的常见落点；.framework 是
+    正常框架不算）。memory_limit：主包签名 entitlements 是否含
+    increased-memory-limit，解析不到 None。
+    """
+    names = reader.namelist()
+    extensions: list[dict] = []
+    plugins: list[dict] = []
+    seen_plugins: set[str] = set()
+    appex_dirs: set[str] = set()
+    for name in names:
+        for container in ("PlugIns", "Extensions"):
+            prefix = f"{app_dir}/{container}/"
+            if not name.startswith(prefix):
+                continue
+            rest = name[len(prefix):]
+            child = rest.split("/", 1)[0]
+            if not child:
+                continue
+            if child.endswith(".appex"):
+                appex_dirs.add(prefix + child)
+            elif container == "PlugIns" and child not in seen_plugins:
+                seen_plugins.add(child)
+                plugins.append({"name": child})
+        frameworks_prefix = f"{app_dir}/Frameworks/"
+        if name.startswith(frameworks_prefix):
+            rest = name[len(frameworks_prefix):]
+            if "/" not in rest and rest.endswith(".dylib") \
+                    and rest not in seen_plugins:
+                seen_plugins.add(rest)
+                plugins.append({"name": rest})
+    for appex_dir in sorted(appex_dirs):
+        ext_name = appex_dir.rsplit("/", 1)[-1][: -len(".appex")]
+        bundle_id = ""
+        try:
+            ext_info = plistlib.loads(
+                reader.read(appex_dir + "/Info.plist")
+            )
+        except Exception:
+            ext_info = None
+        if isinstance(ext_info, dict):
+            for key in ("CFBundleDisplayName", "CFBundleName"):
+                value = ext_info.get(key)
+                if isinstance(value, str) and value.strip():
+                    ext_name = value.strip()
+                    break
+            value = ext_info.get("CFBundleIdentifier")
+            if isinstance(value, str):
+                bundle_id = value.strip()
+        extensions.append({"name": ext_name, "bundle_id": bundle_id})
+    plugins.sort(key=lambda p: p["name"].lower())
+    executable = info.get("CFBundleExecutable")
+    memory_limit: bool | None = None
+    if isinstance(executable, str) and executable:
+        entitlements = _main_entitlements(reader, app_dir, executable)
+        if entitlements is not None:
+            memory_limit = MEMORY_LIMIT_ENTITLEMENT in entitlements
+    return {
+        "extensions": extensions,
+        "plugins": plugins,
+        "memory_limit": memory_limit,
+    }
+
+
+def inspect_package_details(path: Path) -> dict | None:
+    """解析任意 IPA 文件的包结构详情；不是 IPA/无主 App 返回 None。"""
+    try:
+        reader = zipfile.ZipFile(str(path))
+    except (zipfile.BadZipFile, OSError, ValueError):
+        return None
+    with reader:
+        main_info_name = ""
+        for name in reader.namelist():
+            if (
+                name.startswith("Payload/")
+                and name.endswith(".app/Info.plist")
+                and name.count("/") == 2
+            ):
+                main_info_name = name
+                break
+        if not main_info_name:
+            return None
+        try:
+            info = plistlib.loads(reader.read(main_info_name))
+        except Exception:
+            return None
+        if not isinstance(info, dict):
+            return None
+        app_dir = main_info_name[: -len("/Info.plist")]
+        return package_details(reader, app_dir, info)
+
+
 def inspect_upload(path: Path) -> UploadInfo:
     """校验上传文件是 IPA 并解析名字/版本/包名/图标；非法抛 AppError。"""
     try:
@@ -214,12 +401,16 @@ def inspect_upload(path: Path) -> UploadInfo:
             or text("CFBundleName")
             or executable
         )
+        details = package_details(reader, app_dir, info)
         return UploadInfo(
             name=name[:80],
             version=text("CFBundleShortVersionString")[:40],
             build=text("CFBundleVersion")[:40],
             bundle_id=bundle_id,
             icon=_extract_icon(reader, app_dir, info),
+            extensions=details["extensions"],
+            plugins=details["plugins"],
+            memory_limit=details["memory_limit"],
         )
 
 
@@ -232,6 +423,7 @@ class AppRegistry:
         self._store = StateStore(self.state_dir / "apps.json")
         self._lock = threading.Lock()
         self._records: dict[str, AppRecord] = {}
+        self._details_attempted: set[str] = set()
         self._load()
 
     def _load(self) -> None:
@@ -340,6 +532,11 @@ class AppRegistry:
             record.size = size
             record.imported_at = int(time.time())
             record.ipa_file = filename
+            record.extensions = [dict(e) for e in info.extensions]
+            record.extensions_known = True
+            record.plugins = [dict(p) for p in info.plugins]
+            record.plugins_known = True
+            record.memory_limit = info.memory_limit
             if info.icon:
                 record.icon = info.icon
             self._records[record.id] = record
@@ -352,6 +549,30 @@ class AppRegistry:
         path = self.apps_dir / Path(record.ipa_file).name
         return path if path.exists() else None
 
+    def update_details(
+        self,
+        app_id: str,
+        *,
+        extensions: list | None = None,
+        plugins: list | None = None,
+        memory_limit: bool | None = None,
+        memory_known: bool = False,
+    ) -> None:
+        """回填包结构详情（清单已知扩展/缓存包解析），只填真实数据。"""
+        with self._lock:
+            record = self._records.get(app_id)
+            if record is None:
+                return
+            if extensions is not None:
+                record.extensions = [dict(e) for e in extensions]
+                record.extensions_known = True
+            if plugins is not None:
+                record.plugins = [dict(p) for p in plugins]
+                record.plugins_known = True
+            if memory_known:
+                record.memory_limit = memory_limit
+            self._save_locked()
+
     def mark_installed(
         self,
         app_id: str,
@@ -362,7 +583,10 @@ class AppRegistry:
         team_id: str = "",
         cert_serial: str = "",
         signing_email: str = "",
+        install_options: dict | None = None,
     ) -> AppRecord | None:
+        """install_options 非 None 时（本次是安装）把自定义名/图标/
+        内存模式存登记，续签沿用；续签传 None 不动已存自定义。"""
         with self._lock:
             record = self._records.get(app_id)
             if record is None:
@@ -382,8 +606,67 @@ class AppRegistry:
                 record.cert_serial = cert_serial
             if signing_email:
                 record.signing_email = signing_email.strip().lower()
+            if install_options is not None:
+                record.custom_name = str(
+                    install_options.get("app_name") or ""
+                )
+                mode = str(install_options.get("memory_limit") or "auto")
+                record.memory_limit_mode = (
+                    mode if mode in ("auto", "off", "on") else "auto"
+                )
+                icon_png = install_options.get("icon_png")
+                if icon_png:
+                    self.apps_dir.mkdir(parents=True, exist_ok=True)
+                    filename = f"{record.id}-icon.png"
+                    target = self.apps_dir / filename
+                    target.write_bytes(bytes(icon_png))
+                    try:
+                        os.chmod(target, 0o600)
+                    except OSError:
+                        pass
+                    record.icon_file = filename
+                else:
+                    if record.icon_file:
+                        try:
+                            (self.apps_dir / Path(record.icon_file).name
+                             ).unlink()
+                        except OSError:
+                            pass
+                    record.icon_file = ""
             self._save_locked()
             return record
+
+    def icon_path(self, record: AppRecord) -> Path | None:
+        if not record.icon_file:
+            return None
+        path = self.apps_dir / Path(record.icon_file).name
+        return path if path.exists() else None
+
+    def update_identity(
+        self, app_id: str, *, team_id: str = "", signing_email: str = ""
+    ) -> None:
+        """回填旧登记缺失的 Team/签名账号，不动安装时间与到期。"""
+        with self._lock:
+            record = self._records.get(app_id)
+            if record is None:
+                return
+            changed = False
+            if team_id and not record.team_id:
+                record.team_id = team_id
+                changed = True
+            if signing_email and not record.signing_email:
+                record.signing_email = signing_email.strip().lower()
+                changed = True
+            if changed:
+                self._save_locked()
+
+    def _drop_icon_locked(self, record: AppRecord) -> None:
+        if record.icon_file:
+            try:
+                (self.apps_dir / Path(record.icon_file).name).unlink()
+            except OSError:
+                pass
+            record.icon_file = ""
 
     def delete(self, app_id: str, which: str) -> bool:
         """which=pending 删包与待安装记录；which=installed 只删登记不卸载。"""
@@ -402,11 +685,17 @@ class AppRegistry:
                     record.ipa_file = ""
                 record.imported_at = 0
                 if not record.installed:
+                    self._drop_icon_locked(record)
                     del self._records[app_id]
             elif which == "installed":
                 record.installed_at = 0
                 record.expires = 0
                 record.installed_version = ""
+                # 删已安装登记：自定义名/图标/内存模式随登记一起清，
+                # 待安装包还在时下次安装重新选。
+                record.custom_name = ""
+                record.memory_limit_mode = "auto"
+                self._drop_icon_locked(record)
                 if not record.pending and not record.is_seal:
                     if record.ipa_file:
                         try:
@@ -419,7 +708,31 @@ class AppRegistry:
             self._save_locked()
             return True
 
+    def _backfill_details(self) -> None:
+        """旧登记（详情字段出现前上传的包）首次快照时解析本地 IPA
+        回填；解析失败本进程内不重试，known 保持 False 如实标注。"""
+        for record in self.records():
+            if record.is_seal or record.extensions_known:
+                continue
+            if record.id in self._details_attempted:
+                continue
+            path = self.ipa_path(record)
+            if path is None:
+                continue
+            self._details_attempted.add(record.id)
+            details = inspect_package_details(path)
+            if details is None:
+                continue
+            self.update_details(
+                record.id,
+                extensions=details["extensions"],
+                plugins=details["plugins"],
+                memory_limit=details["memory_limit"],
+                memory_known=True,
+            )
+
     def snapshot(self) -> dict:
+        self._backfill_details()
         records = self.records()
         pending = [r for r in records if r.pending]
         installed = [r for r in records if r.installed]

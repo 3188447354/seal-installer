@@ -7,8 +7,9 @@
   比较用 hmac.compare_digest；进程退出全部失效，不持久化。
 - 状态变更请求必须带 CSRF token 与自定义头，并校验 Host/Origin；
   动作白名单只有 start / answer / cancel / quit。
-- 快照只给当前步骤必需字段，文本统一脱敏；不返回完整邮箱、
-  UDID、Team ID、应用列表或任何秘密。
+- 快照只给页面必需字段，文本统一脱敏；账号邮箱、设备 UDID、
+  应用列表是用户自己的数据，只给本机会话快照；会话/私钥/证书
+  序列号等秘密不下发。
 - iOS 挂起后监听 socket 可能失效：服务循环检测时间跳变与
   accept 错误，自动在同一端口重建监听。
 
@@ -41,6 +42,8 @@ SESSION_TTL = 30 * 60  # 会话滑动有效期（秒）
 SESSION_ABSOLUTE_TTL = 2 * 60 * 60
 QUESTION_TIMEOUT = 10 * 60  # 提问等待上限（秒），配对等待与此对齐
 MAX_BODY = 16 * 1024
+# /api/action 可带 icon_png_base64（PNG ≤2 MB，base64 约 2.8 MB）
+MAX_ACTION_BODY = 3 * 1024 * 1024
 MAX_LOG_LINES = 200
 MAX_MESSAGES = 80
 ALLOWED_ACTIONS = frozenset({
@@ -98,12 +101,32 @@ def _matches(value: str | None, expected_digest: bytes | None) -> bool:
     return hmac.compare_digest(_digest(value), expected_digest)
 
 
+def _tail_digits(text: str) -> str:
+    """从受信任号码文案里取尾号（最后 4 位数字）；没有给 ""。"""
+    digits = "".join(c for c in str(text) if c.isdigit())
+    return digits[-4:] if len(digits) >= 4 else ""
+
+
+def _code_option_action(value: str) -> str:
+    """vendor 双重认证选项值 → 前端结构化 action。"""
+    if value.startswith("text:"):
+        return "sms"
+    if value.startswith("call:"):
+        return "call"
+    if value == "devices":
+        return "devices"
+    if value == "again":
+        return "resend"
+    return value
+
+
 class _Question:
     """一个待回答提问；编排线程阻塞在 event 上等页面回答。"""
 
     def __init__(self, kind: str, title: str, message: str, *,
                  secret: bool = False,
-                 options: list[tuple[str, str]] | None = None):
+                 options: list[tuple[str, str]] | None = None,
+                 tail: str = ""):
         self.id = secrets.token_hex(8)
         self.kind = kind  # text / choice / confirm / code
         self.title = redact_text(title)
@@ -112,18 +135,34 @@ class _Question:
         # options: (返回值, 显示文案)；页面只拿到序号与脱敏文案，
         # 回答按序号映射回原值，原文案不进快照。
         self.options = options or []
+        # 双重认证尾号（短信/电话发到的号码尾 4 位），设备码为空
+        self.tail = tail
         self.event = threading.Event()
         self.answer: Any = None
         self.answered = False
 
     def snapshot(self) -> dict:
+        if self.kind == "code":
+            # 结构化选项供前端复刻双重认证形态；回答仍按 index
+            # 映射回 vendor 原值，action 只是给前端分类渲染。
+            options: Any = [
+                {
+                    "label": redact_text(label),
+                    "action": _code_option_action(str(value)),
+                    "tail": _tail_digits(label),
+                }
+                for value, label in self.options
+            ]
+        else:
+            options = [redact_text(label) for _value, label in self.options]
         return {
             "id": self.id,
             "kind": self.kind,
             "title": self.title,
             "message": self.message,
             "secret": self.secret,
-            "options": [redact_text(label) for _value, label in self.options],
+            "tail": self.tail,
+            "options": options,
         }
 
 
@@ -239,8 +278,17 @@ class GuideBridge:
             }
 
     def _extra(self) -> dict:
+        default_device = {
+            "paired": False, "udid": "", "name": "", "ios_version": "",
+            "wifi": None, "loopback": None, "cellular": None,
+            "developer_mode": None,
+        }
         if self.extra_provider is None:
-            return {"apps": {"pending": [], "installed": []}, "account": {}}
+            return {
+                "apps": {"pending": [], "installed": []},
+                "account": {},
+                "device": default_device,
+            }
         try:
             extra = self.extra_provider() or {}
         except Exception:
@@ -248,6 +296,7 @@ class GuideBridge:
         return {
             "apps": extra.get("apps") or {"pending": [], "installed": []},
             "account": extra.get("account") or {},
+            "device": extra.get("device") or default_device,
         }
 
     # ---------- 编排回调 ----------
@@ -358,8 +407,15 @@ class GuideBridge:
             shown = shown.replace("Send the code again", "重新发送验证码")
             pairs.append((str(value), shown))
         message = text
+        # 尾号只在短信/电话文案里有；设备码文案无号码给 ""。
+        tail = ""
+        match = re.search(
+            r"(?:短信发到|正在拨打) (.+?)(?: 的验证码|，|。)", text
+        )
+        if match:
+            tail = _tail_digits(match.group(1))
         answer = self._ask(
-            _Question("code", "双重认证", message, options=pairs)
+            _Question("code", "双重认证", message, options=pairs, tail=tail)
         )
         return answer if isinstance(answer, str) and answer else None
 
@@ -757,7 +813,16 @@ class GuideServer:
                 last_result = result
                 if self.app_service is not None and job_app is not None:
                     try:
-                        self.app_service.on_installed(job_app, result)
+                        self.app_service.on_installed(
+                            job_app, result,
+                            options=job_options, mode=job_mode,
+                        )
+                    except TypeError:
+                        # 旧签名兼容（测试替身）
+                        try:
+                            self.app_service.on_installed(job_app, result)
+                        except Exception:
+                            pass
                     except Exception:
                         pass
             if cancelled.is_set():
@@ -836,6 +901,55 @@ class GuideServer:
                         if not self.app_service.select_account(email):
                             return 400, {"ok": False, "error": "这个账号不在列表里"}
                         options = dict(options or {}, account_email=email)
+                # 自定义名/图标/内存限制（空名/缺省=不改，auto=不动）
+                from .seal_package import (
+                    clean_app_name,
+                    clean_memory_limit,
+                    validate_icon_png,
+                )
+
+                try:
+                    raw_name = payload.get("app_name")
+                    if raw_name is not None and not isinstance(raw_name, str):
+                        return 400, {"ok": False, "error": "应用名称无效：请输入 1–60 个字的名称。"}
+                    if isinstance(raw_name, str) and raw_name.strip():
+                        options = dict(
+                            options or {}, app_name=clean_app_name(raw_name)
+                        )
+                    raw_memory = payload.get("memory_limit")
+                    if raw_memory is not None:
+                        memory_mode = clean_memory_limit(raw_memory)
+                        if memory_mode != "auto":
+                            options = dict(
+                                options or {}, memory_limit=memory_mode
+                            )
+                    raw_icon = payload.get("icon_png_base64")
+                    if raw_icon is not None:
+                        if not isinstance(raw_icon, str) or not raw_icon:
+                            return 400, {"ok": False, "error": "图标无效：请选择 PNG 图片。"}
+                        import base64
+
+                        try:
+                            icon_bytes = base64.b64decode(
+                                raw_icon.encode("ascii"), validate=True
+                            )
+                        except (ValueError, UnicodeEncodeError):
+                            return 400, {"ok": False, "error": "图标无效：请选择 PNG 图片。"}
+                        options = dict(
+                            options or {},
+                            icon_png=validate_icon_png(icon_bytes),
+                        )
+                except ValueError as exc:
+                    return 400, {"ok": False, "error": str(exc)}
+                if getattr(app, "source", "") == "seal" and options and (
+                    options.get("app_name") or options.get("icon_png")
+                    or options.get("memory_limit")
+                ):
+                    return 400, {
+                        "ok": False,
+                        "error": "Seal 官方包不能改名、换图标或改内存限制："
+                                 "会影响交接识别与 Seal 自身续签。",
+                    }
             if not self._start_run(mode, app, options):
                 return 409, {"ok": False, "error": "正在运行中"}
             return 200, {"ok": True}
@@ -1084,7 +1198,7 @@ def _make_handler(guide: GuideServer) -> type[BaseHTTPRequestHandler]:
             except ValueError:
                 self._error(400, "Content-Length 无效")
                 return
-            if length < 0 or length > MAX_BODY:
+            if length < 0 or length > MAX_ACTION_BODY:
                 self._error(413, "请求过大")
                 return
             raw = self.rfile.read(length) if length else b""
@@ -1348,6 +1462,17 @@ class AppService:
         self.accounts.accounts()  # 触发旧单账号迁移
         self.registry = AppRegistry(config.state_dir)
         self._sync_seal_record()
+        # 设备网络状态（wifi/loopback/cellular）：探测要跑 ifconfig +
+        # 回环发包，最长几秒，快照不能同步等。后台单飞刷新 + 缓存，
+        # 快照只读缓存；首次还没探到给 null，探到后下一次快照有值。
+        self.network_probe = None  # 测试可注入；None 用 doctor.network_state
+        self._device_cache: dict = {
+            "wifi": None, "loopback": None, "cellular": None,
+        }
+        self._device_cache_at = 0.0
+        self._device_probe_lock = threading.Lock()
+        self._device_probing = False
+        self._pairing_cache: tuple[bytes, str, str] | None = None
 
     def _installer_record(self) -> dict:
         from . import secret_store
@@ -1410,6 +1535,24 @@ class AppService:
                     self.registry.ensure_seal_official(
                         version=latest.version, size=latest.size
                     )
+                    from .apps import SEAL_APP_ID
+
+                    seal_record = self.registry.get(SEAL_APP_ID)
+                    if latest.extensions and not (
+                        seal_record and seal_record.extensions_known
+                    ):
+                        # 官方包未下载时扩展列表以清单为准（真实数据）；
+                        # 插件/内存清单里没有，保持 unknown/null。
+                        self.registry.update_details(
+                            SEAL_APP_ID,
+                            extensions=[
+                                {
+                                    "name": ext.rsplit(".", 1)[-1],
+                                    "bundle_id": ext,
+                                }
+                                for ext in latest.extensions
+                            ],
+                        )
                     return
                 except Exception:
                     continue
@@ -1419,6 +1562,12 @@ class AppService:
     def _backfill_team_ids(self, apps_snapshot: dict) -> None:
         record = self._installer_record()
         derived: dict[str, str] = {}
+        accounts = self.accounts.accounts()
+        # 旧登记（signing_email 字段出现前）只有 signed_id 没有签名
+        # 账号：只有一个账号时归属无歧义，可以反推；多账号不猜。
+        single = (
+            str(accounts[0].get("email") or "") if len(accounts) == 1 else ""
+        )
         main_id = str(record.get("main_id") or "")
         prefix = "com.mjorb.seal."
         if main_id.startswith(prefix) and len(main_id) > len(prefix):
@@ -1429,15 +1578,39 @@ class AppService:
         for item in apps_snapshot.get("installed", []):
             signed = str(item.get("signed_id") or "")
             bundle = str(item.get("bundle_id") or "")
-            owner = str(item.get("signing_email") or "")
+            owner = str(item.get("signing_email") or "") or single
             if owner and bundle and signed.startswith(bundle + "."):
                 derived.setdefault(owner.lower(), signed[len(bundle) + 1:])
-        for account in self.accounts.accounts():
+        # 安装记录可能不在保险库（旧版只写了 apps.json 登记）：
+        # 直接看登记表记录本身的 signed_id / team_id。
+        for app in self.registry.records():
+            owner = app.signing_email or single
+            if not owner:
+                continue
+            if app.team_id:
+                derived.setdefault(owner.lower(), app.team_id)
+            elif app.bundle_id and app.signed_id.startswith(
+                app.bundle_id + "."
+            ):
+                suffix = app.signed_id[len(app.bundle_id) + 1:]
+                if suffix and "." not in suffix:
+                    derived.setdefault(owner.lower(), suffix)
+        for account in accounts:
             email = str(account.get("email") or "")
             if email and not account.get("team_id"):
                 team = derived.get(email.lower(), "")
                 if team and "." not in team:
                     self.accounts.update_meta(email, team_id=team)
+        # 把反推出的归属写回旧登记，下次打开直接命中。
+        for app in self.registry.records():
+            owner = app.signing_email or single
+            team = derived.get(owner.lower(), "") if owner else ""
+            if owner and team and "." not in team and (
+                not app.signing_email or not app.team_id
+            ) and app.signed_id.endswith("." + team):
+                self.registry.update_identity(
+                    app.id, team_id=team, signing_email=owner
+                )
 
     def _accounts_snapshot(self, apps_snapshot: dict) -> list[dict]:
         counts: dict[str, int] = {}
@@ -1450,14 +1623,126 @@ class AppService:
             item["signed_count"] = counts.get(item["email"].lower(), 0)
         return result
 
-    def snapshot_extra(self) -> dict:
+    # 设备网络状态缓存有效期：快照轮询频繁，20 秒内不重复探测
+    _DEVICE_CACHE_TTL = 20.0
+
+    def _refresh_device_cache(self) -> None:
+        """后台单飞刷新 wifi/loopback/cellular 缓存，不阻塞快照。"""
+        with self._device_probe_lock:
+            if self._device_probing:
+                return
+            if (
+                self._device_cache_at
+                and time.monotonic() - self._device_cache_at
+                < self._DEVICE_CACHE_TTL
+            ):
+                return
+            self._device_probing = True
+
+        def probe() -> None:
+            try:
+                if self.network_probe is not None:
+                    state = self.network_probe()
+                else:
+                    from .doctor import network_state
+
+                    state = network_state()
+                if isinstance(state, dict):
+                    with self._device_probe_lock:
+                        self._device_cache = {
+                            key: state.get(key)
+                            for key in ("wifi", "loopback", "cellular")
+                        }
+                        self._device_cache_at = time.monotonic()
+            except Exception:
+                # 失败也记时间节流，避免每次快照都起探测线程
+                with self._device_probe_lock:
+                    self._device_cache_at = time.monotonic()
+            finally:
+                with self._device_probe_lock:
+                    self._device_probing = False
+
+        threading.Thread(
+            target=probe, name="seal-device-probe", daemon=True
+        ).start()
+
+    def _device_snapshot(self, ios_version: str) -> dict:
+        """设备状态：配对/UDID/名字是真实记录；wifi/loopback/
+        cellular 是后台探测缓存（首次 null）；developer_mode
+        已配对推断 true（配对本身要求开发者模式且连接时校验），
+        未配对 null（测不到，不假装 false）。"""
         from . import secret_store
 
-        names: set[str] = set()
+        self._refresh_device_cache()
+        paired = False
+        udid = ""
+        name = ""
         try:
-            names = set(self.vault.names())
+            raw = self.vault.get(secret_store.PAIRING_RECORD)
         except Exception:
-            names = set()
+            raw = None
+        if raw:
+            paired = True
+            digest = hashlib.sha256(raw).digest()
+            if self._pairing_cache and self._pairing_cache[0] == digest:
+                _digest, udid, name = self._pairing_cache
+            else:
+                try:
+                    from .vendor.baristore.pairing import identity
+
+                    record = identity.PairingRecord.from_bytes(raw)
+                    if record is not None:
+                        udid = str(record.peer.udid or "")
+                        name = str(record.peer.name or "")
+                except Exception:
+                    pass
+                self._pairing_cache = (digest, udid, name)
+        if not udid or not name:
+            installer = self._installer_record()
+            udid = udid or str(installer.get("device_udid") or "")
+            name = name or str(installer.get("device_name") or "")
+        with self._device_probe_lock:
+            network = dict(self._device_cache)
+        return {
+            "paired": paired,
+            "udid": udid,
+            "name": name,
+            "ios_version": ios_version,
+            "wifi": network.get("wifi"),
+            "loopback": network.get("loopback"),
+            "cellular": network.get("cellular"),
+            "developer_mode": True if paired else None,
+        }
+
+    def _backfill_seal_details(self) -> None:
+        """官方包已下载到缓存时解析真实扩展/插件/内存；没下载就
+        保持清单已知扩展 + plugins_known=False + memory_limit=null。"""
+        from .apps import SEAL_APP_ID, inspect_package_details
+
+        record = self.registry.get(SEAL_APP_ID)
+        if record is None or record.plugins_known:
+            return
+        installer = self._installer_record()
+        filename = str(installer.get("ipa_filename") or "")
+        if not filename:
+            return
+        cache_path = (
+            Path(self.config.state_dir) / "cache" / Path(filename).name
+        )
+        if not cache_path.exists():
+            return
+        details = inspect_package_details(cache_path)
+        if details is None:
+            return
+        self.registry.update_details(
+            SEAL_APP_ID,
+            extensions=details["extensions"],
+            plugins=details["plugins"],
+            memory_limit=details["memory_limit"],
+            memory_known=True,
+        )
+
+    def snapshot_extra(self) -> dict:
         self.accounts.reload()
         current = self.accounts.current() or {}
         email = str(current.get("email") or "")
@@ -1471,6 +1756,7 @@ class AppService:
                 ios_version = ""
         from .orchestration import pairing_route
 
+        self._backfill_seal_details()
         apps_snapshot = self.registry.snapshot()
         # 签名抽屉预填：默认原 ID 追加当前选中账号 TeamID（Seal 即
         # com.mjorb.seal.<TeamID>），切换账号默认随之变化；同一账号
@@ -1490,7 +1776,11 @@ class AppService:
                 continue
             item["signing_email"] = email
             item["team_known"] = bool(team_id)
-            if record.signed_id and record.signing_email == email:
+            if record.signed_id and (
+                record.signing_email == email
+                or (not record.signing_email
+                    and len(self.accounts.accounts()) == 1)
+            ):
                 item["default_bundle_id"] = record.signed_id
             else:
                 item["default_bundle_id"] = (
@@ -1501,19 +1791,30 @@ class AppService:
                     )
                     else record.bundle_id
                 )
+        accounts_snapshot = self._accounts_snapshot(apps_snapshot)
+        current_public = next(
+            (a for a in accounts_snapshot if a["email"] == email), {}
+        )
+        device = self._device_snapshot(ios_version)
         return {
             "apps": apps_snapshot,
+            "device": device,
             "account": {
                 "ios_version": ios_version,
                 "pairing_route": pairing_route(ios_version),
-                "paired": secret_store.PAIRING_RECORD in names,
+                "paired": device["paired"],
                 "logged_in": bool(email)
                 and self.accounts.has_session(email),
                 "email": email,
                 "key_ready": bool(email) and self.accounts.has_key(email),
                 "cert_ready": bool(current.get("cert_serial"))
                 or (bool(email) and self.accounts.has_key(email)),
-                "accounts": self._accounts_snapshot(apps_snapshot),
+                # 当前账号的证书/名额（与 accounts[] 每项同口径）
+                "cert_name": current_public.get("cert_name", ""),
+                "cert_expires": current_public.get("cert_expires"),
+                "appid_used": current_public.get("appid_used"),
+                "can_sign": current_public.get("can_sign"),
+                "accounts": accounts_snapshot,
             },
         }
 
@@ -1523,6 +1824,8 @@ class AppService:
             return None
         if record.is_seal:
             return record
+        # 续签沿用已装自定义图标：把图标文件路径挂到记录上给编排层
+        record.icon_path = self.registry.icon_path(record)  # type: ignore[attr-defined]
         path = self.registry.ipa_path(record)
         if path is None:
             # 已安装但包被删：续签走描述文件刷新捷径仍可试。
@@ -1554,7 +1857,19 @@ class AppService:
     def delete(self, app_id: str, which: str) -> bool:
         return self.registry.delete(app_id, which)
 
-    def on_installed(self, app: Any, result: Any) -> None:
+    def on_installed(self, app: Any, result: Any,
+                     options: dict | None = None,
+                     mode: str = "install") -> None:
+        # 安装成功才存本次自定义（名/图标/内存模式）供续签沿用；
+        # 续签不动已存自定义。options 为空的安装=恢复原样，清掉旧自定义。
+        install_options = None
+        if mode == "install" and getattr(app, "source", "") != "seal":
+            opts = options or {}
+            install_options = {
+                "app_name": opts.get("app_name") or "",
+                "memory_limit": opts.get("memory_limit") or "auto",
+                "icon_png": opts.get("icon_png"),
+            }
         self.registry.mark_installed(
             str(getattr(app, "id", "") or ""),
             version=str(getattr(result, "version", "") or ""),
@@ -1563,6 +1878,7 @@ class AppService:
             team_id=str(getattr(result, "team_id", "") or ""),
             cert_serial=str(getattr(result, "cert_serial", "") or ""),
             signing_email=str(getattr(result, "account_email", "") or ""),
+            install_options=install_options,
         )
         if getattr(app, "source", "") == "seal":
             self._sync_seal_record()

@@ -51,6 +51,47 @@ class PackageError(Exception):
     pass
 
 
+MEMORY_LIMIT_ENTITLEMENT = (
+    "com.apple.developer.kernel.increased-memory-limit"
+)
+MEMORY_LIMIT_MODES = ("auto", "off", "on")
+MAX_APP_NAME_CHARS = 60
+MAX_ICON_PNG_BYTES = 2 * 1024 * 1024
+_PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+
+
+def clean_app_name(value: object) -> str:
+    """校验自定义显示名：非空、≤60 字、无控制字符。非法抛 ValueError。"""
+    if not isinstance(value, str):
+        raise ValueError("应用名称无效：请输入 1–60 个字的名称。")
+    name = value.strip()
+    if not name or len(name) > MAX_APP_NAME_CHARS:
+        raise ValueError("应用名称无效：请输入 1–60 个字的名称。")
+    if any(ord(c) < 0x20 or ord(c) == 0x7F for c in name):
+        raise ValueError("应用名称无效：不能包含控制字符。")
+    return name
+
+
+def clean_memory_limit(value: object) -> str:
+    if value is None or value == "":
+        return "auto"
+    if value not in MEMORY_LIMIT_MODES:
+        raise ValueError("内存限制选项无效：只能是 auto、off 或 on。")
+    return str(value)
+
+
+def validate_icon_png(data: object) -> bytes:
+    """校验自定义图标：PNG 魔数 + IHDR、≤2 MB。非法抛 ValueError。"""
+    if not isinstance(data, (bytes, bytearray)) or not data:
+        raise ValueError("图标无效：请选择 PNG 图片。")
+    raw = bytes(data)
+    if len(raw) > MAX_ICON_PNG_BYTES:
+        raise ValueError("图标太大了：PNG 不能超过 2 MB。")
+    if not raw.startswith(_PNG_MAGIC) or raw[12:16] != b"IHDR":
+        raise ValueError("图标无效：请选择 PNG 图片。")
+    return raw
+
+
 @dataclass
 class BundleInfo:
     dir: str
@@ -209,15 +250,21 @@ def independent_extension_dirs(package: PackageInfo) -> set[str]:
 
 def rewrite_info(
     info: dict, *, original_id: str, mapped_id: str, is_main: bool,
-    seal: bool = True,
+    seal: bool = True, app_name: str = "",
 ) -> dict:
     """按原生 Seal 签名规则改写一份 Info.plist（不改 CFBundleIdentifier，
-    那由签名计划的 Signing.new_id 负责；版本字段不改写）。"""
+    那由签名计划的 Signing.new_id 负责；版本字段不改写）。
+
+    app_name 非空时主 App 显示名改成它（CFBundleDisplayName 与
+    CFBundleName 一起写，扩展名不动）。"""
     out = dict(info)
     out["ALTBundleID"] = original_id
     out["ALTDevicePairingString"] = PAIRING_PLACEHOLDER
     out.pop("DTXcode", None)
     out.pop("DTXcodeBuild", None)
+    if is_main and app_name:
+        out["CFBundleDisplayName"] = app_name
+        out["CFBundleName"] = app_name
     if is_main and seal:
         out["SealOriginalBundleIdentifier"] = CANONICAL_BUNDLE_ID
         _ensure_url_schemes(out, mapped_id)
@@ -282,11 +329,18 @@ def bundle_entitlements(
     app_id_identifier: str,
     profile_entitlements: dict,
     seal: bool = True,
+    is_main: bool = False,
+    memory_limit: str = "auto",
 ) -> dict:
     """签名 entitlements：三项基础 + 扩展真正请求且 profile 授权的能力。
 
     不写 App Group / keychain-access-groups（Seal 本体没有）。
     请求了 profile 没授权的能力时 fail-closed，不静默丢弃。
+
+    memory_limit 只作用于主 App：on 必须 profile 已授权
+    increased-memory-limit 才写 true，没授权明确报错不假装；
+    off 删除该项（哪怕包和 profile 都有）；auto 不动（走原有
+    「请求且授权才保留」逻辑）。
     """
     result = {
         "application-identifier": f"{team_id}.{app_id_identifier}",
@@ -294,6 +348,8 @@ def bundle_entitlements(
         "get-task-allow": bool(profile_entitlements.get("get-task-allow", True)),
     }
     requested = set(bundle.entitlements.keys()) - _TOPOLOGY_IGNORED
+    if is_main and memory_limit == "off":
+        requested.discard(MEMORY_LIMIT_ENTITLEMENT)
     for key in sorted(requested):
         if key not in profile_entitlements:
             if seal:
@@ -304,6 +360,14 @@ def bundle_entitlements(
             # 对应功能在该应用里不可用，其余照常。
             continue
         result[key] = profile_entitlements[key]
+    if is_main and memory_limit == "on":
+        if MEMORY_LIMIT_ENTITLEMENT not in profile_entitlements:
+            raise PackageError(
+                "描述文件没有授权 increased-memory-limit（内存限制解除），"
+                "已停止签名：这个账号开不了该能力，"
+                "或门户请求还没生效，稍后重试。"
+            )
+        result[MEMORY_LIMIT_ENTITLEMENT] = True
     if not seal:
         # 描述文件实际授权的 App Group 带上（门户已注册时才有）。
         groups = profile_entitlements.get("com.apple.security.application-groups")
@@ -421,6 +485,71 @@ class SignResult:
     expires: int
 
 
+def _icon_file_bases(info: dict) -> list[str]:
+    """Info.plist CFBundleIcons（含 ~ipad）声明的图标文件基名。"""
+    bases: list[str] = []
+    for key in ("CFBundleIcons", "CFBundleIcons~ipad"):
+        icons = info.get(key)
+        primary = icons.get("CFBundlePrimaryIcon") if isinstance(icons, dict) else None
+        files = primary.get("CFBundleIconFiles") if isinstance(primary, dict) else None
+        if not isinstance(files, list):
+            continue
+        for base in files:
+            if not isinstance(base, str) or not base.strip():
+                continue
+            base = base.strip()
+            if base.lower().endswith(".png"):
+                base = base[:-4]
+            if "/" in base or base in bases:
+                continue
+            bases.append(base)
+    return bases
+
+
+def _apply_icon(ipa, main_dir: str, info: dict, icon_png: bytes) -> dict:
+    """把自定义图标写进主 App，返回可能改过的 Info.plist。
+
+    有 CFBundleIcons 声明：替换声明基名对应的现有图标文件
+    （.png/@2x/@3x），声明了但包里没有松散文件（图标在
+    Assets.car 里）时补写 <基名>@2x.png 并去掉 CFBundleIconName，
+    让系统用松散文件。无声明：写 AppIcon60x60@2x.png 并补
+    CFBundleIcons 声明。
+    """
+    bases = _icon_file_bases(info)
+    if not bases:
+        ipa.put(f"{main_dir}/AppIcon60x60@2x.png", icon_png)
+        out = dict(info)
+        icons = dict(out.get("CFBundleIcons") or {})
+        primary = dict(icons.get("CFBundlePrimaryIcon") or {})
+        primary.pop("CFBundleIconName", None)
+        primary["CFBundleIconFiles"] = ["AppIcon60x60"]
+        icons["CFBundlePrimaryIcon"] = primary
+        out["CFBundleIcons"] = icons
+        return out
+    for base in bases:
+        replaced = False
+        for suffix in (".png", "@2x.png", "@3x.png"):
+            path = f"{main_dir}/{base}{suffix}"
+            if path in ipa.files:
+                ipa.put(path, icon_png)
+                replaced = True
+        if not replaced:
+            ipa.put(f"{main_dir}/{base}@2x.png", icon_png)
+    # 松散文件已就位；去掉 asset catalog 图标名避免系统优先用旧图
+    out = dict(info)
+    for key in ("CFBundleIcons", "CFBundleIcons~ipad"):
+        icons = out.get(key)
+        if isinstance(icons, dict) and isinstance(
+            icons.get("CFBundlePrimaryIcon"), dict
+        ):
+            icons = dict(icons)
+            primary = dict(icons["CFBundlePrimaryIcon"])
+            if primary.pop("CFBundleIconName", None) is not None:
+                icons["CFBundlePrimaryIcon"] = primary
+                out[key] = icons
+    return out
+
+
 def sign_ipa(
     package: PackageInfo,
     *,
@@ -432,16 +561,34 @@ def sign_ipa(
     progress=None,
     seal: bool = True,
     main_id_override: str = "",
+    app_name: str = "",
+    memory_limit: str = "auto",
+    icon_png: bytes | None = None,
 ) -> SignResult:
     """签名 IPA。Seal 按固定身份；任意应用原 ID+TeamID 或自定义 ID。
 
     `profiles` 以 bundle dir 为键：主 App 必有；独立扩展各有自己的；
     共享扩展不在其中，复用主 profile（application-identifier 指向主 App）。
+
+    app_name/icon_png/memory_limit 是安装抽屉的自定义选项，只作用于
+    主 App；Seal 官方包拒绝三者（改名/图标/内存能力会影响交接与
+    Seal 自身续签识别，见 orchestration 的开跑前校验，这里兜底）。
     """
     from .vendor.baristore import der
     from .vendor.baristore.sign import bundle as bundle_mod
     from .vendor.baristore.sign import codesign
 
+    try:
+        custom_name = clean_app_name(app_name) if app_name else ""
+        memory_mode = clean_memory_limit(memory_limit)
+        custom_icon = validate_icon_png(icon_png) if icon_png else None
+    except ValueError as exc:
+        raise PackageError(str(exc)) from exc
+    if seal and (custom_name or custom_icon or memory_mode != "auto"):
+        raise PackageError(
+            "Seal 官方包不能改名、换图标或改内存限制："
+            "会影响交接识别与 Seal 自身续签，已停止签名。"
+        )
     ids = mapped_ids(
         package, team_id, seal=seal, main_id_override=main_id_override
     )
@@ -455,13 +602,19 @@ def sign_ipa(
         bundle = bundles.get(info.dir)
         if bundle is None:
             raise PackageError(f"安装包里找不到 {info.name}，已停止签名")
+        is_main = info.dir == package.main.dir
         rewritten = rewrite_info(
             bundle.info,
             original_id=info.original_id,
             mapped_id=ids[info.dir],
-            is_main=info.dir == package.main.dir,
+            is_main=is_main,
             seal=seal,
+            app_name=custom_name if is_main else "",
         )
+        if is_main and custom_icon:
+            rewritten = _apply_icon(
+                ipa, info.dir, rewritten, custom_icon
+            )
         ipa.write_info(info.dir, rewritten)
         bundle.info = rewritten
 
@@ -481,6 +634,8 @@ def sign_ipa(
             app_id_identifier=app_id_identifier,
             profile_entitlements=profile_info.entitlements,
             seal=seal,
+            is_main=info.dir == package.main.dir,
+            memory_limit=memory_mode,
         )
         plan_bundles[info.dir] = bundle_mod.Signing(ids[info.dir], profile, entitlements)
 

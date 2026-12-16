@@ -284,7 +284,7 @@ class WebBundleIDTest(unittest.TestCase):
             Path(__file__).resolve().parent.parent
             / "seal_installer" / "page.html"
         ).read_text(encoding="utf-8")
-        for marker in ("签名安装", "openSignDrawer", "pickSignAccount",
+        for marker in ("签名并安装", "openSignDrawer", "pickSignAccount",
                        "signBundleTouched", "meta-row input.meta-input"):
             self.assertIn(marker, page)
         self.assertNotIn("清空恢复默认", page)

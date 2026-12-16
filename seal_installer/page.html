@@ -40,7 +40,7 @@
     -webkit-text-size-adjust:100%;
   }
   main { max-width:560px; margin:0 auto; }
-  body.subpage { padding-bottom:calc(36px + env(safe-area-inset-bottom)); }
+  body.subpage { padding-bottom:calc(110px + env(safe-area-inset-bottom)); }
   /* 子页导航栏：wd .navigationBarTitleDisplayMode(.inline)——
      左返回（‹ 上一页标题）、居中小标题、右操作；无大标题 */
   .navbar {
@@ -48,19 +48,34 @@
     margin:-6px -4px 14px;
   }
   .navbar .nav-left, .navbar .nav-right {
-    appearance:none; border:none; background:transparent; cursor:pointer;
-    font-family:inherit; font-size:17px; color:var(--accent);
-    min-height:44px; padding:6px 4px; display:flex; align-items:center;
-    gap:3px; flex:none; transition:opacity .2s var(--ease);
+    appearance:none; cursor:pointer; font-family:inherit; flex:none;
+    display:flex; align-items:center; justify-content:center;
+    transition:transform .2s var(--ease), opacity .2s var(--ease);
+    background:var(--tabbar); border:1px solid var(--line);
+    box-shadow:0 2px 8px rgba(0,0,0,.05);
+    backdrop-filter:blur(20px) saturate(160%);
+    -webkit-backdrop-filter:blur(20px) saturate(160%);
   }
-  .navbar .nav-left:active, .navbar .nav-right:active { opacity:.45; }
-  .navbar .nav-left .chev { font-size:26px; line-height:1; font-weight:400; }
+  .navbar .nav-left.circle, .navbar .nav-right {
+    width:44px; height:44px; border-radius:50%; color:var(--text);
+    font-size:24px; font-weight:400; padding:0;
+  }
+  .navbar .nav-right { color:var(--accent); font-size:28px; }
+  .navbar .nav-left.cancel {
+    height:44px; border-radius:99px; padding:0 18px;
+    font-size:17px; color:var(--accent);
+  }
+  .navbar .nav-left:active, .navbar .nav-right:active {
+    transform:scale(.94); opacity:.7;
+  }
+  .navbar .nav-left .chev { font-size:30px; line-height:1; font-weight:300;
+    margin-top:-3px; }
   .navbar .nav-title {
     position:absolute; left:50%; transform:translateX(-50%);
     font-size:17px; font-weight:600; white-space:nowrap;
     max-width:52%; overflow:hidden; text-overflow:ellipsis;
   }
-  .navbar .nav-right { margin-left:auto; font-size:24px; font-weight:400; }
+  .navbar .nav-right { margin-left:auto; }
   .navbar .nav-right.text { font-size:17px; }
   .hidden { display:none !important; }
   .muted { color:var(--muted); font-size:14px; line-height:1.6; }
@@ -135,25 +150,26 @@
     border-top:1px solid var(--line); overflow-wrap:anywhere;
   }
   .mgmt-stack { display:flex; flex-direction:column; gap:10px; }
-  button.wd-action {
+  .wd-action {
     appearance:none; width:100%; min-height:54px; border-radius:12px;
+    box-sizing:border-box; cursor:pointer;
     font-size:17px; font-weight:600; font-family:inherit; cursor:pointer;
     display:flex; align-items:center; justify-content:center; gap:8px;
     transition:transform .16s var(--ease), opacity .16s var(--ease);
   }
-  button.wd-action:active { transform:scale(.985); }
-  button.wd-action.primary {
+  .wd-action:active { transform:scale(.985); }
+  .wd-action.primary {
     background:var(--accent); color:#fff; border:none;
     box-shadow:0 7px 14px rgba(10,132,255,.28);
   }
-  button.wd-action.outline {
+  .wd-action.outline {
     background:transparent; color:var(--accent);
     border:1px solid var(--accent); box-shadow:none;
   }
-  button.wd-action:disabled { opacity:.45; box-shadow:none; }
-  button.wd-action .btn-spin { margin-right:0; }
+  .wd-action:disabled { opacity:.45; box-shadow:none; }
+  .wd-action .btn-spin { margin-right:0; }
   h2.account-title { font-size:22px; font-weight:600; margin:18px 2px 4px; }
-  button.big:disabled { opacity:.6; box-shadow:none; }
+  button.big:disabled { background:rgba(10,132,255,.38); opacity:1; box-shadow:none; }
   .card-in { animation:fade-in .3s var(--ease) both; }
   .card-out { opacity:0; transition:opacity .25s var(--ease); }
   .btn-spin {
@@ -229,16 +245,17 @@
     position:relative; display:flex; gap:16px; text-align:center;
     margin-top:16px; height:35px;
   }
-  .tabs > div {
+  .tabs > div:not(.tab-ink) {
     flex:1; cursor:pointer; height:24px; line-height:24px; color:var(--muted);
     font-size:17px; font-weight:500; transition:color .3s var(--ease), opacity .25s var(--ease);
     user-select:none; -webkit-user-select:none;
   }
-  .tabs > div:active { opacity:.6; }
-  .tabs > div.sel { color:var(--accent); }
+  .tabs > div:not(.tab-ink):active { opacity:.6; }
+  .tabs > div:not(.tab-ink).sel { color:var(--accent); }
   .tabs .count { font-size:13px; font-weight:500; margin-left:5px; }
-  .tab-ink {
+  .tabs > .tab-ink {
     position:absolute; bottom:0; left:0; height:3px; border-radius:99px;
+    pointer-events:none;
     background:var(--accent); width:calc((100% - 16px) / 2);
     transition:transform .32s var(--ease);
   }
@@ -261,11 +278,13 @@
   .list { background:var(--card); border-radius:20px; padding:6px 16px; }
   .app-row {
     display:flex; gap:14px; align-items:center; padding:14px 8px; margin:0 -8px;
-    cursor:pointer; border-bottom:1px solid var(--line); border-radius:14px;
+    cursor:pointer; border-radius:14px; position:relative;
     transition:background .25s var(--ease), transform .25s var(--ease);
     user-select:none; -webkit-user-select:none; -webkit-touch-callout:none;
   }
-  .app-row:last-child { border-bottom:none; }
+  .app-row::after { content:""; position:absolute; left:74px; right:8px;
+    bottom:0; height:1px; background:var(--line); }
+  .app-row:last-child::after { display:none; }
   .app-row:active { background:var(--press); transform:scale(.99); }
   .app-icon {
     width:52px; height:52px; border-radius:13px; flex:none; object-fit:cover;
@@ -343,13 +362,12 @@
     user-select:none; -webkit-user-select:none; -webkit-touch-callout:none;
   }
   .group-row:last-child { border-bottom:none; }
-  .group-row .ic { color:var(--accent); font-size:18px; width:24px; text-align:center; flex:none; }
+  .group-row .ic { color:var(--accent); width:34px; flex:none; display:grid; place-items:center; line-height:0; }
   .group-row .grow { flex:1; }
   .group-row .val {
     color:var(--muted); font-size:16px; font-weight:500;
     max-width:55%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
   }
-  .group-row .val.ok { color:var(--ok); }
   .group-row.clickable { cursor:pointer; }
   .group-row.clickable:active { background:var(--press); }
   /* 账号列表 wd CertificatesRootView：行 minHeight62、邮箱 body semibold、
@@ -529,7 +547,8 @@
     user-select:none; -webkit-user-select:none;
   }
   .tabbar > div:active { transform:scale(.95); }
-  .tabbar > div .tic { font-size:19px; display:block; }
+  .tabbar > div .tic { display:grid; place-items:center; height:24px; }
+  .tabbar > div { padding:8px 54px; }
   .tabbar > div.sel { background:var(--tab-sel); color:var(--accent); font-weight:600; }
   .toast {
     position:fixed; left:50%; transform:translateX(-50%);
@@ -538,6 +557,84 @@
     padding:10px 18px; font-size:14px; max-width:88vw; text-align:center;
     animation:fade-up .3s var(--ease) both;
   }
+  /* 签名证书页（截图复刻）：单页签 + 两卡 */
+  .cert-tabs { display:flex; margin-top:10px; }
+  .cert-tabs > div { flex:1; text-align:center; font-size:19px;
+    font-weight:600; padding-bottom:10px; position:relative; }
+  .cert-tabs > div::after { content:""; position:absolute; left:50%;
+    transform:translateX(-50%); bottom:0; width:56px; height:3px;
+    border-radius:99px; background:var(--accent); }
+  .cert-stack { display:flex; flex-direction:column; gap:18px; margin-top:18px; }
+  .cert-card { background:var(--card); border-radius:24px; padding:8px 20px 18px; }
+  .cert-card .meta-row { padding:16px 0; font-size:17px; }
+  .cert-card .meta-key { color:var(--muted); }
+  .cert-card .meta-val { color:var(--text); }
+  .cert-card .meta-val.ok { color:var(--ok-bright); }
+  .cert-card .meta-val.mono { font-family:ui-monospace,"SF Mono",Menlo,monospace;
+    font-size:15px; }
+  .cert-name-row { display:flex; align-items:center; padding:18px 0 4px; }
+  .cert-name { flex:1; font-size:24px; font-weight:700; }
+  .cert-menu-btn { appearance:none; border:none; background:transparent;
+    color:var(--muted); font-size:22px; cursor:pointer; padding:4px 8px;
+    font-family:inherit; letter-spacing:2px; }
+  .cert-apps-head { display:flex; padding:14px 0 4px; font-size:14px;
+    color:var(--muted); border-top:1px solid var(--line); margin-top:2px; }
+  .cert-apps-head .n { margin-left:auto; }
+  .cert-app-row { display:flex; gap:12px; align-items:center; padding:10px 0 2px; }
+  .cert-app-row .app-icon { width:44px; height:44px; border-radius:11px; }
+  .cert-app-row .ca-name { font-size:16px; font-weight:600; }
+  .cert-app-row .ca-id { font-size:12.5px; color:var(--muted);
+    font-family:ui-monospace,"SF Mono",Menlo,monospace; margin-top:2px;
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .chev-updown { color:var(--faint); font-size:13px; margin-left:6px; }
+  /* 设备页四段进度 + 字段卡 */
+  .hero-card { position:relative; }
+  .hero-info { position:absolute; top:14px; right:16px; appearance:none;
+    border:none; background:transparent; color:var(--muted); cursor:pointer;
+    font-size:19px; padding:6px; font-family:inherit; }
+  .device-progress { display:flex; gap:10px; }
+  .device-progress > div { flex:1; text-align:center; }
+  .device-progress .capsule { height:5px; border-radius:99px; background:var(--line); }
+  .device-progress .capsule.done { background:var(--ok-bright); }
+  .device-progress .capsule.current { background:var(--accent); }
+  .device-progress .step-label { font-size:13px; margin-top:8px; color:var(--text);
+    white-space:nowrap; }
+  .device-fields { background:var(--card); border-radius:24px; padding:6px 20px; }
+  .device-fields .meta-row { padding:17px 0; font-size:17px; }
+  .device-fields .meta-val.ok { color:var(--ok-bright); }
+  .device-fields .meta-val.mono { font-family:ui-monospace,"SF Mono",Menlo,monospace;
+    font-size:14px; }
+  /* 签名抽屉字段行可点 */
+  .meta-row.clickable { cursor:pointer; }
+  .meta-row .row-chev { color:var(--faint); flex:none; }
+  /* 双重认证（wd AddAccountView verificationContent） */
+  .verify-head { text-align:center; padding:24px 0 4px; }
+  .verify-head .vh-icon { color:var(--accent); line-height:0; }
+  .verify-head h2 { font-size:22px; font-weight:600; margin:12px 0 0; }
+  .verify-head p { font-size:15px; color:var(--muted); margin:8px 0 0;
+    line-height:1.55; }
+  .verify-head .vh-email { font-size:15px; font-weight:500; }
+  .code-boxes { display:flex; gap:8px; justify-content:center;
+    background:var(--card); border-radius:16px; padding:16px 12px;
+    position:relative; cursor:text; }
+  .code-box { width:40px; height:48px; border-radius:10px;
+    border:1.5px solid var(--line); display:grid; place-items:center;
+    font-size:26px; font-weight:600;
+    font-family:ui-monospace,"SF Mono",Menlo,monospace; }
+  .code-box.filled { border-color:var(--accent); }
+  .code-hidden-input { position:absolute; inset:0; opacity:0; width:100%;
+    height:100%; margin:0; padding:0; border:none; background:transparent;
+    font-size:16px; }
+  .verify-stack { display:flex; flex-direction:column; gap:22px; }
+  .text-btn { appearance:none; border:none; background:transparent;
+    color:var(--accent); font-size:16px; font-family:inherit; cursor:pointer;
+    padding:6px; }
+  .text-btn:disabled { color:var(--faint); }
+  .phone-card { background:var(--card); border-radius:24px; padding:0 16px; }
+  .phone-row { display:flex; align-items:center; padding:14px 0;
+    font-size:16px; cursor:pointer; }
+  .phone-row + .phone-row { border-top:1px solid var(--line); }
+  .phone-row .check { margin-left:auto; color:var(--accent); font-weight:600; }
   @media (prefers-reduced-motion:reduce) {
     *, *::before, *::after {
       animation:none !important; transition:none !important;
@@ -590,14 +687,14 @@
   <section id="view-me" class="hidden">
     <div class="group-label">签名</div>
     <div class="group">
-      <div class="group-row clickable" id="me-device-row"><span class="ic">▣</span><span class="grow">设备配对</span><span class="val" id="me-paired">—</span><span style="color:var(--faint)">›</span></div>
-      <div class="group-row clickable" id="me-account-row"><span class="ic">◉</span><span class="grow">Apple ID</span><span class="val" id="me-login">—</span><span style="color:var(--faint)">›</span></div>
-      <div class="group-row"><span class="ic">⬢</span><span class="grow">签名证书</span><span class="val" id="me-cert">—</span></div>
+      <div class="group-row clickable" id="me-device-row"><span class="ic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M10.5 5h3"/></svg></span><span class="grow">设备配对</span><span class="val" id="me-paired">—</span><span style="color:var(--faint)">›</span></div>
+      <div class="group-row clickable" id="me-account-row"><span class="ic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="10" r="3.2"/><path d="M5.6 19.2c1.2-2.6 3.6-4 6.4-4s5.2 1.4 6.4 4"/></svg></span><span class="grow">Apple ID</span><span class="val" id="me-login">—</span><span style="color:var(--faint)">›</span></div>
+      <div class="group-row clickable" id="me-cert-row"><span class="ic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="15" height="13" rx="2"/><path d="M6 6V5a2 2 0 0 1 2-2h11a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2h-1"/><circle cx="10.5" cy="10.5" r="2.2"/><path d="M6.2 16.5c.8-1.8 2.4-2.7 4.3-2.7s3.5.9 4.3 2.7"/></svg></span><span class="grow">签名证书</span><span class="val" id="me-cert">—</span><span style="color:var(--faint)">›</span></div>
     </div>
     <div class="group-label">诊断</div>
     <div class="group">
-      <div class="group-row clickable" id="log-row"><span class="ic">☰</span><span class="grow">诊断日志</span><span class="val" id="log-toggle">›</span></div>
-      <div class="group-row clickable" id="copy-log-row"><span class="ic">⧉</span><span class="grow">复制日志</span><span class="val" id="copy-log-val"></span></div>
+      <div class="group-row clickable" id="log-row"><span class="ic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3h7l4 4v14H7Z"/><path d="M14 3v4h4M10 12h5M10 16h5"/></svg></span><span class="grow">诊断日志</span><span class="val" id="log-toggle">›</span></div>
+      <div class="group-row clickable" id="copy-log-row"><span class="ic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg></span><span class="grow">复制日志</span><span class="val" id="copy-log-val"></span></div>
     </div>
     <pre class="log hidden" id="log"></pre>
     <button class="action danger" id="quit-button" type="button">退出安装器</button>
@@ -608,10 +705,13 @@
   <section id="view-device" class="hidden">
     <div class="device-stack">
       <div class="hero-card">
+        <button class="hero-info" id="device-info" type="button" aria-label="配对详情">ⓘ</button>
         <div class="hero-icon" id="device-hero-icon"></div>
         <h2 id="device-status">准备配对</h2>
         <p id="device-status-note">在这台 iPhone 上完成系统确认。</p>
       </div>
+      <div class="device-progress hidden" id="device-progress"></div>
+      <div class="device-fields hidden" id="device-fields"></div>
       <div class="wf-card" id="pair-workflow">
         <h2 id="pair-workflow-title">在 iPhone 上配对</h2>
         <div class="pair-progress" id="pair-progress"></div>
@@ -676,6 +776,13 @@
       </div>
       <button class="big" id="login-button" type="button">添加账号</button>
     </div>
+    <div class="verify-stack hidden" id="verify-stack"></div>
+  </section>
+
+  <!-- 签名证书（截图复刻：Apple ID 页签 + 账号卡 + 证书卡） -->
+  <section id="view-cert" class="hidden">
+    <div class="cert-tabs"><div>Apple ID</div></div>
+    <div class="cert-stack" id="cert-stack"></div>
   </section>
 </main>
 
@@ -719,8 +826,8 @@
 <div class="ctx-menu" id="ctx-menu" role="menu"></div>
 <div class="toast hidden" id="toast"></div>
 <div class="tabbar-wrap" id="tabbar-wrap"><div class="tabbar">
-  <div id="nav-apps" class="sel"><span class="tic">▦</span>应用</div>
-  <div id="nav-me"><span class="tic">◉</span>我的</div>
+  <div id="nav-apps" class="sel"><span class="tic"><svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><rect x="3.5" y="3.5" width="7.5" height="7.5" rx="2"/><rect x="13" y="3.5" width="7.5" height="7.5" rx="2"/><rect x="3.5" y="13" width="7.5" height="7.5" rx="2"/><rect x="13" y="13" width="7.5" height="7.5" rx="2"/></svg></span>应用</div>
+  <div id="nav-me"><span class="tic"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="8" r="3.6"/><path d="M4.5 20c1-3.6 4-5.4 7.5-5.4s6.5 1.8 7.5 5.4"/></svg></span>我的</div>
 </div></div>
 
 <script nonce="__CSP_NONCE__">
@@ -748,6 +855,9 @@ let signInitialDefault = "";
 let signBundleTouched = false; // 用户手动改过 Bundle ID，换账号不覆盖
 let lastInstallBundleId = "";  // 重试沿用上次自定义 ID
 let lastInstallAccount = "";
+let signMemory = app.memory_limit_mode || "auto";
+let signIconPng = "";
+let lastInstallOptions = {};
 let drawerAppId = "";
 let drawerApp = null;       // 打开时快照，运行中用最新登记表数据刷新
 let drawerSuppressedFor = ""; // 用户关掉进度抽屉后，本轮不再自动弹
@@ -1065,7 +1175,7 @@ function renderApps(state) {
       } else if (days <= 0) {
         right.appendChild(el("div", "sub bad", "已过期"));
       } else {
-        right.appendChild(el("div", "", days + " 天"));
+        right.appendChild(el("div", "", days + "天"));
       }
     }
     row.appendChild(right);
@@ -1350,16 +1460,53 @@ function buildDrawerSkeleton() {
     signDefaultId = app.default_bundle_id || app.bundle_id || "";
     signInitialDefault = signDefaultId;
     signBundleTouched = false;
+    signMemory = "auto";
+    signIconPng = "";
     const card = el("div", "meta-card");
-    const accountRow = el("div", "meta-row");
-    accountRow.style.cursor = "pointer";
-    accountRow.appendChild(el("span", "meta-key", "签名账户"));
+    const addRow = (key) => {
+      const row = el("div", "meta-row");
+      row.appendChild(el("span", "meta-key", key));
+      card.appendChild(row);
+      return row;
+    };
+    const statusRow = addRow("状态");
+    statusRow.appendChild(el("span", "meta-val", "待签名"));
+    const nameRow = addRow("App 名称");
+    nodes.nameInput = document.createElement("input");
+    nodes.nameInput.className = "meta-input";
+    nodes.nameInput.type = "text";
+    nodes.nameInput.autocomplete = "off";
+    nodes.nameInput.maxLength = 60;
+    nodes.nameInput.value = app.custom_name || app.name || "";
+    if (app.source === "seal") nodes.nameInput.readOnly = true;
+    nameRow.appendChild(nodes.nameInput);
+    nameRow.appendChild(el("span", "row-chev", "›"));
+    const iconRow = addRow("App 图标");
+    iconRow.classList.add("clickable");
+    nodes.iconVal = el("span", "meta-val",
+      app.custom_icon ? "已更换" : "使用原图");
+    iconRow.appendChild(nodes.iconVal);
+    iconRow.appendChild(el("span", "row-chev", "›"));
+    nodes.iconInput = document.createElement("input");
+    nodes.iconInput.type = "file";
+    nodes.iconInput.accept = "image/*";
+    nodes.iconInput.className = "hidden";
+    iconRow.appendChild(nodes.iconInput);
+    if (app.source !== "seal") {
+      iconRow.addEventListener("click", () => nodes.iconInput.click());
+    } else { iconRow.classList.remove("clickable"); }
+    nodes.iconInput.addEventListener("change", () => {
+      const file = nodes.iconInput.files && nodes.iconInput.files[0];
+      nodes.iconInput.value = "";
+      if (file) pickSignIcon(file);
+    });
+    const accountRow = addRow("Apple ID");
+    accountRow.classList.add("clickable");
     nodes.signAccountVal = el("span", "meta-val");
     accountRow.appendChild(nodes.signAccountVal);
+    accountRow.appendChild(el("span", "row-chev", "›"));
     accountRow.addEventListener("click", pickSignAccount);
-    card.appendChild(accountRow);
-    const bundleRow = el("div", "meta-row");
-    bundleRow.appendChild(el("span", "meta-key", "Bundle ID"));
+    const bundleRow = addRow("Bundle ID");
     nodes.bundleInput = document.createElement("input");
     nodes.bundleInput.className = "meta-input";
     nodes.bundleInput.type = "text";
@@ -1374,14 +1521,72 @@ function buildDrawerSkeleton() {
       setBundleNote("");
     });
     bundleRow.appendChild(nodes.bundleInput);
-    card.appendChild(bundleRow);
+    bundleRow.appendChild(el("span", "row-chev", "›"));
+    const memoryRow = addRow("提高内存限制");
+    memoryRow.classList.add("clickable");
+    nodes.memoryVal = el("span", "meta-val",
+      {auto: "自动", off: "关闭", on: "开启"}[signMemory] || "自动");
+    memoryRow.appendChild(nodes.memoryVal);
+    memoryRow.appendChild(el("span", "row-chev", "›"));
+    if (app.source === "seal") memoryRow.classList.remove("clickable");
+    memoryRow.addEventListener("click", () => {
+      if (app.source === "seal") return;
+      const rect = memoryRow.getBoundingClientRect();
+      showContextMenu([
+        {label: (signMemory === "auto" ? "✓ " : "") + "自动",
+         onClick: () => { signMemory = "auto";
+           nodes.memoryVal.textContent = "自动"; }},
+        {label: (signMemory === "off" ? "✓ " : "") + "关闭",
+         onClick: () => { signMemory = "off";
+           nodes.memoryVal.textContent = "关闭"; }},
+        {label: (signMemory === "on" ? "✓ " : "") + "开启",
+         onClick: () => { signMemory = "on";
+           nodes.memoryVal.textContent = "开启"; }}
+      ], rect.left, rect.bottom);
+    });
+    const exts = app.extensions || [];
+    const extRow = addRow("扩展");
+    extRow.appendChild(el("span", "meta-val",
+      exts.length ? exts.length + " 个" : "无"));
+    if (exts.length) {
+      extRow.classList.add("clickable");
+      extRow.appendChild(el("span", "row-chev", "›"));
+      extRow.addEventListener("click", () => {
+        const rect = extRow.getBoundingClientRect();
+        showContextMenu(exts.map((e) => ({
+          label: e.name || e.bundle_id || "扩展",
+          onClick: () => {}
+        })), rect.left, rect.bottom);
+      });
+    }
+    const plugins = app.plugins || [];
+    const pluginRow = addRow("插件");
+    pluginRow.appendChild(el("span", "meta-val", plugins.length + " 个"));
+    if (plugins.length) {
+      pluginRow.classList.add("clickable");
+      pluginRow.appendChild(el("span", "row-chev", "›"));
+      pluginRow.addEventListener("click", () => {
+        const rect = pluginRow.getBoundingClientRect();
+        showContextMenu(plugins.map((pl) => ({
+          label: pl.name || "插件", onClick: () => {}
+        })), rect.left, rect.bottom);
+      });
+    }
     body.appendChild(card);
     nodes.bundleNote = el("p", "bundle-note");
     body.appendChild(nodes.bundleNote);
-    nodes.signButton = el("button", "big", "签名安装");
+    nodes.signButton = el("button", "big", "签名并安装");
     nodes.signButton.type = "button";
     nodes.signButton.addEventListener("click", submitSignDrawer);
     foot.appendChild(nodes.signButton);
+    if (app.source !== "seal") {
+      nodes.removeButton = el("button", "big danger-text", "移除 IPA");
+      nodes.removeButton.type = "button";
+      nodes.removeButton.addEventListener("click", () => {
+        if (drawerApp) confirmDeleteApp(drawerApp, "pending");
+      });
+      foot.appendChild(nodes.removeButton);
+    }
   } else if (kind === "action") {
     const meta = buildMetaCard(
       ["签名账户", "本机私钥", "描述文件", "有效期至", "Bundle ID"]);
@@ -1421,9 +1626,9 @@ function buildDrawerSkeleton() {
       const app = drawerApp;
       if (drawerKind === "install" && app) {
         openProgressDrawer(app, "install");
-        action({action: "install_app", app_id: app.id,
+        action(Object.assign({action: "install_app", app_id: app.id,
                 bundle_id: lastInstallBundleId,
-                account_email: lastInstallAccount});
+                account_email: lastInstallAccount}, lastInstallOptions));
       } else if (drawerKind === "refresh" && app) {
         openProgressDrawer(app, "refresh");
         action({action: "refresh_app", app_id: app.id});
@@ -1528,6 +1733,34 @@ function selectSignAccount(item) {
   /* 同时更新当前选中账号 */
   action({action: "select_account", email: item.email});
 }
+function pickSignIcon(file) {
+  const nodes = drawerNodes;
+  const img = new Image();
+  const url = URL.createObjectURL(file);
+  img.onload = () => {
+    URL.revokeObjectURL(url);
+    const canvas = document.createElement("canvas");
+    canvas.width = 180; canvas.height = 180;
+    const ctx = canvas.getContext("2d");
+    const side = Math.min(img.width, img.height);
+    ctx.drawImage(img, (img.width - side) / 2, (img.height - side) / 2,
+      side, side, 0, 0, 180, 180);
+    signIconPng = canvas.toDataURL("image/png").split(",")[1] || "";
+    if (nodes && nodes.iconVal) nodes.iconVal.textContent = "已更换";
+    if (nodes && nodes.iconBox) {
+      const preview = document.createElement("img");
+      preview.className = "app-icon";
+      preview.src = "data:image/png;base64," + signIconPng;
+      nodes.iconBox.replaceChildren(preview);
+      nodes.iconKey = "custom-icon";
+    }
+  };
+  img.onerror = () => {
+    URL.revokeObjectURL(url);
+    errorAlert("无法更换图标", "这张图片读不出来，请换一张。");
+  };
+  img.src = url;
+}
 function submitSignDrawer() {
   const app = drawerApp;
   const nodes = drawerNodes;
@@ -1549,9 +1782,18 @@ function submitSignDrawer() {
   }
   lastInstallBundleId = sendId;
   lastInstallAccount = signAccountEmail;
+  const nameValue = nodes.nameInput
+    ? nodes.nameInput.value.trim() : "";
+  lastInstallOptions = {
+    app_name: nameValue && nameValue !== (app.name || "")
+      ? nameValue : "",
+    memory_limit: signMemory,
+    icon_png_base64: signIconPng
+  };
   openProgressDrawer(app, "install");
-  action({action: "install_app", app_id: app.id,
-          bundle_id: sendId, account_email: signAccountEmail});
+  action(Object.assign({action: "install_app", app_id: app.id,
+          bundle_id: sendId, account_email: signAccountEmail},
+          lastInstallOptions));
 }
 function openSignDrawer(app) {
   drawerKind = "sign";
@@ -1603,7 +1845,7 @@ function renderDrawer(state) {
   updateDrawerHead(app);
 
   if (drawerKind === "sign") {
-    setText($("drawer-title"), "应用操作");
+    setText($("drawer-title"), "签名");
     setText(nodes.signAccountVal,
       (signAccountEmail || "未登录") + " ›");
     if (!nodes.bundleNote.classList.contains("bad")) setBundleNote("");
@@ -1820,9 +2062,125 @@ async function submitAnswer(payload) {
   }
 }
 
+const LOCK_SHIELD = '<svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.5 20 5.5v6c0 5-3.4 8.4-8 10-4.6-1.6-8-5-8-10v-6Z"/><rect x="8.5" y="10.5" width="7" height="5.5" rx="1.2"/><path d="M10 10.5V8.8a2 2 0 0 1 4 0v1.7"/></svg>';
+function buildCodeBoxes(onChange) {
+  const wrap = el("div", "code-boxes");
+  const boxes = [];
+  for (let i = 0; i < 6; i++) {
+    const box = el("div", "code-box");
+    boxes.push(box);
+    wrap.appendChild(box);
+  }
+  const input = document.createElement("input");
+  input.type = "text";
+  input.className = "code-hidden-input";
+  input.inputMode = "numeric";
+  input.autocomplete = "one-time-code";
+  input.maxLength = 6;
+  input.setAttribute("aria-label", "验证码");
+  input.addEventListener("input", () => {
+    input.value = input.value.replace(/\D/g, "").slice(0, 6);
+    boxes.forEach((box, i) => {
+      box.textContent = input.value[i] || "";
+      box.classList.toggle("filled", i < input.value.length);
+    });
+    onChange(input.value);
+  });
+  wrap.appendChild(input);
+  return {wrap, input};
+}
+function optionLabel(option) {
+  return typeof option === "string" ? option : (option.label || "");
+}
+function buildVerifyContent(container, question) {
+  container.replaceChildren();
+  const head = el("div", "verify-head");
+  const icon = el("div", "vh-icon");
+  icon.innerHTML = LOCK_SHIELD;
+  head.appendChild(icon);
+  const choosing = question.kind === "choice";
+  head.appendChild(el("h2", "", choosing ? "短信验证" : "输入验证码"));
+  const tail = question.tail || "";
+  const instruction = choosing
+    ? "请选择接收短信的受信任号码。"
+    : tail
+      ? "请输入尾号 " + tail + " 收到的最新验证码。"
+      : (question.message ||
+         "请先在受信任设备上允许登录，再输入验证码。");
+  head.appendChild(el("p", "", instruction));
+  const email = question.email ||
+    (accountOf(lastState).email) || $("login-email").value.trim();
+  if (email) head.appendChild(el("p", "vh-email", email));
+  container.appendChild(head);
+
+  if (choosing) {
+    const card = el("div", "phone-card");
+    let selected = 0;
+    const rows = [];
+    (question.options || []).forEach((option, index) => {
+      const row = el("div", "phone-row");
+      row.appendChild(el("span", "", optionLabel(option)));
+      const check = el("span", "check", index === 0 ? "✓" : "");
+      row.appendChild(check);
+      rows.push(check);
+      row.addEventListener("click", () => {
+        selected = index;
+        rows.forEach((c, i) => { c.textContent = i === index ? "✓" : ""; });
+      });
+      card.appendChild(row);
+    });
+    container.appendChild(card);
+    const send = el("button", "big", "发送短信");
+    send.type = "button";
+    send.addEventListener("click", () => {
+      send.disabled = true;
+      submitAnswer({question_id: question.id, index: selected});
+    });
+    container.appendChild(send);
+    return;
+  }
+
+  let codeValue = "";
+  const confirm = el("button", "big", "确认验证码");
+  confirm.type = "button";
+  confirm.disabled = true;
+  const boxes = buildCodeBoxes((value) => {
+    codeValue = value;
+    confirm.disabled = value.length < 6;
+  });
+  container.appendChild(boxes.wrap);
+  (question.options || []).forEach((option, index) => {
+    const label = optionLabel(option);
+    const btn = el("button", "text-btn",
+      /短信|没收到/.test(label) ? label : label);
+    btn.type = "button";
+    btn.addEventListener("click", () =>
+      submitAnswer({question_id: question.id, index: index}));
+    container.appendChild(btn);
+  });
+  confirm.addEventListener("click", () => {
+    if (codeValue.length < 6) return;
+    confirm.disabled = true;
+    submitAnswer({question_id: question.id, value: codeValue});
+  });
+  boxes.input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && codeValue.length >= 6) confirm.click();
+  });
+  container.appendChild(confirm);
+  setTimeout(() => boxes.input.focus(), 80);
+}
 function renderQuestion(question) {
   const card = $("question-card");
   if (!question) {
+    if (verifyMode) {
+      verifyMode = false;
+      $("verify-stack").classList.add("hidden");
+      document.querySelector(".add-stack").classList.remove("hidden");
+      if (view === "addaccount") {
+        $("nav-title").textContent =
+          replacingAccount ? "重新验证" : "添加账号";
+      }
+    }
     if (lastQuestionId) {
       lastQuestionId = "";
       fadeOutCard(card);
@@ -1834,6 +2192,17 @@ function renderQuestion(question) {
   }
   if (question.id === lastQuestionId) return;
   lastQuestionId = question.id;
+  /* 登录流程的双重认证走添加账号页形态（wd verificationContent） */
+  if (view === "addaccount" &&
+      (question.kind === "code" || question.kind === "choice")) {
+    verifyMode = true;
+    $("nav-title").textContent = "双重认证";
+    document.querySelector(".add-stack").classList.add("hidden");
+    const stack = $("verify-stack");
+    stack.classList.remove("hidden");
+    buildVerifyContent(stack, question);
+    return;
+  }
   fadeInCard(card);
   $("question-title").textContent = question.title || "需要你确认";
   $("question-message").textContent = question.message || "";
@@ -1864,35 +2233,11 @@ function renderQuestion(question) {
     body.appendChild(button);
     setTimeout(() => input.focus(), 50);
   } else if (question.kind === "code") {
-    const input = document.createElement("input");
-    input.type = "text";
-    input.className = "code";
-    input.inputMode = "numeric";
-    input.autocomplete = "off";
-    input.maxLength = 6;
-    input.placeholder = "------";
-    input.enterKeyHint = "go";
-    const button = el("button", "action primary", "确认验证码");
-    button.type = "button";
-    const submit = () => {
-      const value = input.value;
-      input.value = "";
-      submitAnswer({question_id: question.id, value: value});
-    };
-    button.addEventListener("click", submit);
-    input.addEventListener("keydown", (event) => {
-      if (event.key === "Enter") submit();
-    });
-    body.appendChild(input);
-    body.appendChild(button);
-    (question.options || []).forEach((label, index) => {
-      const option = el("button", "action", label);
-      option.type = "button";
-      option.addEventListener("click", () =>
-        submitAnswer({question_id: question.id, index: index}));
-      body.appendChild(option);
-    });
-    setTimeout(() => input.focus(), 50);
+    $("question-title").textContent = "双重认证";
+    $("question-message").textContent = "";
+    const stack = el("div", "verify-stack");
+    body.appendChild(stack);
+    buildVerifyContent(stack, question);
   } else if (question.kind === "choice") {
     (question.options || []).forEach((label, index) => {
       const option = el("button", "action" + (index === 0 ? " primary" : ""), label);
@@ -1921,13 +2266,13 @@ function renderMe(state) {
   const account = accountOf(state);
   const paired = $("me-paired");
   paired.textContent = account.paired ? "已配对" : "未配对";
-  paired.className = "val" + (account.paired ? " ok" : "");
+  paired.className = "val";
   const login = $("me-login");
   login.textContent = account.email || (account.logged_in ? "已登录" : "未登录");
-  login.className = "val" + (account.logged_in ? " ok" : "");
+  login.className = "val";
   const cert = $("me-cert");
   cert.textContent = account.cert_ready ? "可用" : "未获取";
-  cert.className = "val" + (account.cert_ready ? " ok" : "");
+  cert.className = "val";
 }
 
 function setBusyButton(button, busy, label, busyLabel) {
@@ -2018,6 +2363,43 @@ function renderDevice(state) {
       box.appendChild(el("div", "check-line", line));
     });
   }
+  /* 截图：四段进度 + 字段卡（已配对时呈现，真实检测值） */
+  const device = state.device || {};
+  const showFields = paired;
+  const prog = $("device-progress");
+  const fields = $("device-fields");
+  prog.classList.toggle("hidden", !showFields);
+  fields.classList.toggle("hidden", !showFields);
+  if (showFields) {
+    $("device-status-note").textContent = "可启动 Wi-Fi 签名与续签";
+    const stages = ["开发者模式", "设备配对", "回环隧道", "完成"];
+    const progSig = stages.join("/");
+    if (prog.dataset.sig !== progSig) {
+      prog.dataset.sig = progSig;
+      prog.replaceChildren();
+      stages.forEach((name, i) => {
+        const cell = el("div");
+        cell.appendChild(el("div",
+          "capsule " + (i < 3 ? "done" : "current")));
+        cell.appendChild(el("div", "step-label", name));
+        prog.appendChild(cell);
+      });
+    }
+    const stateText = (v, yes, no) =>
+      v === true ? [yes, "ok"] : v === false ? [no, "bad"] : ["—", ""];
+    const loop = stateText(device.loopback, "已连接", "未连接");
+    const wifi = stateText(device.wifi, "可用", "不可用");
+    const cell = stateText(device.cellular, "可用", "不可用");
+    const fieldSig = JSON.stringify([loop, wifi, cell, device.udid]);
+    if (fields.dataset.sig !== fieldSig) {
+      fields.dataset.sig = fieldSig;
+      fields.replaceChildren();
+      fields.appendChild(metaRow("回环隧道", loop[0], loop[1]));
+      fields.appendChild(metaRow("Wi-Fi", wifi[0], wifi[1]));
+      fields.appendChild(metaRow("蜂窝数据", cell[0], cell[1]));
+      fields.appendChild(metaRow("UDID", device.udid || "—", "mono"));
+    }
+  }
   /* 管理按钮（wd pairingManagement：描边钮，间距 10） */
   const repairButton = $("repair-button");
   repairButton.classList.toggle("hidden", !paired || importOnly);
@@ -2061,6 +2443,94 @@ async function copyText(text, doneText) {
   else errorAlert("复制失败", "请长按手动复制：" + text);
 }
 
+function metaRow(key, val, cls) {
+  const row = el("div", "meta-row");
+  row.appendChild(el("span", "meta-key", key));
+  const v = el("span", "meta-val" + (cls ? " " + cls : ""), val);
+  row.appendChild(v);
+  return row;
+}
+function renderCert(state) {
+  const account = accountOf(state);
+  const accounts = account.accounts || [];
+  const current = accounts.find((a) => a.current) ||
+    accounts.find((a) => a.email === account.email) || accounts[0] || {};
+  const stack = $("cert-stack");
+  const installed = ((state.apps || {}).installed || []).filter(
+    (a) => !a.signing_email || !current.email ||
+      a.signing_email === current.email);
+  const sig = JSON.stringify([current, installed.map((a) => a.id),
+    account.cert_name, account.cert_expires, account.key_ready]);
+  if (renderCert.sig === sig) return;
+  renderCert.sig = sig;
+  stack.replaceChildren();
+  const card1 = el("div", "cert-card");
+  const idRow = metaRow("Apple ID", current.email || account.email || "未登录");
+  idRow.classList.add("clickable");
+  idRow.querySelector(".meta-val").appendChild(
+    el("span", "chev-updown", "⇅"));
+  idRow.addEventListener("click", () => {
+    if (!accounts.length) { openAddAccount(false); return; }
+    const rect = idRow.getBoundingClientRect();
+    showContextMenu(accounts.map((item) => ({
+      label: (item.current ? "✓ " : "") + item.email,
+      onClick: async () => {
+        await action({action: "select_account", email: item.email});
+        poll();
+      }
+    })), rect.left, rect.bottom);
+  });
+  card1.appendChild(idRow);
+  card1.appendChild(metaRow("团队 ID",
+    current.team_id || account.team_id || "—", "mono"));
+  stack.appendChild(card1);
+
+  const card2 = el("div", "cert-card");
+  const nameRow = el("div", "cert-name-row");
+  nameRow.appendChild(el("div", "cert-name",
+    current.cert_name || account.cert_name || "Seal-iPhone"));
+  const menuBtn = el("button", "cert-menu-btn", "···");
+  menuBtn.type = "button";
+  menuBtn.setAttribute("aria-label", "证书操作");
+  menuBtn.addEventListener("click", () => {
+    const rect = menuBtn.getBoundingClientRect();
+    const items = [];
+    const serial = current.cert_serial || account.cert_serial || "";
+    if (serial) items.push({label: "复制证书序列号",
+      onClick: () => copyText(serial, "已复制序列号")});
+    if (current.email) {
+      items.push({label: "重新验证 Apple ID",
+        onClick: () => openAddAccount(true, current.email)});
+      items.push({label: "删除账号", destructive: true,
+        onClick: () => confirmDeleteAccount(current)});
+    }
+    if (items.length) showContextMenu(items, rect.left - 180, rect.bottom);
+  });
+  nameRow.appendChild(menuBtn);
+  card2.appendChild(nameRow);
+  const certExpires = current.cert_expires || account.cert_expires;
+  card2.appendChild(metaRow("证书有效期至",
+    certExpires ? fmtExpiry(certExpires) : "—"));
+  const keyReady = current.key_ready !== undefined
+    ? current.key_ready : account.key_ready;
+  card2.appendChild(metaRow("本机证书密钥",
+    keyReady ? "可用" : "不可用", keyReady ? "ok" : "bad"));
+  const head = el("div", "cert-apps-head");
+  head.appendChild(el("span", "", "本机已安装 App"));
+  head.appendChild(el("span", "n", installed.length + " 个"));
+  card2.appendChild(head);
+  installed.forEach((app) => {
+    const row = el("div", "cert-app-row");
+    row.appendChild(appIconNode(app));
+    const box = el("div");
+    box.style.minWidth = "0";
+    box.appendChild(el("div", "ca-name", app.name || ""));
+    box.appendChild(el("div", "ca-id", app.signed_id || app.bundle_id || ""));
+    row.appendChild(box);
+    card2.appendChild(row);
+  });
+  stack.appendChild(card2);
+}
 function renderAccount(state) {
   const account = accountOf(state);
   const list = $("account-list");
@@ -2087,7 +2557,8 @@ function renderAccount(state) {
       line2.appendChild(el("span", "account-sub",
         item.team_name || "名称未记录"));
       line2.appendChild(el("span", "account-quota",
-        "已签名 " + (item.signed_count || 0) + " · 可签名 —"));
+        "已签名 " + (item.signed_count || 0) + " · 可签名 " +
+        (typeof item.can_sign === "number" ? item.can_sign : "—")));
       row.appendChild(line2);
       /* wd 长按菜单：复制邮箱 / 重新验证 Apple ID / 删除账号；
          点行切换当前账号保持（安装器功能） */
@@ -2121,6 +2592,7 @@ function render(state) {
   renderMe(state);
   renderDevice(state);
   renderAccount(state);
+  renderCert(state);
 
   /* 运行开始自动弹进度抽屉（续签全部逐个弹）；用户关过的不再弹，
      但提问/配对出现时必须弹回来，免得流程卡住没入口。 */
@@ -2229,6 +2701,7 @@ async function poll() {
 /* 子页导航对齐导航栈：进子页从右滑入，返回时当前页向右滑出、
    上一页从左滑入 */
 let replacingAccount = false;
+let verifyMode = false;
 function openAddAccount(replacing, email) {
   replacingAccount = !!replacing;
   $("login-email").value = email || "";
@@ -2237,7 +2710,7 @@ function openAddAccount(replacing, email) {
   setView("addaccount");
 }
 function setView(next) {
-  const subViews = ["device", "account", "addaccount"];
+  const subViews = ["device", "account", "addaccount", "cert"];
   const goingBack = (subViews.includes(view) && next === "me") ||
     (view === "addaccount" && next === "account");
   const goingForward = (view === "me" && subViews.includes(next)) ||
@@ -2245,7 +2718,7 @@ function setView(next) {
   const views = {
     apps: $("view-apps"), me: $("view-me"),
     device: $("view-device"), account: $("view-account"),
-    addaccount: $("view-addaccount")
+    addaccount: $("view-addaccount"), cert: $("view-cert")
   };
   const apply = () => {
     view = next;
@@ -2263,11 +2736,12 @@ function setView(next) {
     $("nav-me").className = view === "apps" ? "" : "sel";
     const isSub = subViews.includes(view);
     document.body.classList.toggle("subpage", isSub);
-    $("tabbar-wrap").classList.toggle("hidden", isSub);
+    /* 截图：子页保留底部胶囊栏 */
     $("topbar").classList.toggle("hidden", isSub);
     $("navbar").classList.toggle("hidden", !isSub);
     if (!isSub) {
       $("page-title").textContent = view === "apps" ? "Seal" : "我的";
+      $("upload-button").classList.toggle("hidden", view !== "apps");
     } else {
       /* wd inline 导航栏：左返回/取消、居中小标题、右操作 */
       const left = $("nav-left");
@@ -2277,17 +2751,20 @@ function setView(next) {
       right.className = "nav-right hidden";
       right.onclick = null;
       if (view === "addaccount") {
+        left.className = "nav-left cancel";
         left.textContent = "取消";
         left.onclick = () => setView("account");
-        $("nav-title").textContent =
-          replacingAccount ? "重新验证" : "添加账号";
+        $("nav-title").textContent = verifyMode
+          ? "双重认证"
+          : (replacingAccount ? "重新验证" : "添加账号");
       } else {
-        const chev = el("span", "chev", "‹");
-        left.appendChild(chev);
-        left.appendChild(document.createTextNode("我的"));
+        left.className = "nav-left circle";
+        left.appendChild(el("span", "chev", "‹"));
+        left.setAttribute("aria-label", "返回");
         left.onclick = () => setView("me");
         $("nav-title").textContent =
-          view === "device" ? "设备" : "Apple ID 证书";
+          view === "device" ? "设备"
+          : view === "cert" ? "签名证书" : "Apple ID 证书";
         if (view === "account") {
           right.textContent = "+";
           right.className = "nav-right";
@@ -2309,6 +2786,7 @@ function setView(next) {
 
 $("me-device-row").addEventListener("click", () => setView("device"));
 $("me-account-row").addEventListener("click", () => setView("account"));
+$("me-cert-row").addEventListener("click", () => setView("cert"));
 function startPairing() {
   const paired = !!(lastState && accountOf(lastState).paired);
   openTaskDrawer("pair");
@@ -2316,6 +2794,17 @@ function startPairing() {
 }
 $("pair-button").addEventListener("click", startPairing);
 $("repair-button").addEventListener("click", startPairing);
+$("device-info").addEventListener("click", () => {
+  const account = accountOf(lastState);
+  const device = (lastState && lastState.device) || {};
+  const lines = [
+    account.paired ? "已配对" : "未配对",
+    device.udid ? "UDID：" + device.udid : "",
+    account.ios_version ? "iOS " + account.ios_version : ""
+  ].filter(Boolean).join("\n");
+  showAlert({title: "设备配对", message: lines,
+    buttons: [{label: "知道了", role: "default"}]});
+});
 $("check-button").addEventListener("click", () => {
   openTaskDrawer("check");
   action({action: "check_connection"});

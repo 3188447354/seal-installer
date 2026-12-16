@@ -2,7 +2,12 @@
 
 结构（保险库条目）：
 - accounts-registry: JSON {version, current, accounts:[{email, team_id,
-  team_name, cert_serial, added_at, last_login_at}]}
+  team_name, cert_serial, cert_name, cert_expires, appid_used,
+  appid_used_at, added_at, last_login_at}]}
+  cert_name/cert_expires 是门户成功时从真实证书（CN/到期）记录的，
+  本地没有证书本体（只有私钥），旧数据为空/0；appid_used 是登录/
+  签名时从门户 App ID 列表记录的已用数（免费 Team 上限 10），
+  超过 7 天视为过期数据不再推算可签名额。
 - apple-session:<email小写> / anisette-route:<email> / signing-key:<email>
   每账号独立会话、登录路线、证书私钥，切换不串。
 
@@ -19,6 +24,8 @@ from typing import Any
 from . import secret_store
 
 REGISTRY_ENTRY = "accounts-registry"
+FREE_APP_ID_LIMIT = 10  # 免费 Team 同时可持有的 App ID 数（7 天过期释放）
+APPID_USED_TTL = 7 * 86400  # 已用数记录超过一周不再可信（名额已释放）
 
 
 def normalize_email(email: Any) -> str:
@@ -84,6 +91,10 @@ class AccountRegistry:
             "team_id": str(record.get("team_id") or ""),
             "team_name": str(record.get("team_name") or ""),
             "cert_serial": str(record.get("cert_serial") or ""),
+            "cert_name": str(record.get("cert_name") or ""),
+            "cert_expires": int(record.get("cert_expires") or 0),
+            "appid_used": None,
+            "appid_used_at": 0,
             "added_at": now,
             "last_login_at": now,
         }]
@@ -131,12 +142,28 @@ class AccountRegistry:
     def has_key(self, email: str) -> bool:
         return self.vault.get(key_entry(email)) is not None
 
+    @staticmethod
+    def _can_sign(account: dict) -> tuple[int | None, int | None]:
+        """(appid_used, can_sign)：无记录或记录过期（>7 天）都给 None，
+        不拿旧数据假装名额。"""
+        used = account.get("appid_used")
+        if not isinstance(used, int) or isinstance(used, bool) or used < 0:
+            return None, None
+        recorded_at = account.get("appid_used_at")
+        if not isinstance(recorded_at, int) or not recorded_at:
+            return None, None
+        if time.time() - recorded_at > APPID_USED_TTL:
+            return None, None
+        return used, max(FREE_APP_ID_LIMIT - used, 0)
+
     def public(self) -> list[dict]:
         """给页面的账号列表：只有邮箱和状态，不下发会话/私钥/序列号。"""
         current = self.current_email()
         result = []
         for account in self.accounts():
             email = normalize_email(account["email"])
+            cert_expires = account.get("cert_expires")
+            appid_used, can_sign = self._can_sign(account)
             result.append({
                 "email": email,
                 "current": email == current,
@@ -144,6 +171,16 @@ class AccountRegistry:
                 "key_ready": self.has_key(email),
                 "cert_ready": bool(account.get("cert_serial"))
                 or self.has_key(email),
+                # 真实证书名/到期：门户成功时记录，旧数据 ""/null
+                "cert_name": str(account.get("cert_name") or ""),
+                "cert_expires": (
+                    int(cert_expires)
+                    if isinstance(cert_expires, int) and cert_expires > 0
+                    else None
+                ),
+                # 可签名名额：10 - 门户 App ID 已用数；无数据 null
+                "appid_used": appid_used,
+                "can_sign": can_sign,
                 # 签名抽屉换账号时默认 Bundle ID 随 TeamID 更新要用
                 "team_id": str(account.get("team_id") or ""),
                 "team_name": str(account.get("team_name") or ""),
@@ -159,7 +196,15 @@ class AccountRegistry:
         for account in data["accounts"]:
             if normalize_email(account.get("email")) == email:
                 for key, value in meta.items():
-                    if value:
+                    # 空字符串/None 不覆盖旧值（调用方常传空占位）；
+                    # 0 是真值（appid_used=0）要能写。appid_used 例外：
+                    # 传 None 表示清掉记录（付费 Team 无名额概念）。
+                    if key == "appid_used":
+                        account[key] = value
+                        account["appid_used_at"] = now if value is not None else 0
+                    elif key == "cert_expires" and not value:
+                        pass  # 解析不到到期（0）不覆盖已记录的真实值
+                    elif value is not None and value != "":
                         account[key] = value
                 account["last_login_at"] = now
                 self._save()
@@ -169,6 +214,10 @@ class AccountRegistry:
             "team_id": str(meta.get("team_id") or ""),
             "team_name": str(meta.get("team_name") or ""),
             "cert_serial": str(meta.get("cert_serial") or ""),
+            "cert_name": str(meta.get("cert_name") or ""),
+            "cert_expires": int(meta.get("cert_expires") or 0),
+            "appid_used": meta.get("appid_used"),
+            "appid_used_at": now if meta.get("appid_used") is not None else 0,
             "added_at": now,
             "last_login_at": now,
         }
