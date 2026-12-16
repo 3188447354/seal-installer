@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Seal 命令行安装器</title>
+<style>
+  body { font-family: -apple-system, system-ui, sans-serif; margin: 2rem auto;
+         max-width: 42rem; padding: 0 1rem; line-height: 1.7; }
+  code, pre { background: #f2f2f7; border-radius: .5rem; }
+  code { padding: .1rem .35rem; }
+  pre { padding: 1rem; overflow-x: auto; }
+  @media (prefers-color-scheme: dark) {
+    body { background: #111; color: #eee; }
+    code, pre { background: #222; }
+  }
+</style>
+</head>
+<body>
+<h1>Seal 命令行安装器</h1>
+<p>手机上没有 Seal 时，用 App Store 的 a-Shell mini 一条命令把 Seal 装进手机。
+不需要电脑，不需要预先装任何自签工具。</p>
+<h2>准备</h2>
+<ol>
+  <li>App Store 安装 <strong>a-Shell mini</strong> 和 <strong>Clash Mi</strong>，导入回环配置并连接。</li>
+  <li>连接 Wi-Fi，开启开发者模式（设置 → 隐私与安全性 → 开发者模式）。</li>
+</ol>
+<h2>安装</h2>
+<p>在 a-Shell mini 里粘贴运行：</p>
+<pre>curl -fsSL https://example.invalid/seal-installer/install.sh | sh</pre>
+<p>然后输入：</p>
+<pre>seal install</pre>
+<p>按页面引导完成配对和 Apple ID 登录，Seal 会自动下载、签名、安装并打开。
+打开后账号已登录、设备已配对、证书已就位。</p>
+<h2>过期救援</h2>
+<p>Seal 过期打不开时，回到 a-Shell mini 运行 <code>seal refresh</code>。</p>
+<h2>说明</h2>
+<ul>
+  <li>需要 iOS 27 或更高版本。</li>
+  <li>Seal 占 1 个免费签名名额，7 天续签；a-Shell mini 不占名额。</li>
+  <li>Apple ID 密码只做 SRP 登录证明，不保存、不发送明文。</li>
+  <li>下载的 Seal 包经签名清单与 SHA-256 校验后才签名安装。</li>
+</ul>
+</body>
+</html>

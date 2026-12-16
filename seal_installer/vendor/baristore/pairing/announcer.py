@@ -1,0 +1,279 @@
+"""One pairing: announce Seal as a pairable host, wait for the device to
+tap "Pair with Seal", run pair-setup, save the pairing file.
+
+What every rule here is for (each one was a failure on the owner's iPhone
+before it was a rule; PAIRING.md tells the whole story):
+
+* A fresh host identity for every pairing. The device keeps the identity it
+  paired with; one it already holds is not listed again, or its entry opens
+  pair-verify, which a pairable host does not answer: "tapping does nothing".
+* TTL 120 s, sent every second for the first 30 s and every 3 s after.
+  mDNSResponder takes a response that did not come as a multicast only while
+  a question of its own is open (Settings' Developer Mode page asks while it
+  is shown), so the entry appears within a second of the page asking; and an
+  entry left behind when a-Shell is stopped dies within two minutes.
+* Goodbyes (TTL 0) through every way when it ends, and at the next start for
+  whatever the last one left announced (`live.json`), so no entry points at a
+  closed port.
+* The code is made when the device sends pair-setup M1 (after the tap), as
+  Seal always did; a wrong code means a new one at the next try.
+* a-Shell must keep running while Settings is in front: that is the page's
+  job (a silent sound and Picture in Picture, PAIRING.md); a second that took
+  much longer than a second is reported as a suspension.
+"""
+
+import json
+import os
+import random
+import select
+import socket
+import threading
+import time
+
+from . import host, identity, mdns, netinfo, ways
+
+FAST_FOR = 30.0
+SERVICE = identity.SERVICE_TYPE + ".local"
+
+
+def new_code():
+    return "%06d" % random.SystemRandom().randrange(1000000)
+
+
+def listen():
+    """A TCP listener on every address (IPv6 dual-stack when there is IPv6),
+    on a random port from 49200 to 61199."""
+    last = None
+    for _ in range(30):
+        port = random.randint(49200, 61199)
+        for family in (socket.AF_INET6, socket.AF_INET):
+            s = None
+            try:
+                s = socket.socket(family, socket.SOCK_STREAM)
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                if family == socket.AF_INET6:
+                    s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+                    s.bind(("::", port))
+                else:
+                    s.bind(("0.0.0.0", port))
+                s.listen(4)
+                s.setblocking(False)
+                return s
+            except OSError as e:
+                last = e
+                if s is not None:
+                    s.close()
+    raise OSError("cannot listen: %s" % ways.err_text(last))
+
+
+class Announcer:
+    """state: starting → announcing → connected → code → paired, or failed /
+    stopped. Callbacks: on_state(state, text), on_log(text)."""
+
+    def __init__(self, data_dir, name="Seal", way_ids=ways.DEFAULT, ttl=120, interval=3.0,
+                 on_state=None, on_log=None, net_info=None):
+        self.dir = data_dir
+        self.name = name
+        self.way_ids = list(way_ids)
+        self.ttl = ttl
+        self.interval = interval
+        self.on_state = on_state or (lambda state, text: None)
+        self.log = on_log or (lambda text: None)
+        self.info = net_info
+        self.state = "starting"
+        self.code = ""
+        self.tries = 0
+        self.peer = None
+        self.record = None
+        self.error = ""
+        self.ways = []
+        self.listener = None
+        self.ann = None
+        self.stop_flag = threading.Event()
+        self.thread = None
+        self.started = 0.0
+
+    def _set(self, state, text=""):
+        self.state = state
+        self.on_state(state, text)
+
+    # -- start ----------------------------------------------------------------------
+
+    def start(self):
+        os.makedirs(self.dir, exist_ok=True)
+        self.sweep()
+        info = self.info or netinfo.discover()
+        net = ways.Net(info)
+        if not net.ip:
+            self.error = "no Wi-Fi IPv4 address: join Wi-Fi"
+            self._set("failed", self.error)
+            return False
+        for wid in self.way_ids:
+            w = ways.Way(net, wid)
+            try:
+                w.open()
+                self.ways.append(w)
+            except (OSError, ValueError) as e:
+                self.log("way %s not used: %s" % (wid, ways.err_text(e) if isinstance(e, OSError) else e))
+        if not self.ways:
+            self.error = "no way to announce on this network"
+            self._set("failed", self.error)
+            return False
+        self.identity = identity.HostIdentity.generate()
+        self.listener = listen()
+        port = self.listener.getsockname()[1]
+        label = "seal-%s.local" % self.identity.identifier.lower().replace("-", "")[:8]
+        self.ann = mdns.Announcement(SERVICE, self.identity.identifier, label, [net.ip], port,
+                                     self.identity.txt(self.name))
+        self._remember()
+        self.started = time.time()
+        self.log("announcing “%s” on port %d through %s; A %s, TTL %d s" % (
+            self.name, port, ", ".join(w.id for w in self.ways), net.ip, self.ttl))
+        self._set("announcing")
+        self.thread = threading.Thread(target=self._loop, daemon=True)
+        self.thread.start()
+        threading.Thread(target=self._watch, daemon=True).start()
+        return True
+
+    # -- the loop ---------------------------------------------------------------------
+
+    def _send(self, ttl):
+        packet = self.ann.packet(ttl)
+        for w in self.ways:
+            err = w.send(packet)
+            if err and w.failed == 1:
+                self.log("way %s: %s" % (w.id, err))
+
+    def _loop(self):
+        due = 0.0
+        try:
+            while not self.stop_flag.is_set():
+                now = time.time()
+                if now >= due:
+                    self._send(self.ttl)
+                    due = now + (1.0 if now - self.started < FAST_FOR else self.interval)
+                for w in self.ways:
+                    w.drain()
+                if not select.select([self.listener], [], [], 0.2)[0]:
+                    continue
+                try:
+                    conn, addr = self.listener.accept()
+                except OSError:
+                    continue
+                self.log("the device connected from %s" % addr[0])
+                self._set("connected")
+                threading.Thread(target=self._session, args=(conn,), daemon=True).start()
+        finally:
+            self._close()
+
+    def _issue(self):
+        self.code = new_code()
+        self.tries += 1
+        self.log("pairing code made (try %d)" % self.tries)
+        self._set("code", self.code)
+        return self.code
+
+    def _session(self, conn):
+        conn.setblocking(True)
+        conn.settimeout(300)
+        h = host.PairableHost(conn, self.identity, self.name, self.log)
+        try:
+            peer = h.accept(self._issue)
+        except host.WrongCode:
+            self.log("wrong code typed on the device; the next try gets a new one")
+            self._set("wrong")
+        except (host.PairError, OSError, ValueError) as e:
+            self.log("connection ended: %s" % e)
+            if self.state in ("connected", "code"):
+                self._set("announcing")
+        else:
+            self._paired(peer)
+        finally:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    def _paired(self, peer):
+        self.peer = peer
+        self.record = identity.PairingRecord(self.identity, peer)
+        self.log("paired with %s (%s) in %.1f s" % (peer.name, peer.model, time.time() - self.started))
+        self._set("paired", peer.name)
+        self.stop_flag.set()
+
+    def _watch(self):
+        last = time.time()
+        while not self.stop_flag.wait(1.0):
+            now = time.time()
+            if now - last > 3.5:
+                self.log("a-Shell was suspended for %.0f s: nothing was announced meanwhile" % (now - last - 1))
+            last = now
+
+    # -- the end -----------------------------------------------------------------------
+
+    def _close(self):
+        for _ in range(2):
+            self._send(0)
+        for w in self.ways:
+            w.close()
+        try:
+            self.listener.close()
+        except OSError:
+            pass
+        self._forget()
+        self.log("announcement withdrawn")
+        if self.state not in ("paired", "failed"):
+            self._set("stopped")
+
+    def stop(self):
+        self.stop_flag.set()
+        if self.thread:
+            self.thread.join(5)
+
+    def wait(self, timeout=None):
+        if self.thread:
+            self.thread.join(timeout)
+        return self.state
+
+    # -- what an earlier start left announced --------------------------------------------
+
+    def _live(self):
+        return os.path.join(self.dir, "live.json")
+
+    def _remember(self):
+        a = self.ann
+        try:
+            with open(self._live(), "w") as f:
+                json.dump({"service": a.service, "instance": a.instance, "host": a.host, "addresses": a.addresses,
+                           "port": a.port, "txt": a.txt, "ways": [w.id for w in self.ways]}, f)
+        except OSError:
+            pass
+
+    def _forget(self):
+        try:
+            os.remove(self._live())
+        except OSError:
+            pass
+
+    def sweep(self):
+        """Goodbyes for a name the last run left announced (a-Shell closed
+        or suspended before its own goodbye)."""
+        try:
+            with open(self._live()) as f:
+                r = json.load(f)
+        except (OSError, ValueError):
+            return
+        a = mdns.Announcement(r["service"], r["instance"], r["host"], r["addresses"], r["port"],
+                              [tuple(kv) for kv in r["txt"]])
+        net = ways.Net(self.info or netinfo.discover())
+        for wid in dict.fromkeys(r.get("ways", []) + list(ways.WAYS)):
+            w = ways.Way(net, wid)
+            try:
+                w.open()
+            except (OSError, ValueError):
+                continue
+            for _ in range(2):
+                w.send(a.packet(0))
+            w.close()
+        self._forget()
+        self.log("withdrew “%s”, left announced by an earlier run" % dict(a.txt).get("name", a.instance))

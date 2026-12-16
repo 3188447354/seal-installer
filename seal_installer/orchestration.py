@@ -1,0 +1,1377 @@
+"""安装编排层：doctor → pair → login → download → portal → sign →
+install → handoff → open 的状态机。
+
+编排层是 Seal 自有代码，只调用 vendor 下层协议核心（配对/设备通道/
+Apple 登录门户/IPA 签名）。秘密只进加密保险库或内存：vendor 核心
+默认的明文状态文件由 secret_store 守卫拦截，见 SECURITY.md。
+"""
+
+from __future__ import annotations
+
+import base64
+import io
+import os
+import plistlib
+import threading
+import time
+import urllib.request
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable, Protocol
+from urllib.parse import urlparse
+
+from . import bootstrap_package, secret_store
+from .doctor import has_failure, render, run_doctor
+from .identity import seal_bundle_id
+from .manifest import (
+    ManifestError,
+    SealRelease,
+    download_release,
+    parse_manifest,
+    select_release,
+    verify_file,
+)
+from .plan import INSTALL_STEPS
+from .release import ReleaseError, verify_signed_manifest
+from .seal_package import PackageError, PackageInfo, ProfileInfo, inspect_ipa
+from .state import default_state_dir
+
+STEP_IDS = tuple(step.step_id for step in INSTALL_STEPS)
+
+
+class StepError(Exception):
+    """一步失败：带步骤 id 与用户可读中文原因。"""
+
+    def __init__(self, step: str, message: str, *, retryable: bool = True):
+        super().__init__(message)
+        self.step = step
+        self.message = message
+        self.retryable = retryable
+
+
+class CancelledError(StepError):
+    def __init__(self, step: str = ""):
+        super().__init__(step, "已取消。", retryable=False)
+
+
+class ConfigError(StepError):
+    def __init__(self, message: str):
+        super().__init__("config", message, retryable=False)
+
+
+@dataclass(frozen=True)
+class Event:
+    step: str
+    status: str  # start / progress / done / skipped / failed / info
+    message: str = ""
+    progress: int | None = None
+
+
+@dataclass
+class Callbacks:
+    """命令行友好的回调接口；本地页面后接同一套。"""
+
+    on_event: Callable[[Event], None] = lambda event: None
+    ask_text: Callable[[str, bool], str | None] = lambda prompt, secret: None
+    ask_choice: Callable[[str, str, list[str]], str | None] = (
+        lambda title, message, options: None
+    )
+    ask_confirm: Callable[[str, str], bool] = lambda title, message: False
+    show_pairing_code: Callable[[str, int], None] = lambda code, attempt: None
+    ask_code: Callable[[str, list[tuple[str, str]]], str | None] = (
+        lambda message, options: None
+    )
+
+
+@dataclass
+class InstallerConfig:
+    state_dir: Path = field(default_factory=default_state_dir)
+    manifest_urls: tuple[str, ...] = ()
+    release_public_key: bytes | None = None
+    min_manifest_sequence: int = 0
+    ios_version: str | None = None
+    offline_doctor: bool = False
+    manifest_timeout: float = 30.0
+
+    @property
+    def manifest_configured(self) -> bool:
+        return bool(self.manifest_urls and self.release_public_key)
+
+
+@dataclass
+class Context:
+    config: InstallerConfig
+    callbacks: Callbacks
+    vault: Any
+    mode: str = "install"  # install / refresh
+    cancelled: threading.Event = field(default_factory=threading.Event)
+    # pair
+    session: Any = None
+    pairing_record: Any = None
+    udid: str = ""
+    device_name: str = ""
+    ios_version: str = ""
+    # login
+    gs: Any = None
+    account: Any = None
+    email: str = ""
+    password: str | None = None
+    anisette_server: str = ""
+    # download
+    release: SealRelease | None = None
+    ipa_path: Path | None = None
+    package: PackageInfo | None = None
+    download_skipped: bool = False
+    # portal
+    team: Any = None
+    cert: Any = None
+    profiles: dict[str, tuple[bytes, ProfileInfo]] = field(default_factory=dict)
+    app_id_identifiers: list[str] = field(default_factory=list)
+    profile_refreshed: bool = False
+    profile_expires: int = 0
+    # sign / install
+    signed_path: Path | None = None
+    main_id: str = ""
+    ids: dict[str, str] = field(default_factory=dict)
+    expires: int = 0
+    # handoff / open
+    bootstrap_url: str = ""
+    record: dict = field(default_factory=dict)
+
+    def event(self, step: str, status: str, message: str = "", progress=None) -> None:
+        self.callbacks.on_event(Event(step, status, message, progress))
+
+    def check_cancelled(self, step: str) -> None:
+        if self.cancelled.is_set():
+            raise CancelledError(step)
+
+
+class Core(Protocol):
+    def doctor(self, ctx: Context) -> None: ...
+    def pair(self, ctx: Context) -> None: ...
+    def login(self, ctx: Context) -> None: ...
+    def download(self, ctx: Context) -> None: ...
+    def portal(self, ctx: Context) -> None: ...
+    def sign(self, ctx: Context) -> None: ...
+    def install(self, ctx: Context) -> None: ...
+    def handoff(self, ctx: Context) -> None: ...
+    def open(self, ctx: Context) -> None: ...
+    def close(self, ctx: Context) -> None: ...
+
+
+@dataclass
+class InstallResult:
+    mode: str
+    main_id: str
+    version: str
+    expires: int
+    profile_only: bool = False
+
+
+class Installer:
+    """状态机：按 plan.py 顺序执行，失败短路，取消在每步前后检查。"""
+
+    def __init__(
+        self,
+        config: InstallerConfig,
+        callbacks: Callbacks,
+        vault: Any,
+        core: Core | None = None,
+    ):
+        self.config = config
+        self.callbacks = callbacks
+        self.vault = vault
+        self.core: Core = core or VendorCore()
+
+    def run(
+        self, mode: str = "install", cancelled: threading.Event | None = None
+    ) -> InstallResult:
+        if mode not in ("install", "refresh"):
+            raise ConfigError(f"未知模式：{mode}")
+        if self.vault is None:
+            raise ConfigError("保险库未解锁：先设置或输入保险库口令。")
+        if mode == "install" and not self.config.manifest_configured:
+            raise ConfigError(
+                "发布清单尚未配置（清单地址或发布公钥缺失），已停止。"
+                "没有签名信任链时不会让用户输入 Apple ID 密码。"
+            )
+        ctx = Context(
+            config=self.config,
+            callbacks=self.callbacks,
+            vault=self.vault,
+            mode=mode,
+            cancelled=cancelled or threading.Event(),
+        )
+        ctx.record = secret_store.vault_get_json(
+            self.vault, secret_store.INSTALLER_RECORD
+        ) or {}
+        try:
+            for step_id in STEP_IDS:
+                ctx.check_cancelled(step_id)
+                if ctx.profile_refreshed and step_id in (
+                    "sign",
+                    "install",
+                    "handoff",
+                ):
+                    ctx.event(step_id, "skipped", "描述文件已刷新，无需重新签名安装")
+                    continue
+                if ctx.download_skipped and step_id == "sign":
+                    raise StepError(
+                        "sign",
+                        "没有可用的 Seal 安装包且描述文件刷新未成功，"
+                        "需要发布清单配置后完整重装。",
+                        retryable=False,
+                    )
+                ctx.event(step_id, "start")
+                try:
+                    getattr(self.core, step_id)(ctx)
+                except StepError:
+                    raise
+                except Exception as exc:  # 核心异常统一翻译，不带秘密
+                    raise StepError(step_id, _friendly(step_id, exc)) from exc
+                ctx.check_cancelled(step_id)
+                ctx.event(step_id, "done")
+            return InstallResult(
+                mode=mode,
+                main_id=ctx.main_id or str(ctx.record.get("main_id") or ""),
+                version=ctx.release.version if ctx.release else str(ctx.record.get("version") or ""),
+                expires=ctx.expires or ctx.profile_expires,
+                profile_only=ctx.profile_refreshed,
+            )
+        except StepError as exc:
+            ctx.event(exc.step or mode, "failed", exc.message)
+            raise
+        finally:
+            ctx.password = None
+            try:
+                self.core.close(ctx)
+            except Exception:
+                pass
+            if ctx.signed_path is not None:
+                try:
+                    ctx.signed_path.unlink()
+                except OSError:
+                    pass
+
+
+def _friendly(step: str, exc: Exception) -> str:
+    titles = {s.step_id: s.title for s in INSTALL_STEPS}
+    title = titles.get(step, step)
+    detail = _redact_text(str(exc))
+    return f"{title}失败：{detail}" if detail else f"{title}失败。"
+
+
+def _redact_text(text: str) -> str:
+    try:
+        from .vendor.baristore.log import redact
+
+        return redact(text)
+    except Exception:
+        return text
+
+
+def _log(text: str) -> None:
+    try:
+        from .vendor.baristore.log import line
+
+        line(text)
+    except Exception:
+        pass
+
+
+class VendorCore:
+    """用 vendor 下层核心实现每一步；秘密经 secret_store 守卫进保险库。"""
+
+    # -- 通用 -----------------------------------------------------------
+
+    def _guard(self, ctx: Context):
+        return secret_store.vendor_state_guard(ctx.config.state_dir, ctx.vault)
+
+    def close(self, ctx: Context) -> None:
+        if ctx.session is not None:
+            try:
+                ctx.session.close()
+            except Exception:
+                pass
+            ctx.session = None
+
+    def _save_record(self, ctx: Context) -> None:
+        secret_store.vault_set_json(
+            ctx.vault, secret_store.INSTALLER_RECORD, ctx.record
+        )
+
+    # -- doctor ----------------------------------------------------------
+
+    def doctor(self, ctx: Context) -> None:
+        results = run_doctor(offline=ctx.config.offline_doctor)
+        for result in results:
+            ctx.event(
+                "doctor",
+                "info",
+                f"{result.name}：{result.detail}"
+                + (f"（{result.fix}）" if result.fix and result.status != "ok" else ""),
+            )
+        if has_failure(results):
+            raise StepError(
+                "doctor",
+                "环境检查未通过：\n" + render(results),
+            )
+
+    # -- pair ------------------------------------------------------------
+
+    def pair(self, ctx: Context) -> None:
+        from .vendor.baristore.device import session as session_mod
+        from .vendor.baristore.device import services
+        from .vendor.baristore.pairing import flow, identity
+
+        with self._guard(ctx):
+            route_error = session_mod.route()
+            if route_error:
+                raise StepError("pair", _route_message(route_error))
+            raw = ctx.vault.get(secret_store.PAIRING_RECORD)
+            record = identity.PairingRecord.from_bytes(raw) if raw else None
+            if raw and record is None:
+                ctx.event("pair", "info", "保险库里的配对记录不可读，重新配对")
+                ctx.vault.delete(secret_store.PAIRING_RECORD)
+            if record is not None:
+                try:
+                    self._open_session(ctx, record)
+                    ctx.pairing_record = record
+                    return
+                except StepError as exc:
+                    if "不再接受" not in exc.message and "not paired" not in exc.message:
+                        raise
+                    if not ctx.callbacks.ask_confirm(
+                        "重新配对",
+                        "这台设备不再接受旧配对记录，需要重新配对。继续吗？",
+                    ):
+                        raise CancelledError("pair")
+                    ctx.vault.delete(secret_store.PAIRING_RECORD)
+            ctx.event(
+                "pair",
+                "info",
+                "在 iPhone 设置 → 隐私与安全性 → 开发者模式里点「Pair with Seal」，"
+                "输入锁屏密码后，把这里显示的 6 位配对码填进去。"
+                "配对期间保持 a-Shell 在前台或画中画运行。",
+            )
+
+            def on_event(kind, value):
+                if kind == "waiting":
+                    ctx.event("pair", "progress", "等待在设置里点 Pair with Seal…")
+                elif kind == "code":
+                    code, attempt = value
+                    ctx.callbacks.show_pairing_code(str(code), int(attempt))
+                elif kind == "wrong":
+                    ctx.event(
+                        "pair", "progress", f"配对码不对，还剩 {value} 次机会，重新点 Pair with Seal"
+                    )
+                elif kind == "paired":
+                    ctx.event("pair", "progress", "配对成功，正在验证连接…")
+
+            try:
+                record = flow.run(on_event, ctx.cancelled)
+            except flow.Failed as exc:
+                if ctx.cancelled.is_set():
+                    raise CancelledError("pair")
+                raise StepError("pair", _pair_message(str(exc))) from exc
+            # flow.run 的明文写已被守卫拦截进保险库；再显式存一份确保一致。
+            ctx.vault.set(secret_store.PAIRING_RECORD, record.to_xml())
+            ctx.pairing_record = record
+            self._open_session(ctx, record)
+
+    def _open_session(self, ctx: Context, record: Any) -> None:
+        from .vendor.baristore.device import session as session_mod
+        from .vendor.baristore.device import services
+
+        def searching(pct):
+            ctx.event("pair", "progress", f"正在找设备的配对服务… {pct}%", pct)
+
+        try:
+            where = session_mod.endpoint(searching, True)
+            session = session_mod.Session(record, where)
+        except session_mod.NotPaired as exc:
+            raise StepError("pair", "这台设备不再接受旧配对记录，需要重新配对。") from exc
+        except session_mod.NoRoute as exc:
+            raise StepError("pair", _route_message(str(exc))) from exc
+        except Exception as exc:
+            raise StepError("pair", f"连接设备失败：{_redact_text(str(exc))}") from exc
+        ctx.session = session
+        ctx.udid = session.udid or record.peer.udid or ""
+        props = getattr(session, "properties", {}) or {}
+        name = props.get("DeviceName")
+        ctx.device_name = name if isinstance(name, str) and name else (record.peer.name or "iPhone")
+        version = props.get("OSVersion")
+        if isinstance(version, str) and version:
+            ctx.ios_version = version
+        try:
+            dev_mode = services.developer_mode(session)
+        except Exception:
+            dev_mode = None
+        if dev_mode is False:
+            raise StepError(
+                "pair",
+                "开发者模式未打开：设置 → 隐私与安全性 → 开发者模式，打开后重启再试。",
+            )
+        if not ctx.udid:
+            raise StepError("pair", "拿不到这台设备的 UDID，请重新配对。")
+        _log("pair: session open, developer mode %s" % dev_mode)
+
+    # -- login -----------------------------------------------------------
+
+    def login(self, ctx: Context) -> None:
+        with self._guard(ctx):
+            if self._resume_session(ctx):
+                return
+            email = ctx.callbacks.ask_text("Apple ID 邮箱", False)
+            if not email or not email.strip():
+                raise CancelledError("login")
+            password = ctx.callbacks.ask_text("Apple ID 密码（只做 SRP 登录证明，不保存）", True)
+            if not password:
+                raise CancelledError("login")
+            ctx.email = email.strip()
+            ctx.password = password
+            self._fresh_login(ctx, ctx.email, password)
+
+    def _resume_session(self, ctx: Context) -> bool:
+        """用保险库里的会话续登；会话被 Apple 拒绝时返回 False 走密码登录。"""
+        from .vendor.baristore.apple import gsa
+
+        session_data = secret_store.vault_get_json(ctx.vault, secret_store.APPLE_SESSION)
+        route = secret_store.vault_get_json(ctx.vault, secret_store.ANISETTE_ROUTE)
+        if not session_data or not route:
+            return False
+        server = str(route.get("server") or "")
+        claim = str(route.get("claim") or "")
+        adv = route.get("adv") if isinstance(route.get("adv"), dict) else None
+        if server not in gsa.allowed_servers() or not adv:
+            return False
+        account = _account_from_json(session_data)
+        if account is None:
+            return False
+        try:
+            gs = gsa.GrandSlam(server, adv, claim)
+            self._inject_anisette_identity(ctx, gs)
+            if not account.token_fresh():
+                gsa.app_token(gs, account)
+        except Exception as exc:
+            _log("login: saved session unusable: %s" % _redact_text(str(exc)))
+            ctx.event("login", "info", "保存的登录已失效，重新登录")
+            return False
+        ctx.gs, ctx.account = gs, account
+        ctx.email = account.email
+        ctx.anisette_server = server
+        self._capture_anisette_identity(ctx, gs)
+        self._save_session(ctx)
+        ctx.event("login", "info", f"已恢复登录：{bootstrap_package.mask_email(account.email)}")
+        return True
+
+    def _fresh_login(self, ctx: Context, email: str, password: str) -> None:
+        """固定 anisette 列表内轮换登录；错密码/锁定/限流立即停。"""
+        from .vendor.baristore.apple import anisette, gsa
+
+        def ask(prompt):
+            ctx.check_cancelled("login")
+            return ctx.callbacks.ask_code(prompt.message, list(prompt.options))
+
+        last: Exception | None = None
+        refused: list[str] = []
+        no_code: list[str] = []
+        attempts = 0
+        no_bag = 0
+        for server in gsa.candidate_servers(None):
+            ctx.check_cancelled("login")
+            try:
+                adv = anisette.advertised(gsa.http_client(), server)
+            except RuntimeError as exc:
+                _log("login: %s" % _redact_text(str(exc)))
+                if not attempts:
+                    last = exc
+                continue
+            for claim in anisette.CLAIMS:
+                if refused.count(claim) >= 2 or claim in no_code:
+                    continue
+                if not anisette.fits(adv, claim):
+                    continue
+                try:
+                    gs = gsa.GrandSlam(server, adv, claim)
+                except gsa.UrlBagFailed as exc:
+                    _log("login: %s" % _redact_text(str(exc)))
+                    if not attempts:
+                        last = exc
+                    no_bag += 1
+                    if no_bag >= 2:
+                        raise StepError(
+                            "login", "Apple 登录服务没有响应，稍后再试。"
+                        ) from exc
+                    continue
+                self._inject_anisette_identity(ctx, gs)
+                attempts += 1
+                host = server.removeprefix("https://")
+                ctx.event(
+                    "login",
+                    "progress",
+                    f"正在向 Apple 登录（anisette：{host}）"
+                    + (f"，第 {attempts} 次尝试" if attempts > 1 else ""),
+                )
+                try:
+                    account = gsa.login_on(gs, email, password, ask)
+                except gsa.WrongPassword as exc:
+                    raise StepError(
+                        "login",
+                        "Apple ID 或密码不对，已停止尝试（继续试可能锁号）。确认后重试。",
+                        retryable=False,
+                    ) from exc
+                except gsa.Stop as exc:
+                    raise StepError(
+                        "login",
+                        "Apple 正在限制登录（限流或账号锁定），已停止。等一段时间再试，"
+                        "反复尝试会延长等待。",
+                        retryable=False,
+                    ) from exc
+                except gsa.Cancelled as exc:
+                    raise CancelledError("login") from exc
+                except gsa.ServiceRefused as exc:
+                    refused.append(claim)
+                    last = exc
+                    continue
+                except gsa.NoCode as exc:
+                    no_code.append(claim)
+                    last = exc
+                    continue
+                except gsa.IdentityRefused as exc:
+                    try:
+                        with gs.anisette_lock:
+                            gs.anisette.forget()
+                    except Exception:
+                        pass
+                    self._forget_anisette_identity(ctx, gs)
+                    last = exc
+                    continue
+                except gsa.LoginError as exc:
+                    last = exc
+                    continue
+                ctx.gs, ctx.account = gs, account
+                ctx.anisette_server = server
+                secret_store.vault_set_json(
+                    ctx.vault,
+                    secret_store.ANISETTE_ROUTE,
+                    {"server": server, "claim": claim, "adv": adv},
+                )
+                self._capture_anisette_identity(ctx, gs)
+                self._save_session(ctx)
+                ctx.event(
+                    "login", "info", f"登录成功：{bootstrap_package.mask_email(account.email)}"
+                )
+                return
+        raise StepError(
+            "login",
+            "Apple 登录失败：" + _redact_text(str(last) if last else "anisette 服务器无响应"),
+        )
+
+    def _save_session(self, ctx: Context) -> None:
+        secret_store.vault_set_json(
+            ctx.vault, secret_store.APPLE_SESSION, _account_to_json(ctx.account)
+        )
+
+    def _inject_anisette_identity(self, ctx: Context, gs: Any) -> None:
+        """把保险库里的 anisette 身份注入内存对象，不写明文文件。"""
+        try:
+            filename = os.path.basename(gs.anisette.state_path())
+        except Exception:
+            return
+        raw = ctx.vault.get(secret_store.ANISETTE_IDENTITY_PREFIX + filename)
+        if not raw:
+            return
+        try:
+            data = plistlib.loads(raw)
+            keychain_id = bytes(data["keychain_identifier"])
+            adi_pb = bytes(data["adi_pb"])
+        except Exception:
+            return
+        if len(keychain_id) == 16 and adi_pb:
+            gs.anisette.keychain_id = keychain_id
+            gs.anisette.adi_pb = adi_pb
+
+    def _capture_anisette_identity(self, ctx: Context, gs: Any) -> None:
+        try:
+            filename = os.path.basename(gs.anisette.state_path())
+            if gs.anisette.adi_pb:
+                raw = plistlib.dumps(
+                    {
+                        "keychain_identifier": gs.anisette.keychain_id,
+                        "adi_pb": gs.anisette.adi_pb,
+                    },
+                    fmt=plistlib.FMT_XML,
+                )
+                ctx.vault.set(secret_store.ANISETTE_IDENTITY_PREFIX + filename, raw)
+        except Exception:
+            pass
+
+    def _forget_anisette_identity(self, ctx: Context, gs: Any) -> None:
+        try:
+            filename = os.path.basename(gs.anisette.state_path())
+            ctx.vault.delete(secret_store.ANISETTE_IDENTITY_PREFIX + filename)
+        except Exception:
+            pass
+
+    # -- download ----------------------------------------------------------
+
+    def download(self, ctx: Context) -> None:
+        cache_dir = ctx.config.state_dir / "cache"
+        if not ctx.config.manifest_configured:
+            cached = self._cached_release(ctx, cache_dir)
+            if cached is None:
+                ctx.download_skipped = True
+                ctx.event(
+                    "download",
+                    "info",
+                    "发布清单未配置且无缓存安装包，先尝试只刷新描述文件",
+                )
+                return
+            ctx.release, ctx.ipa_path = cached
+            ctx.package = inspect_ipa(ctx.ipa_path, ctx.release)
+            ctx.event("download", "info", f"使用缓存的 Seal {ctx.release.version}（已校验哈希）")
+            return
+
+        manifest = self._fetch_manifest(ctx)
+        ios_version = (
+            ctx.config.ios_version or ctx.ios_version or _device_ios_version() or ""
+        )
+        if not ios_version:
+            raise StepError("download", "读不到 iOS 版本，无法选择 Seal 版本。")
+        try:
+            release = select_release(parse_manifest(manifest), ios_version)
+        except ManifestError as exc:
+            raise StepError("download", str(exc), retryable=False) from exc
+        ctx.event(
+            "download", "progress", f"下载 Seal {release.version}（{release.size // 1000000} MB）…"
+        )
+        try:
+            path = download_release(release, cache_dir, timeout=60.0)
+        except ManifestError as exc:
+            raise StepError("download", str(exc)) from exc
+        ctx.release, ctx.ipa_path = release, path
+        try:
+            ctx.package = inspect_ipa(path, release)
+        except PackageError as exc:
+            raise StepError("download", str(exc), retryable=False) from exc
+        ctx.record.update(
+            {
+                "version": release.version,
+                "build": release.build,
+                "ipa_sha256": release.sha256,
+                "ipa_size": release.size,
+                "ipa_filename": release.filename,
+            }
+        )
+        self._save_record(ctx)
+
+    def _cached_release(
+        self, ctx: Context, cache_dir: Path
+    ) -> tuple[SealRelease, Path] | None:
+        record = ctx.record
+        filename = str(record.get("ipa_filename") or "")
+        sha256 = str(record.get("ipa_sha256") or "")
+        size = int(record.get("ipa_size") or 0)
+        if not filename or not sha256 or not size:
+            return None
+        release = SealRelease(
+            version=str(record.get("version") or ""),
+            build=int(record.get("build") or 0),
+            min_ios="27.0",
+            size=size,
+            sha256=sha256,
+            urls=("https://cache.invalid/" + filename,),
+        )
+        path = cache_dir / filename
+        if not path.exists():
+            return None
+        try:
+            verify_file(path, release)
+        except ManifestError:
+            return None
+        return release, path
+
+    def _fetch_manifest(self, ctx: Context) -> dict:
+        min_sequence = max(
+            ctx.config.min_manifest_sequence,
+            int(ctx.record.get("manifest_sequence") or 0),
+        )
+        errors: list[str] = []
+        for url in ctx.config.manifest_urls:
+            try:
+                text = _fetch_text_restricted(url, ctx.config.manifest_timeout)
+                manifest = verify_signed_manifest(
+                    text, ctx.config.release_public_key or b"", min_sequence
+                )
+            except (ManifestError, ReleaseError, OSError) as exc:
+                errors.append(_redact_text(str(exc)))
+                continue
+            sequence = int(manifest.get("sequence") or 0)
+            if sequence > int(ctx.record.get("manifest_sequence") or 0):
+                ctx.record["manifest_sequence"] = sequence
+                self._save_record(ctx)
+            return manifest
+        raise StepError(
+            "download",
+            "Seal 发布清单获取或验签失败，已停止：" + "；".join(errors),
+            retryable=False,
+        )
+
+    # -- portal ------------------------------------------------------------
+
+    def portal(self, ctx: Context) -> None:
+        from .vendor.baristore.apple import portal as portal_mod
+        from .vendor.baristore.device import services
+
+        with self._guard(ctx):
+            portal = portal_mod.Portal(ctx.gs, ctx.account)
+            ctx.team = self._select_team(ctx, portal)
+            team_id = ctx.team.id
+            ctx.main_id = seal_bundle_id(team_id)
+            try:
+                portal.ensure_device(team_id, ctx.udid, ctx.device_name)
+            except Exception as exc:
+                raise StepError(
+                    "portal", f"向 Apple 注册这台设备失败：{_redact_text(str(exc))}"
+                ) from exc
+            ctx.cert = self._certificate(ctx, portal, team_id)
+            self._capture_anisette_identity(ctx, ctx.gs)
+            self._save_session(ctx)
+
+            if ctx.mode == "refresh" and self._try_profile_refresh(ctx, portal):
+                return
+            if ctx.package is None:
+                raise StepError(
+                    "portal",
+                    "描述文件刷新不成功，且没有 Seal 安装包可完整重装。"
+                    "配置发布清单后运行 seal install。",
+                    retryable=False,
+                )
+
+            from .seal_package import independent_extension_dirs, mapped_ids
+
+            ids = mapped_ids(ctx.package, team_id)
+            ctx.ids = ids
+            independent = independent_extension_dirs(ctx.package)
+            own_dirs = [ctx.package.main.dir] + [
+                ext.dir for ext in ctx.package.extensions if ext.dir in independent
+            ]
+            try:
+                existing = portal.app_ids(team_id)
+            except Exception as exc:
+                raise StepError(
+                    "portal", f"读取 App ID 列表失败：{_redact_text(str(exc))}"
+                ) from exc
+            by_identifier = {a.identifier: a for a in existing}
+            missing = [d for d in own_dirs if ids[d] not in by_identifier]
+            if getattr(ctx.team, "free", True) and missing:
+                left = max(portal_mod.FREE_APP_IDS - len(existing), 0)
+                if len(missing) > left:
+                    nxt = min((a.expires for a in existing if a.expires > 0), default=0)
+                    when = (
+                        time.strftime("%Y-%m-%d", time.gmtime(nxt)) if nxt else "未知"
+                    )
+                    raise StepError(
+                        "portal",
+                        f"免费账号 App ID 名额不足：Seal 需要 {len(missing)} 个新的，"
+                        f"只剩 {left} 个。下一个名额 {when} 释放，"
+                        "或删掉不用的自签 App 后重试。安装器不会替你删 App、"
+                        "也不会借用别的 App 的 App ID（Seal 身份必须固定）。",
+                        retryable=False,
+                    )
+            names = {ctx.package.main.dir: "Seal"}
+            for ext in ctx.package.extensions:
+                names[ext.dir] = "Seal " + ext.original_id.rsplit(".", 1)[-1]
+            profiles: dict[str, tuple[bytes, ProfileInfo]] = {}
+            app_id_identifiers: list[str] = []
+            for directory in own_dirs:
+                identifier = ids[directory]
+                app_id = by_identifier.get(identifier)
+                if app_id is None:
+                    ctx.event("portal", "progress", f"注册 App ID：{identifier}")
+                    try:
+                        app_id = portal.add_app_id(team_id, identifier, names[directory])
+                    except Exception as exc:
+                        raise StepError(
+                            "portal",
+                            f"注册 App ID {identifier} 失败：{_redact_text(str(exc))}",
+                        ) from exc
+                    by_identifier[identifier] = app_id
+                app_id_identifiers.append(identifier)
+                ctx.event("portal", "progress", f"获取描述文件：{identifier}")
+                try:
+                    profile = portal.profile(team_id, app_id)
+                except Exception as exc:
+                    raise StepError(
+                        "portal",
+                        f"获取描述文件失败：{_redact_text(str(exc))}",
+                    ) from exc
+                from .seal_package import validate_profile
+
+                try:
+                    info = validate_profile(
+                        profile,
+                        team_id=team_id,
+                        app_id_identifier=identifier,
+                        cert_der=ctx.cert.der,
+                        cert_serial=ctx.cert.serial,
+                        udid=ctx.udid,
+                    )
+                except PackageError as exc:
+                    raise StepError("portal", str(exc), retryable=False) from exc
+                profiles[directory] = (profile, info)
+            ctx.profiles = profiles
+            ctx.app_id_identifiers = app_id_identifiers
+            ctx.expires = min(info.expires for _, info in profiles.values())
+            ctx.record.update(
+                {
+                    "team_id": team_id,
+                    "team_name": ctx.team.name,
+                    "is_free_team": bool(getattr(ctx.team, "free", True)),
+                    "main_id": ctx.main_id,
+                    "cert_serial": ctx.cert.serial,
+                }
+            )
+            self._save_record(ctx)
+
+    def _select_team(self, ctx: Context, portal: Any) -> Any:
+        try:
+            teams = portal.teams()
+        except Exception as exc:
+            raise StepError(
+                "portal", f"读取开发者 Team 失败：{_redact_text(str(exc))}"
+            ) from exc
+        if not teams:
+            raise StepError("portal", "这个 Apple ID 没有开发者 Team。", retryable=False)
+        saved = str(ctx.record.get("team_id") or "")
+        for team in teams:
+            if saved and team.id == saved:
+                return team
+        if len(teams) == 1:
+            return teams[0]
+        labels = [
+            f"{t.name}（{'免费' if t.free else t.kind or '付费'}）" for t in teams
+        ]
+        pick = ctx.callbacks.ask_choice(
+            "选择 Team", "用哪个 Team 签名 Seal？选定后固定使用，换 Team 会变成另一个 App。", labels
+        )
+        if pick not in labels:
+            raise CancelledError("portal")
+        return teams[labels.index(pick)]
+
+    def _signing_key(self, ctx: Context) -> Any:
+        """签名私钥只在保险库/内存，不写明文文件。"""
+        from .vendor.baristore import crypto
+
+        raw = ctx.vault.get(secret_store.SIGNING_KEY)
+        if raw:
+            try:
+                return crypto.rsa_from_der(raw)
+            except Exception:
+                ctx.event("portal", "info", "保险库里的签名私钥不可读，重新生成")
+        key = crypto.rsa_generate(2048)
+        ctx.vault.set(secret_store.SIGNING_KEY, crypto.rsa_to_der(key))
+        return key
+
+    def _certificate(self, ctx: Context, portal: Any, team_id: str) -> Any:
+        """复用保险库私钥对应的证书；没有才新建；满额时问用户撤销哪张。"""
+        from .vendor.baristore import crypto, der
+        from .vendor.baristore.apple import portal as portal_mod
+
+        key = self._signing_key(ctx)
+        modulus = crypto.rsa_public_pkcs1(key)
+
+        def find_existing() -> Any | None:
+            for entry in portal.certificates(team_id):
+                content = entry.get("certContent")
+                if not isinstance(content, bytes):
+                    continue
+                try:
+                    info = der.cert_info(content)
+                except ValueError:
+                    continue
+                if info.not_after and info.not_after < time.time():
+                    continue
+                if portal_mod.spki_matches(info.spki, modulus):
+                    return portal_mod.DevCert.listed(entry, content, key)
+            return None
+
+        try:
+            cert = find_existing()
+            if cert is not None:
+                return cert
+            machine_id = str(uuid.uuid4()).upper()
+            submitted = portal.call(
+                "submitDevelopmentCSR",
+                team_id,
+                {
+                    "csrContent": portal_mod.build_csr(key),
+                    "machineName": portal_mod.MACHINE_NAME,
+                    "machineId": machine_id,
+                },
+            )
+        except portal_mod.PortalError as exc:
+            if exc.code != portal_mod.CERTS_FULL:
+                raise StepError(
+                    "portal", f"获取签名证书失败：{_redact_text(str(exc))}"
+                ) from exc
+            self._ask_revoke_certificate(ctx, portal, team_id)
+            return self._certificate(ctx, portal, team_id)
+        request = submitted.get("certRequest") if isinstance(submitted, dict) else {}
+        request_id = ""
+        if isinstance(request, dict) and isinstance(request.get("certRequestId"), str):
+            request_id = request["certRequestId"]
+        for entry in portal.certificates(team_id):
+            content = entry.get("certContent")
+            if not isinstance(content, bytes):
+                continue
+            try:
+                matches = portal_mod.spki_matches(
+                    der.cert_info(content).spki, modulus
+                )
+            except ValueError:
+                matches = False
+            if (request_id and entry.get("certificateId") == request_id) or matches:
+                cert = portal_mod.DevCert.listed(entry, content, key)
+                cert.machine_id = cert.machine_id or machine_id
+                return cert
+        raise StepError(
+            "portal", "Apple 已签发证书但列表里还没出现，过一分钟重试。"
+        )
+
+    def _ask_revoke_certificate(self, ctx: Context, portal: Any, team_id: str) -> None:
+        from .vendor.baristore import der
+
+        entries = portal.certificates(team_id)
+        labels: list[str] = []
+        serials: list[str] = []
+        for entry in entries:
+            serial = str(entry.get("serialNumber") or entry.get("serialNum") or "")
+            name = str(entry.get("machineName") or entry.get("name") or "未命名")
+            expires = ""
+            content = entry.get("certContent")
+            if isinstance(content, bytes):
+                try:
+                    not_after = der.cert_info(content).not_after
+                    if not_after:
+                        expires = "，到期 " + time.strftime(
+                            "%Y-%m-%d", time.gmtime(not_after)
+                        )
+                except ValueError:
+                    pass
+            labels.append(f"撤销 {name}{expires}（…{serial[-6:]}）")
+            serials.append(serial)
+        pick = ctx.callbacks.ask_choice(
+            "证书名额已满",
+            "这个 Apple ID 的开发证书已达上限。撤销一张才能继续；"
+            "被撤销证书签的 App 会停止打开，直到重新安装。安装器不会自动撤销。",
+            labels + ["取消"],
+        )
+        if pick not in labels:
+            raise CancelledError("portal")
+        portal.revoke(team_id, serials[labels.index(pick)])
+
+    def _try_profile_refresh(self, ctx: Context, portal: Any) -> bool:
+        """refresh 快捷路径：同证书同身份只换描述文件（misagent）。"""
+        from .vendor.baristore.device import services
+        from .seal_package import validate_profile
+
+        record = ctx.record
+        if (
+            record.get("main_id") != ctx.main_id
+            or record.get("cert_serial") != ctx.cert.serial
+            or record.get("team_id") != ctx.team.id
+        ):
+            return False
+        try:
+            installed = services.installed_apps(ctx.session)
+        except Exception:
+            return False
+        if not any(a.get("CFBundleIdentifier") == ctx.main_id for a in installed):
+            return False
+        try:
+            app_ids = portal.app_ids(ctx.team.id)
+        except Exception:
+            return False
+        app_id = next((a for a in app_ids if a.identifier == ctx.main_id), None)
+        if app_id is None:
+            return False
+        try:
+            profile = portal.profile(ctx.team.id, app_id)
+            info = validate_profile(
+                profile,
+                team_id=ctx.team.id,
+                app_id_identifier=ctx.main_id,
+                cert_der=ctx.cert.der,
+                cert_serial=ctx.cert.serial,
+                udid=ctx.udid,
+            )
+            services.install_profile(ctx.session, profile)
+        except Exception as exc:
+            ctx.event(
+                "portal",
+                "info",
+                f"只刷新描述文件不成功（{_redact_text(str(exc))}），改为完整重装",
+            )
+            return False
+        ctx.profile_refreshed = True
+        ctx.profile_expires = info.expires
+        ctx.expires = info.expires
+        ctx.record["expires"] = info.expires
+        self._save_record(ctx)
+        ctx.event(
+            "portal",
+            "info",
+            "描述文件已刷新，Seal 可继续使用到 "
+            + time.strftime("%Y-%m-%d", time.localtime(info.expires)),
+        )
+        return True
+
+    # -- sign --------------------------------------------------------------
+
+    def sign(self, ctx: Context) -> None:
+        from .seal_package import sign_seal_ipa
+
+        if ctx.package is None or ctx.release is None:
+            raise StepError("sign", "没有已校验的 Seal 安装包。", retryable=False)
+        # 签名前再次校验下载文件未被替换。
+        try:
+            verify_file(ctx.package.path, ctx.release)
+        except ManifestError as exc:
+            raise StepError("sign", str(exc), retryable=False) from exc
+        out_path = ctx.config.state_dir / "work" / "Seal-signed.ipa"
+        ctx.signed_path = out_path
+
+        def progress(done, total):
+            pct = done * 100 // max(total, 1)
+            ctx.event("sign", "progress", f"签名中 {done}/{total}", pct)
+
+        try:
+            result = sign_seal_ipa(
+                ctx.package,
+                team_id=ctx.team.id,
+                cert_der=ctx.cert.der,
+                cert_key=ctx.cert.key,
+                profiles=ctx.profiles,
+                out_path=out_path,
+                progress=progress,
+            )
+        except PackageError as exc:
+            raise StepError("sign", str(exc)) from exc
+        ctx.main_id = result.main_id
+        ctx.ids = result.ids
+        ctx.expires = result.expires
+
+    # -- install -------------------------------------------------------------
+
+    def install(self, ctx: Context) -> None:
+        from .vendor.baristore.device import services
+
+        if ctx.signed_path is None or not ctx.signed_path.exists():
+            raise StepError("install", "签名包不存在。", retryable=False)
+        with self._guard(ctx):
+            self._check_app_slots(ctx, services)
+
+            def progress(stage, pct):
+                label = "发送到手机" if stage == "Sending" else "安装中"
+                ctx.event("install", "progress", f"{label} {pct}%", int(pct))
+
+            try:
+                services.install(ctx.session, str(ctx.signed_path), progress)
+            except Exception as exc:
+                raise StepError(
+                    "install", _install_message(str(exc))
+                ) from exc
+            try:
+                installed = services.installed_apps(ctx.session)
+            except Exception:
+                installed = []
+            if installed and not any(
+                a.get("CFBundleIdentifier") == ctx.main_id for a in installed
+            ):
+                raise StepError(
+                    "install", "安装完成但设备上找不到 Seal，请重试或看日志。"
+                )
+        ctx.record.update(
+            {
+                "main_id": ctx.main_id,
+                "ids": ctx.ids,
+                "expires": ctx.expires,
+                "installed_at": int(time.time()),
+            }
+        )
+        self._save_record(ctx)
+
+    def _check_app_slots(self, ctx: Context, services: Any) -> None:
+        if not getattr(ctx.team, "free", True):
+            return
+        try:
+            installed = services.installed_apps(ctx.session)
+        except Exception:
+            return
+        if any(a.get("CFBundleIdentifier") == ctx.main_id for a in installed):
+            return
+        developer_apps = [
+            a
+            for a in installed
+            if isinstance(a.get("SignerIdentity"), str)
+            and (
+                a["SignerIdentity"].startswith("Apple Development")
+                or ctx.team.id in a["SignerIdentity"]
+            )
+        ]
+        if len(developer_apps) >= 3:
+            names = "、".join(
+                str(a.get("CFBundleDisplayName") or a.get("CFBundleIdentifier"))
+                for a in developer_apps[:3]
+            )
+            raise StepError(
+                "install",
+                f"免费账号 3 个自签 App 名额已满（{names}）。"
+                "先删掉一个不用的自签 App 再重试；安装器不会替你删除。",
+                retryable=False,
+            )
+
+    # -- handoff -------------------------------------------------------------
+
+    def handoff(self, ctx: Context) -> None:
+        from .vendor.baristore.device import services
+
+        if ctx.package is None or ctx.cert is None or ctx.pairing_record is None:
+            raise StepError("handoff", "交接所需状态不完整。", retryable=False)
+        password = ctx.password
+        if password is None:
+            password = ctx.callbacks.ask_text(
+                "Apple ID 密码（加密交给 Seal 以便自动重登，可留空跳过）", True
+            ) or None
+        now = datetime.now(timezone.utc)
+        package_id = str(uuid.uuid4())
+        record_id = str(ctx.record.get("account_record_id") or uuid.uuid4())
+        ctx.record["account_record_id"] = record_id
+        extension_id = ""
+        extension_profile_uuid = ""
+        if ctx.package.extensions:
+            ext = ctx.package.extensions[0]
+            extension_id = ctx.ids.get(ext.dir, "")
+            if ext.dir in ctx.profiles:
+                extension_profile_uuid = ctx.profiles[ext.dir][1].uuid
+        main_profile_uuid = ""
+        if ctx.package.main.dir in ctx.profiles:
+            main_profile_uuid = ctx.profiles[ctx.package.main.dir][1].uuid
+        anisette_payload = None
+        try:
+            gs_anisette = ctx.gs.anisette
+            if gs_anisette.adi_pb:
+                anisette_payload = {
+                    "identifier": base64.b64encode(gs_anisette.keychain_id).decode(),
+                    "remoteProvisioning": {
+                        "identifier": base64.b64encode(
+                            gs_anisette.keychain_id
+                        ).decode(),
+                        "adiPB": base64.b64encode(gs_anisette.adi_pb).decode(),
+                        "clientInfo": gs_anisette.info.get("client_info", ""),
+                    },
+                    "selectedServerID": ctx.anisette_server,
+                }
+        except Exception:
+            anisette_payload = None
+        payload = bootstrap_package.build_payload(
+            package_id=package_id,
+            created_at=now,
+            expires_at=now + bootstrap_package.PACKAGE_TTL,
+            account_record_id=record_id,
+            email=ctx.email or ctx.account.email,
+            password=password,
+            adsid=ctx.account.adsid,
+            auth_token=ctx.account.xcode_token,
+            team_id=ctx.team.id,
+            team_name=ctx.team.name,
+            is_free_team=bool(getattr(ctx.team, "free", True)),
+            cert_der=ctx.cert.der,
+            cert_key=ctx.cert.key,
+            cert_serial=ctx.cert.serial,
+            cert_machine_id=ctx.cert.machine_id or "",
+            profile_uuid=main_profile_uuid,
+            extension_profile_uuid=extension_profile_uuid,
+            app_ids=ctx.app_id_identifiers,
+            bundle_id=ctx.main_id,
+            extension_bundle_id=extension_id,
+            device_udid=ctx.udid,
+            seal_version=ctx.package.main.version,
+            seal_build=ctx.package.main.build,
+            pairing_plist=ctx.pairing_record.remote_only_xml(),
+            host_alt_irk_hex=ctx.pairing_record.host.alt_irk.hex(),
+            pairing_validated_at=now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            anisette=anisette_payload,
+        )
+        envelope, package_id, key = bootstrap_package.encrypt_package(payload, now=now)
+        ctx.bootstrap_url = bootstrap_package.bootstrap_url(package_id, key)
+        with self._guard(ctx):
+            afc = services.app_container(ctx.session, ctx.main_id, False)
+            try:
+                try:
+                    afc.mkdir("/Documents")
+                except Exception:
+                    pass
+                afc.write_file(
+                    "/Documents/" + bootstrap_package.BOOTSTRAP_FILENAME,
+                    io.BytesIO(envelope),
+                    len(envelope),
+                )
+            except Exception as exc:
+                raise StepError(
+                    "handoff",
+                    f"把交接包放进 Seal 失败：{_redact_text(str(exc))}。"
+                    "Seal 已安装，重新运行 seal refresh 可重试交接。",
+                ) from exc
+            finally:
+                afc.close()
+        secret_store.vault_set_json(
+            ctx.vault,
+            secret_store.PENDING_BOOTSTRAP,
+            {"package_id": package_id, "url": ctx.bootstrap_url},
+        )
+        self._save_record(ctx)
+        ctx.password = None
+
+    # -- open ----------------------------------------------------------------
+
+    def open(self, ctx: Context) -> None:
+        from .vendor.baristore import ashell
+
+        url = ctx.bootstrap_url
+        if not url:
+            pending = secret_store.vault_get_json(
+                ctx.vault, secret_store.PENDING_BOOTSTRAP
+            )
+            if pending:
+                url = str(pending.get("url") or "")
+        if not url:
+            url = "seal://"
+        ctx.event("open", "info", "正在打开 Seal…")
+        opened = False
+        try:
+            opened = bool(ashell.open_url(url))
+        except Exception:
+            opened = False
+        if not opened:
+            raise StepError(
+                "open",
+                "Seal 已安装，但没能自动打开。手动打开 Seal 完成交接；"
+                "若提示交接过期，回到 a-Shell mini 运行 seal refresh。",
+            )
+        ctx.vault.delete(secret_store.PENDING_BOOTSTRAP)
+        ctx.record["handoff_opened_at"] = int(time.time())
+        self._save_record(ctx)
+
+
+# --- 辅助 -------------------------------------------------------------------
+
+
+def _route_message(error: str) -> str:
+    text = str(error)
+    if "Wi-Fi" in text or "wifi" in text.lower():
+        return "没有连 Wi-Fi：连接 Wi-Fi 后重试（蜂窝网络下设备服务不可达）。"
+    if "VPN" in text or "loopback" in text.lower():
+        return "回环 VPN 没连上：打开 Clash Mi 回环配置或 LocalDevVPN 后重试。"
+    return _redact_text(text)
+
+
+def _pair_message(error: str) -> str:
+    text = str(error)
+    if "Local Network" in text:
+        return "a-Shell 没有本地网络权限：设置 → 隐私与安全性 → 本地网络，打开 a-Shell mini 后重试。"
+    if "Wi-Fi" in text:
+        return "配对需要 Wi-Fi：连接 Wi-Fi 后重试。"
+    if "10 minutes" in text:
+        return "等了 10 分钟设置里还没点 Pair with Seal，已停止。确认开发者模式已打开后重试。"
+    if "three tries" in text:
+        return "配对码输错三次，已停止。重新运行 seal install 再配对。"
+    return _redact_text(text)
+
+
+def _install_message(error: str) -> str:
+    text = str(error)
+    lowered = text.lower()
+    if "maximum" in lowered or "app id" in lowered:
+        return "安装失败：免费账号名额或 App ID 已满。删掉不用的自签 App 后重试。"
+    if "profile" in lowered or "provision" in lowered:
+        return f"安装失败：描述文件被设备拒绝（{_redact_text(text)}）。重新运行 seal install。"
+    if "trust" in lowered or "developer" in lowered:
+        return (
+            "安装失败：需要在设置 → 通用 → VPN 与设备管理里信任你的 Apple ID，"
+            "然后重新运行 seal install。"
+        )
+    return f"安装失败：{_redact_text(text)}"
+
+
+def _account_to_json(account: Any) -> dict:
+    return {
+        "email": account.email,
+        "adsid": account.adsid,
+        "idms_token": account.idms_token,
+        "session_key": secret_store.b64encode(account.session_key or b""),
+        "c": secret_store.b64encode(account.c or b""),
+        "first_name": account.first_name,
+        "last_name": account.last_name,
+        "xcode_token": account.xcode_token,
+        "xcode_expiry_ms": int(account.xcode_expiry_ms or 0),
+    }
+
+
+def _account_from_json(data: dict) -> Any | None:
+    from .vendor.baristore.apple import gsa
+
+    email = str(data.get("email") or "")
+    if not email:
+        return None
+    return gsa.Account(
+        email,
+        str(data.get("adsid") or ""),
+        str(data.get("idms_token") or ""),
+        secret_store.b64decode(data.get("session_key")),
+        secret_store.b64decode(data.get("c")),
+        str(data.get("first_name") or ""),
+        str(data.get("last_name") or ""),
+        str(data.get("xcode_token") or ""),
+        int(data.get("xcode_expiry_ms") or 0),
+    )
+
+
+def _device_ios_version() -> str:
+    try:
+        from .vendor.baristore import ashell
+
+        return ashell.ios_version() or ""
+    except Exception:
+        return ""
+
+
+def _fetch_text_restricted(url: str, timeout: float, limit: int = 1 << 20) -> str:
+    """拉签名清单：https only（本地测试允许 127.0.0.1），重定向同域名，限大小。"""
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme == "https":
+        pass
+    elif parsed.scheme == "http" and host in ("127.0.0.1", "localhost"):
+        pass
+    else:
+        raise ManifestError(f"清单地址必须使用 https：{url}")
+
+    class _SameHostRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            nxt = urlparse(newurl)
+            if (nxt.hostname or "").lower() != host or nxt.scheme != parsed.scheme:
+                raise ManifestError(f"清单重定向到未允许的地址：{newurl}")
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+    request = urllib.request.Request(url, headers={"User-Agent": "SealInstaller"})
+    opener = urllib.request.build_opener(_SameHostRedirect())
+    with opener.open(request, timeout=timeout) as response:
+        body = response.read(limit + 1)
+    if len(body) > limit:
+        raise ManifestError("清单文件过大，已拒绝")
+    return body.decode("utf-8")

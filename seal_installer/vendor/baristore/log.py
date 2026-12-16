@@ -1,0 +1,107 @@
+"""One log for everything: timestamped lines in ~/.seal/installer.log
+(its newest part only, see `trim`), and the last lines in memory for the
+page and `seal log`."""
+
+import collections
+import os
+import re
+import sys
+import threading
+import time
+
+from . import state
+
+KEEP = 400
+MAX_FILE = 2 << 20          # a log file longer than this ...
+TRIMMED = 512 << 10         # ... is cut to its last this many bytes
+
+_lock = threading.Lock()
+_recent = collections.deque(maxlen=KEEP)
+_file = None
+_written = 0
+
+_REDACTIONS = [
+    # email
+    (re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"), "***@***"),
+    # device UDID shapes
+    (re.compile(r"\b[0-9A-Fa-f]{8}-[0-9A-Fa-f]{16}\b"), "***UDID***"),
+    (re.compile(r"\b[0-9A-Fa-f]{40}\b"), "***UDID***"),
+    # URL query strings
+    (re.compile(r"(https?://[^\s?]+)\?[^\s]*"), r"\1?***"),
+    # key=value secrets
+    (re.compile(r"(?i)\b(password|passwd|token|secret|adi_pb|private_key|session|cookie)\b\s*[:=]\s*\S+"),
+     r"\1=***"),
+    # long hex / base64 blobs
+    (re.compile(r"\b[0-9A-Fa-f]{48,}\b"), "***"),
+    (re.compile(r"\b[A-Za-z0-9+/]{64,}={0,2}\b"), "***"),
+    # IPv4 addresses
+    (re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b"), "***IP***"),
+]
+
+
+def redact(text):
+    """Central log redaction: secrets and identifiers never reach disk."""
+    out = str(text)
+    for pattern, replacement in _REDACTIONS:
+        out = pattern.sub(replacement, out)
+    return out
+
+
+def trim(path):
+    """Cuts a log that grew past MAX_FILE to its last lines: it is only
+    ever appended to."""
+    try:
+        size = os.path.getsize(path)
+        if size <= MAX_FILE:
+            return
+        with open(path, "rb") as f:
+            f.seek(size - TRIMMED)
+            tail = f.read()
+    except OSError:
+        return
+    start = tail.find(b"\n") + 1
+    try:
+        state.write_private(path, tail[start:])
+    except OSError:
+        pass
+
+
+def stamp():
+    now = time.time()
+    return time.strftime("%H:%M:%S", time.gmtime(now)) + ".%03dZ" % int(now % 1 * 1000)
+
+
+def line(text):
+    """One line, written whole (two threads' lines never run into each
+    other)."""
+    global _file, _written
+    entry = "%s %s" % (stamp(), redact(text))
+    if state.dev_mode() and os.environ.get("SEAL_INSTALLER_ECHO"):
+        print(entry, file=sys.stderr, flush=True)
+    with _lock:
+        path = state.path("installer.log")
+        if _written % 1000 == 0:
+            if _file is not None:
+                _file.close()
+                _file = None
+            trim(path)
+        _written += 1
+        try:
+            if _file is None:
+                state.ensure_private_dir(state.home())
+                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+                try:
+                    os.chmod(path, 0o600)
+                except OSError:
+                    pass
+                _file = os.fdopen(fd, "a", encoding="utf-8")
+            _file.write(entry + "\n")
+            _file.flush()
+        except OSError:
+            _file = None
+        _recent.append(entry)
+
+
+def recent():
+    with _lock:
+        return list(_recent)

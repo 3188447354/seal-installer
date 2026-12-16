@@ -1,0 +1,893 @@
+"""本地引导页面：只监听 127.0.0.1 的一次性会话服务器。
+
+安全模型见 SECURITY.md「本地页面」：
+- 每次运行新生成一次性引导码，URL 里只放这一次；换取短期
+  HttpOnly/SameSite 会话后引导码立即失效，秘密不长期留在 URL。
+- 会话、CSRF token、引导码在内存里只存 SHA-256 摘要，
+  比较用 hmac.compare_digest；进程退出全部失效，不持久化。
+- 状态变更请求必须带 CSRF token 与自定义头，并校验 Host/Origin；
+  动作白名单只有 start / answer / cancel / quit。
+- 快照只给当前步骤必需字段，文本统一脱敏；不返回完整邮箱、
+  UDID、Team ID、应用列表或任何秘密。
+- iOS 挂起后监听 socket 可能失效：服务循环检测时间跳变与
+  accept 错误，自动在同一端口重建监听。
+
+编排回调桥（GuideBridge）把 orchestration.Callbacks 的事件与
+提问接到页面状态：提问阻塞编排线程等待页面回答，取消能中断等待。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import subprocess
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Callable
+from urllib.parse import urlsplit
+
+from .orchestration import Callbacks, CancelledError, Event, StepError
+from .plan import INSTALL_STEPS
+
+HOST = "127.0.0.1"
+BOOTSTRAP_TTL = 5 * 60  # 引导码有效期（秒）
+SESSION_TTL = 30 * 60  # 会话滑动有效期（秒）
+SESSION_ABSOLUTE_TTL = 2 * 60 * 60
+QUESTION_TIMEOUT = 10 * 60  # 提问等待上限（秒），配对等待与此对齐
+MAX_BODY = 16 * 1024
+MAX_LOG_LINES = 200
+MAX_MESSAGES = 80
+ALLOWED_ACTIONS = frozenset({"start", "answer", "cancel", "quit"})
+COOKIE_NAME = "seal_session"
+
+_STEP_TITLES = {step.step_id: step.title for step in INSTALL_STEPS}
+_STEP_FIXES = {
+    "doctor": "按提示打开 Wi-Fi 与回环 VPN（Clash Mi / LocalDevVPN），再重试。",
+    "pair": "确认已开开发者模式、Wi-Fi 与回环 VPN 都通，再重新配对。",
+    "login": "确认 Apple ID 与密码无误；双重认证码过期就重新获取，不要反复试密码。",
+    "download": "检查网络后重试；校验失败的包不会被使用。",
+    "portal": "证书或 App ID 名额不足时，按页面提示选择处理方式，安装器不会自动撤销。",
+    "sign": "重新运行安装；签名失败不会动已装好的 Seal。",
+    "install": "免费名额已满时先删掉一个不用的自签 App，再重试。",
+    "handoff": "Seal 已装好；回到 a-Shell mini 再运行一次 seal refresh 补交接。",
+    "open": "在桌面手动点 Seal 图标打开。",
+    "config": "发布清单未配置时不会索要 Apple ID 密码，等待新版安装器。",
+}
+
+_EXTRA_REDACTIONS = [
+    # 映射 Bundle ID 里带 Team ID
+    (re.compile(r"com\.mjorb\.seal\.[A-Za-z0-9]{6,12}\b"), "com.mjorb.seal.***"),
+    # seal:// 交接链接的 query
+    (re.compile(r"(seal://[^\s?]+)\?[^\s]*"), r"\1?***"),
+]
+
+
+def redact_text(text: Any) -> str:
+    """页面文本统一脱敏：复用 vendor 中央脱敏，再补 Team/交接链接。"""
+    out = str(text or "")
+    try:
+        from .vendor.baristore.log import redact
+
+        out = redact(out)
+    except Exception:
+        pass
+    for pattern, replacement in _EXTRA_REDACTIONS:
+        out = pattern.sub(replacement, out)
+    return out
+
+
+def _digest(value: str) -> bytes:
+    return hashlib.sha256(value.encode("utf-8")).digest()
+
+
+def _matches(value: str | None, expected_digest: bytes | None) -> bool:
+    if not value or expected_digest is None:
+        return False
+    return hmac.compare_digest(_digest(value), expected_digest)
+
+
+class _Question:
+    """一个待回答提问；编排线程阻塞在 event 上等页面回答。"""
+
+    def __init__(self, kind: str, title: str, message: str, *,
+                 secret: bool = False,
+                 options: list[tuple[str, str]] | None = None):
+        self.id = secrets.token_hex(8)
+        self.kind = kind  # text / choice / confirm / code
+        self.title = redact_text(title)
+        self.message = redact_text(message)
+        self.secret = secret
+        # options: (返回值, 显示文案)；页面只拿到序号与脱敏文案，
+        # 回答按序号映射回原值，原文案不进快照。
+        self.options = options or []
+        self.event = threading.Event()
+        self.answer: Any = None
+        self.answered = False
+
+    def snapshot(self) -> dict:
+        return {
+            "id": self.id,
+            "kind": self.kind,
+            "title": self.title,
+            "message": self.message,
+            "secret": self.secret,
+            "options": [redact_text(label) for _value, label in self.options],
+        }
+
+
+class GuideBridge:
+    """编排回调 ↔ 页面状态桥。线程安全。"""
+
+    def __init__(self, mode: str = "install"):
+        self.mode = mode
+        self._lock = threading.Lock()
+        self.cancelled = threading.Event()
+        self._phase = "idle"  # idle / running / done / failed / cancelled
+        self._current_step = ""
+        self._steps = {
+            step.step_id: {"status": "pending", "message": "", "progress": None}
+            for step in INSTALL_STEPS
+        }
+        self._messages: list[str] = []
+        self._pairing: dict | None = None
+        self._question: _Question | None = None
+        self._result: dict | None = None
+        self._error: dict | None = None
+        self._started_at = 0.0
+
+    # ---------- 状态 ----------
+
+    @property
+    def phase(self) -> str:
+        with self._lock:
+            return self._phase
+
+    def begin(self, mode: str) -> bool:
+        with self._lock:
+            if self._phase == "running":
+                return False
+            self.mode = mode
+            self.cancelled = threading.Event()
+            self._phase = "running"
+            self._current_step = ""
+            self._steps = {
+                step.step_id: {"status": "pending", "message": "", "progress": None}
+                for step in INSTALL_STEPS
+            }
+            self._messages = []
+            self._pairing = None
+            self._question = None
+            self._result = None
+            self._error = None
+            self._started_at = time.monotonic()
+            return True
+
+    def finish(self, result: Any) -> None:
+        with self._lock:
+            self._phase = "done"
+            self._pairing = None
+            self._question = None
+            self._result = _result_snapshot(result)
+
+    def fail(self, step: str, message: str, *, cancelled: bool = False) -> None:
+        with self._lock:
+            self._phase = "cancelled" if cancelled else "failed"
+            self._pairing = None
+            self._question = None
+            self._error = {
+                "step": step,
+                "title": _STEP_TITLES.get(step, "安装"),
+                "message": redact_text(message),
+                "fix": _STEP_FIXES.get(step, "按提示处理后重试。"),
+            }
+
+    def cancel(self) -> None:
+        self.cancelled.set()
+        with self._lock:
+            question = self._question
+        if question is not None:
+            question.event.set()
+
+    def snapshot(self) -> dict:
+        with self._lock:
+            return {
+                "phase": self._phase,
+                "mode": self.mode,
+                "current_step": self._current_step,
+                "steps": [
+                    {
+                        "id": step.step_id,
+                        "title": step.title,
+                        "detail": step.detail,
+                        "status": self._steps[step.step_id]["status"],
+                        "message": self._steps[step.step_id]["message"],
+                        "progress": self._steps[step.step_id]["progress"],
+                    }
+                    for step in INSTALL_STEPS
+                ],
+                "messages": list(self._messages),
+                "pairing": dict(self._pairing) if self._pairing else None,
+                "question": self._question.snapshot() if self._question else None,
+                "result": dict(self._result) if self._result else None,
+                "error": dict(self._error) if self._error else None,
+                "can_start": self._phase != "running",
+                "can_cancel": self._phase == "running",
+            }
+
+    # ---------- 编排回调 ----------
+
+    def callbacks(self) -> Callbacks:
+        return Callbacks(
+            on_event=self._on_event,
+            ask_text=self._ask_text,
+            ask_choice=self._ask_choice,
+            ask_confirm=self._ask_confirm,
+            show_pairing_code=self._show_pairing_code,
+            ask_code=self._ask_code,
+        )
+
+    def _on_event(self, event: Event) -> None:
+        with self._lock:
+            if event.step in self._steps:
+                self._current_step = event.step
+                entry = self._steps[event.step]
+                if event.status == "start":
+                    entry["status"] = "running"
+                    entry["progress"] = None
+                elif event.status in ("done", "skipped", "failed"):
+                    entry["status"] = event.status
+                    if event.status != "failed":
+                        entry["progress"] = 100 if event.status == "done" else None
+                    if event.step == "pair":
+                        self._pairing = None
+                elif event.status in ("info", "progress"):
+                    if entry["status"] == "pending":
+                        entry["status"] = "running"
+                if event.message:
+                    entry["message"] = redact_text(event.message)
+                if event.progress is not None:
+                    entry["progress"] = max(0, min(100, int(event.progress)))
+            if event.message and event.status in ("info", "progress", "skipped"):
+                self._messages.append(redact_text(event.message))
+                self._messages = self._messages[-MAX_MESSAGES:]
+
+    def _show_pairing_code(self, code: str, attempt: int) -> None:
+        with self._lock:
+            self._pairing = {"code": str(code), "attempt": int(attempt)}
+            self._current_step = "pair"
+            if "pair" in self._steps:
+                self._steps["pair"]["status"] = "running"
+                self._steps["pair"]["message"] = (
+                    "在设置 → 隐私与安全性 → 开发者模式里输入配对码"
+                )
+
+    def _ask(self, question: _Question) -> Any:
+        with self._lock:
+            if self._question is not None:
+                # 编排是串行的；出现并发提问说明上层有 bug，拒绝新的。
+                return None
+            self._question = question
+        deadline = time.monotonic() + QUESTION_TIMEOUT
+        try:
+            while not question.event.wait(0.2):
+                if self.cancelled.is_set() or time.monotonic() > deadline:
+                    return None
+            if self.cancelled.is_set() or not question.answered:
+                return None
+            return question.answer
+        finally:
+            with self._lock:
+                if self._question is question:
+                    self._question = None
+
+    def _ask_text(self, prompt: str, secret: bool) -> str | None:
+        answer = self._ask(_Question("text", prompt, "", secret=secret))
+        if not isinstance(answer, str):
+            return None
+        return answer if secret else answer.strip()
+
+    def _ask_choice(self, title: str, message: str,
+                    options: list[str]) -> str | None:
+        pairs = [(option, option) for option in options]
+        answer = self._ask(_Question("choice", title, message, options=pairs))
+        return answer if isinstance(answer, str) else None
+
+    def _ask_confirm(self, title: str, message: str) -> bool:
+        answer = self._ask(_Question("confirm", title, message))
+        return answer is True
+
+    def _ask_code(self, message: str,
+                  options: list[tuple[str, str]]) -> str | None:
+        pairs = [(str(value), str(label)) for value, label in options]
+        answer = self._ask(
+            _Question("code", "双重认证", message, options=pairs)
+        )
+        return answer if isinstance(answer, str) and answer else None
+
+    # ---------- 页面回答 ----------
+
+    def answer(self, question_id: str, payload: dict) -> bool:
+        """校验并交付页面回答；id 不符或载荷非法返回 False。"""
+        with self._lock:
+            question = self._question
+        if question is None or not hmac.compare_digest(
+            str(question_id or ""), question.id
+        ):
+            return False
+        value: Any = None
+        if question.kind == "text":
+            raw = payload.get("value")
+            if not isinstance(raw, str) or len(raw) > 512:
+                return False
+            value = raw
+        elif question.kind == "confirm":
+            if not isinstance(payload.get("confirmed"), bool):
+                return False
+            value = payload["confirmed"]
+        elif question.kind in ("choice", "code"):
+            index = payload.get("index")
+            raw = payload.get("value")
+            if isinstance(index, int) and not isinstance(index, bool):
+                if not 0 <= index < len(question.options):
+                    return False
+                value = question.options[index][0]
+            elif question.kind == "code" and isinstance(raw, str):
+                digits = "".join(c for c in raw if c.isdigit())
+                if len(digits) != 6:
+                    return False
+                value = digits
+            else:
+                return False
+        else:  # pragma: no cover - 未知提问类型
+            return False
+        question.answer = value
+        question.answered = True
+        question.event.set()
+        return True
+
+
+def _result_snapshot(result: Any) -> dict:
+    """结果只暴露版本/到期/模式，不带 main_id（内含 Team ID）。"""
+    if isinstance(result, dict):
+        data = result
+    else:
+        data = {
+            "mode": getattr(result, "mode", ""),
+            "version": getattr(result, "version", ""),
+            "expires": getattr(result, "expires", 0),
+            "profile_only": getattr(result, "profile_only", False),
+        }
+    expires = data.get("expires") or 0
+    return {
+        "mode": str(data.get("mode") or ""),
+        "version": redact_text(data.get("version") or ""),
+        "expires": int(expires) if isinstance(expires, (int, float)) else 0,
+        "profile_only": bool(data.get("profile_only")),
+    }
+
+
+Runner = Callable[[str, Callbacks, threading.Event], Any]
+LogProvider = Callable[[], list[str]]
+
+
+def default_log_lines(state_dir: Path | None = None) -> list[str]:
+    lines: list[str] = []
+    try:
+        from .vendor.baristore.log import recent
+
+        lines = list(recent())
+    except Exception:
+        lines = []
+    if not lines and state_dir is not None:
+        for name in ("installer.log", "logs/installer.log"):
+            path = state_dir / name
+            if path.exists():
+                try:
+                    lines = path.read_text(
+                        encoding="utf-8", errors="replace"
+                    ).splitlines()
+                except OSError:
+                    lines = []
+                break
+    return [redact_text(line)[:500] for line in lines[-MAX_LOG_LINES:]]
+
+
+def default_opener(url: str) -> bool:
+    """在 a-Shell 内置浏览器打开页面；开发机退回系统浏览器。"""
+    if os.environ.get("TERM_PROGRAM") == "a-Shell":
+        try:
+            return subprocess.run(
+                ["internalbrowser", url], capture_output=True, timeout=10
+            ).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            return False
+    try:
+        import webbrowser
+
+        return bool(webbrowser.open(url))
+    except Exception:
+        return False
+
+
+class _Listener(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+class GuideServer:
+    """一次性引导 + 短期会话的本地页面服务器。"""
+
+    def __init__(
+        self,
+        runner: Runner,
+        mode: str = "install",
+        *,
+        log_provider: LogProvider | None = None,
+        port: int = 0,
+    ):
+        if mode not in ("install", "refresh"):
+            raise ValueError(f"未知模式：{mode}")
+        self.runner = runner
+        self.bridge = GuideBridge(mode)
+        self.log_provider = log_provider or (lambda: default_log_lines())
+        self._requested_port = port
+        self.port = port
+        self._bootstrap_code = secrets.token_urlsafe(32)
+        self._bootstrap_digest = _digest(self._bootstrap_code)
+        self._bootstrap_expires = time.monotonic() + BOOTSTRAP_TTL
+        self._bootstrap_failures = 0
+        self._session_digest: bytes | None = None
+        self._csrf_digest: bytes | None = None
+        self._csrf_token = ""
+        self._session_expires = 0.0
+        self._session_deadline = 0.0
+        self._lock = threading.Lock()
+        self._shutdown = threading.Event()
+        self._httpd: _Listener | None = None
+        self._thread: threading.Thread | None = None
+        self._runner_thread: threading.Thread | None = None
+        self._page_template = (
+            Path(__file__).with_name("page.html").read_text(encoding="utf-8")
+        )
+
+    # ---------- 生命周期 ----------
+
+    @property
+    def url(self) -> str:
+        """一次性引导地址；只应交给内置浏览器，不写日志。"""
+        return f"http://{HOST}:{self.port}/bootstrap/{self._bootstrap_code}"
+
+    @property
+    def origin(self) -> str:
+        return f"http://{HOST}:{self.port}"
+
+    def start(self) -> "GuideServer":
+        if self._thread is not None:
+            return self
+        self._bind()
+        self._thread = threading.Thread(
+            target=self._serve_loop, name="seal-guide-server", daemon=True
+        )
+        self._thread.start()
+        return self
+
+    def stop(self) -> None:
+        self._shutdown.set()
+        self.bridge.cancel()
+        httpd, self._httpd = self._httpd, None
+        if httpd is not None:
+            try:
+                httpd.server_close()
+            except OSError:
+                pass
+        # 会话与引导码随进程/服务器结束失效。
+        with self._lock:
+            self._session_digest = None
+            self._csrf_digest = None
+            self._csrf_token = ""
+            self._bootstrap_digest = None
+
+    def wait(self, timeout: float | None = None) -> bool:
+        """等 quit 动作或 stop；返回是否已结束。"""
+        return self._shutdown.wait(timeout)
+
+    def _bind(self) -> None:
+        handler = _make_handler(self)
+        httpd = _Listener((HOST, self._requested_port), handler)
+        httpd.timeout = 0.5
+        self.port = int(httpd.server_address[1])
+        self._requested_port = self.port
+        self._httpd = httpd
+
+    def _serve_loop(self) -> None:
+        last = time.monotonic()
+        while not self._shutdown.is_set():
+            httpd = self._httpd
+            if httpd is None:
+                break
+            try:
+                httpd.handle_request()
+            except OSError:
+                if self._shutdown.is_set():
+                    break
+                self._rebuild()
+                last = time.monotonic()
+                continue
+            now = time.monotonic()
+            if now - last > 5.0 and not self._shutdown.is_set():
+                # iOS 挂起过：旧监听 socket 可能已失效，同端口重建。
+                self._rebuild()
+            last = time.monotonic()
+
+    def _rebuild(self) -> None:
+        old, self._httpd = self._httpd, None
+        if old is not None:
+            try:
+                old.server_close()
+            except OSError:
+                pass
+        for _ in range(20):
+            if self._shutdown.is_set():
+                return
+            try:
+                self._bind()
+                return
+            except OSError:
+                time.sleep(0.25)
+
+    # ---------- 会话 ----------
+
+    def _exchange_bootstrap(self, code: str) -> str | None:
+        """一次性引导码换会话 cookie 值；失败/过期/重放返回 None。"""
+        with self._lock:
+            if (
+                self._bootstrap_digest is None
+                or time.monotonic() > self._bootstrap_expires
+            ):
+                self._bootstrap_digest = None
+                return None
+            if not _matches(code, self._bootstrap_digest):
+                self._bootstrap_failures += 1
+                if self._bootstrap_failures >= 10:
+                    self._bootstrap_digest = None
+                return None
+            self._bootstrap_digest = None  # 一次性：成功即失效
+            session = secrets.token_urlsafe(32)
+            self._session_digest = _digest(session)
+            self._csrf_token = secrets.token_urlsafe(32)
+            self._csrf_digest = _digest(self._csrf_token)
+            now = time.monotonic()
+            self._session_expires = now + SESSION_TTL
+            self._session_deadline = now + SESSION_ABSOLUTE_TTL
+            return session
+
+    def _check_session(self, cookie_header: str | None) -> bool:
+        value = _cookie_value(cookie_header, COOKIE_NAME)
+        with self._lock:
+            if not _matches(value, self._session_digest):
+                return False
+            now = time.monotonic()
+            if now > self._session_expires or now > self._session_deadline:
+                self._session_digest = None
+                self._csrf_digest = None
+                self._csrf_token = ""
+                return False
+            self._session_expires = min(
+                now + SESSION_TTL, self._session_deadline
+            )
+            return True
+
+    def _check_csrf(self, token: str | None) -> bool:
+        with self._lock:
+            return _matches(token, self._csrf_digest)
+
+    def _page_html(self) -> tuple[str, str]:
+        nonce = secrets.token_urlsafe(16)
+        html = (
+            self._page_template.replace("__CSP_NONCE__", nonce)
+            .replace("__CSRF_TOKEN__", self._csrf_token)
+            .replace("__MODE__", self.bridge.mode)
+        )
+        return html, nonce
+
+    # ---------- 动作 ----------
+
+    def _start_run(self, mode: str) -> bool:
+        if mode not in ("install", "refresh"):
+            return False
+        if not self.bridge.begin(mode):
+            return False
+        cancelled = self.bridge.cancelled
+        callbacks = self.bridge.callbacks()
+
+        def run() -> None:
+            try:
+                result = self.runner(mode, callbacks, cancelled)
+            except CancelledError as exc:
+                self.bridge.fail(exc.step or mode, exc.message, cancelled=True)
+            except StepError as exc:
+                self.bridge.fail(exc.step or mode, exc.message)
+            except Exception as exc:  # 不把异常原文（含秘密）给页面
+                self.bridge.fail(mode, f"安装失败：{redact_text(exc)}")
+            else:
+                if cancelled.is_set():
+                    self.bridge.fail(mode, "已取消。", cancelled=True)
+                else:
+                    self.bridge.finish(result)
+
+        self._runner_thread = threading.Thread(
+            target=run, name="seal-guide-runner", daemon=True
+        )
+        self._runner_thread.start()
+        return True
+
+    def handle_action(self, payload: dict) -> tuple[int, dict]:
+        action = payload.get("action")
+        if action not in ALLOWED_ACTIONS:
+            return 400, {"ok": False, "error": "未知动作"}
+        if action == "start":
+            mode = payload.get("mode") or self.bridge.mode
+            if not isinstance(mode, str) or not self._start_run(mode):
+                return 409, {"ok": False, "error": "安装正在进行或模式无效"}
+            return 200, {"ok": True}
+        if action == "answer":
+            question_id = payload.get("question_id")
+            if not isinstance(question_id, str) or not self.bridge.answer(
+                question_id, payload
+            ):
+                return 409, {"ok": False, "error": "提问已失效或回答无效"}
+            return 200, {"ok": True}
+        if action == "cancel":
+            self.bridge.cancel()
+            return 200, {"ok": True}
+        # quit
+        self.bridge.cancel()
+        threading.Timer(0.2, self.stop).start()
+        return 200, {"ok": True}
+
+
+def _cookie_value(header: str | None, name: str) -> str | None:
+    if not header:
+        return None
+    for part in header.split(";"):
+        key, sep, value = part.strip().partition("=")
+        if sep and key == name:
+            return value
+    return None
+
+
+def _make_handler(guide: GuideServer) -> type[BaseHTTPRequestHandler]:
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        server_version = "SealInstaller"
+        sys_version = ""
+
+        def log_message(self, format: str, *args: Any) -> None:
+            pass  # URL 含一次性引导码，永不写日志
+
+        # ---------- 响应 ----------
+
+        def _send(self, status: int, body: bytes, content_type: str,
+                  extra: dict[str, str] | None = None,
+                  nonce: str | None = None) -> None:
+            if nonce:
+                csp = (
+                    "default-src 'none'; "
+                    f"script-src 'nonce-{nonce}'; "
+                    f"style-src 'nonce-{nonce}'; "
+                    "connect-src 'self'; img-src 'self' data:; "
+                    "media-src 'self' blob:; base-uri 'none'; "
+                    "form-action 'none'; frame-ancestors 'none'"
+                )
+            else:
+                csp = "default-src 'none'; frame-ancestors 'none'"
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Content-Security-Policy", csp)
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+            for key, value in (extra or {}).items():
+                self.send_header(key, value)
+            self.end_headers()
+            if body:
+                self.wfile.write(body)
+
+        def _json(self, status: int, data: dict,
+                  extra: dict[str, str] | None = None) -> None:
+            body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+            self._send(status, body, "application/json; charset=utf-8", extra)
+
+        def _error(self, status: int, message: str) -> None:
+            self._json(status, {"ok": False, "error": message})
+
+        # ---------- 校验 ----------
+
+        def _host_ok(self) -> bool:
+            host = self.headers.get("Host") or ""
+            return hmac.compare_digest(host, f"{HOST}:{guide.port}")
+
+        def _origin_ok(self) -> bool:
+            origin = self.headers.get("Origin")
+            if origin is None:
+                return True
+            return hmac.compare_digest(origin, guide.origin)
+
+        def _session_ok(self) -> bool:
+            return guide._check_session(self.headers.get("Cookie"))
+
+        # ---------- 路由 ----------
+
+        def do_GET(self) -> None:
+            if not self._host_ok():
+                self._error(403, "Host 不允许")
+                return
+            path = urlsplit(self.path).path
+            if path.startswith("/bootstrap/"):
+                code = path[len("/bootstrap/"):]
+                if not code or "/" in code:
+                    self._error(403, "引导码无效")
+                    return
+                session = guide._exchange_bootstrap(code)
+                if session is None:
+                    self._error(403, "引导码无效或已过期")
+                    return
+                cookie = (
+                    f"{COOKIE_NAME}={session}; HttpOnly; SameSite=Strict; "
+                    f"Path=/; Max-Age={SESSION_ABSOLUTE_TTL}"
+                )
+                self._send(303, b"", "text/plain; charset=utf-8",
+                           {"Location": "/", "Set-Cookie": cookie})
+                return
+            if not self._session_ok():
+                self._error(401, "会话无效，请重新运行 seal install")
+                return
+            if path == "/":
+                html, nonce = guide._page_html()
+                self._send(200, html.encode("utf-8"),
+                           "text/html; charset=utf-8", nonce=nonce)
+            elif path == "/api/state":
+                self._json(200, {"ok": True, "state": guide.bridge.snapshot()})
+            elif path == "/api/log":
+                try:
+                    lines = guide.log_provider()
+                except Exception:
+                    lines = []
+                safe = [redact_text(line)[:500]
+                        for line in list(lines)[-MAX_LOG_LINES:]]
+                self._json(200, {"ok": True, "lines": safe})
+            else:
+                self._error(404, "不存在")
+
+        def do_POST(self) -> None:
+            if not self._host_ok():
+                self._error(403, "Host 不允许")
+                return
+            path = urlsplit(self.path).path
+            if path != "/api/action":
+                self._error(404, "不存在")
+                return
+            if not self._session_ok():
+                self._error(401, "会话无效，请重新运行 seal install")
+                return
+            if not self._origin_ok():
+                self._error(403, "Origin 不允许")
+                return
+            if self.headers.get("X-Seal-Request") != "1":
+                self._error(403, "缺少自定义请求头")
+                return
+            if not guide._check_csrf(self.headers.get("X-Seal-CSRF")):
+                self._error(403, "CSRF 校验失败")
+                return
+            content_type = (self.headers.get("Content-Type") or "").split(";")[0]
+            if content_type.strip() != "application/json":
+                self._error(415, "只接受 JSON")
+                return
+            try:
+                length = int(self.headers.get("Content-Length") or "")
+            except ValueError:
+                self._error(400, "Content-Length 无效")
+                return
+            if length < 0 or length > MAX_BODY:
+                self._error(413, "请求过大")
+                return
+            raw = self.rfile.read(length) if length else b""
+            try:
+                payload = json.loads(raw.decode("utf-8") or "{}")
+            except (ValueError, UnicodeDecodeError):
+                self._error(400, "JSON 无效")
+                return
+            if not isinstance(payload, dict):
+                self._error(400, "JSON 必须是对象")
+                return
+            status, data = guide.handle_action(payload)
+            self._json(status, data)
+
+        def _method_not_allowed(self) -> None:
+            self._error(405, "方法不允许")
+
+        do_PUT = _method_not_allowed
+        do_DELETE = _method_not_allowed
+        do_PATCH = _method_not_allowed
+        do_HEAD = _method_not_allowed
+        do_OPTIONS = _method_not_allowed
+
+    return Handler
+
+
+def serve(
+    runner: Runner,
+    mode: str = "install",
+    *,
+    open_browser: bool = True,
+    opener: Callable[[str], bool] | None = None,
+    log_provider: LogProvider | None = None,
+    port: int = 0,
+) -> int:
+    """启动页面并阻塞到用户点退出/完成；返回进程退出码语义。
+
+    0 = 安装完成，1 = 失败，130 = 取消。打开页面失败时打印
+    一次性地址让用户手动打开（地址只出现在这一次终端输出里）。
+    """
+    guide = GuideServer(runner, mode, log_provider=log_provider, port=port)
+    guide.start()
+    try:
+        if open_browser:
+            open_fn = opener or default_opener
+            if not open_fn(guide.url):
+                print("请在 a-Shell 内置浏览器打开这个一次性地址：")
+                print(guide.url)
+        guide.wait()
+    except KeyboardInterrupt:
+        guide.bridge.cancel()
+    finally:
+        phase = guide.bridge.phase
+        guide.stop()
+    if phase == "done":
+        return 0
+    if phase == "cancelled":
+        return 130
+    return 1 if phase == "failed" else 0
+
+
+def install_page(
+    config: Any,
+    vault: Any,
+    mode: str = "install",
+    *,
+    core: Any = None,
+    open_browser: bool = True,
+    opener: Callable[[str], bool] | None = None,
+    port: int = 0,
+) -> int:
+    """真实安装入口：用编排层 Installer 作 runner 打开引导页面。
+
+    cli 接线时调用本函数即可；保险库解锁仍由 cli 负责，
+    页面不接触保险库口令。
+    """
+    from .orchestration import Installer
+
+    def runner(run_mode: str, callbacks: Callbacks,
+               cancelled: threading.Event) -> Any:
+        return Installer(config, callbacks, vault, core=core).run(
+            run_mode, cancelled=cancelled
+        )
+
+    state_dir = getattr(config, "state_dir", None)
+    return serve(
+        runner,
+        mode,
+        open_browser=open_browser,
+        opener=opener,
+        log_provider=lambda: default_log_lines(state_dir),
+        port=port,
+    )
