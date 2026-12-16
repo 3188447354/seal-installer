@@ -3298,7 +3298,7 @@ function openIconSubDrawer() {
     card.appendChild(statusRow);
     const input = document.createElement("input");
     input.type = "file";
-    input.accept = "image/*";
+    input.accept = "image/png,image/jpeg,image/webp,image/gif,image/heic,image/heif";
     input.className = "hidden";
     input.addEventListener("change", () => {
       const file = input.files && input.files[0];
@@ -3369,17 +3369,32 @@ function selectSignAccount(item) {
 }
 function pickSignIcon(file, onDone) {
   const nodes = drawerNodes;
-  const img = new Image();
-  const url = URL.createObjectURL(file);
-  img.onload = () => {
-    URL.revokeObjectURL(url);
+  const fail = () => {
+    const name = (file && file.name || "").toLowerCase();
+    const type = (file && file.type || "").toLowerCase();
+    if (name.endsWith(".heic") || name.endsWith(".heif") ||
+        type.includes("heic") || type.includes("heif")) {
+      errorAlert("无法更换图标",
+        "这张是 HEIC 照片，读不出来。请先截图，或在照片里导出为 JPG/PNG 再选。");
+    } else {
+      errorAlert("无法更换图标",
+        "这张图片读不出来，请换一张 JPG 或 PNG。");
+    }
+  };
+  const draw = (source, width, height) => {
+    if (!width || !height) { fail(); return; }
     const canvas = document.createElement("canvas");
     canvas.width = 180; canvas.height = 180;
     const ctx = canvas.getContext("2d");
-    const side = Math.min(img.width, img.height);
-    ctx.drawImage(img, (img.width - side) / 2, (img.height - side) / 2,
+    if (!ctx) { fail(); return; }
+    const side = Math.min(width, height);
+    ctx.drawImage(source, (width - side) / 2, (height - side) / 2,
       side, side, 0, 0, 180, 180);
-    signIconPng = canvas.toDataURL("image/png").split(",")[1] || "";
+    let png = "";
+    try { png = canvas.toDataURL("image/png").split(",")[1] || ""; }
+    catch (e) { png = ""; }
+    if (!png) { fail(); return; }
+    signIconPng = png;
     if (nodes && nodes.iconVal) setText(nodes.iconVal, "已更换");
     if (nodes && nodes.iconBox) {
       const preview = document.createElement("img");
@@ -3394,11 +3409,27 @@ function pickSignIcon(file, onDone) {
     }
     if (onDone) onDone();
   };
-  img.onerror = () => {
-    URL.revokeObjectURL(url);
-    errorAlert("无法更换图标", "这张图片读不出来，请换一张。");
+  /* a-Shell WebView 里 createObjectURL 读文件图常失败，改 FileReader
+     dataURL；再不行试 createImageBitmap。 */
+  const viaReader = () => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => draw(img, img.naturalWidth, img.naturalHeight);
+      img.onerror = fail;
+      img.src = String(reader.result || "");
+    };
+    reader.onerror = fail;
+    try { reader.readAsDataURL(file); } catch (e) { fail(); }
   };
-  img.src = url;
+  if (window.createImageBitmap) {
+    createImageBitmap(file).then((bitmap) => {
+      draw(bitmap, bitmap.width, bitmap.height);
+      if (bitmap.close) bitmap.close();
+    }).catch(viaReader);
+  } else {
+    viaReader();
+  }
 }
 function submitSignDrawer() {
   const app = drawerApp;

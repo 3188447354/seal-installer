@@ -312,6 +312,12 @@ class PageInitTest(unittest.TestCase):
         # 日志不再内联展开、复制行合并进抽屉
         self.assertNotIn('id="copy-log-row"', page)
         # 悬浮报错/结果卡片已删，不许再压列表
+        # 换图标不用 createObjectURL（a-Shell WebView 读不出），
+        # FileReader + createImageBitmap，HEIC 给明确提示
+        self.assertIn("readAsDataURL", page)
+        self.assertIn("createImageBitmap", page)
+        self.assertNotIn("URL.createObjectURL(file)", page)
+        self.assertIn("HEIC 照片，读不出来", page)
         self.assertNotIn("error-card", page)
         self.assertNotIn("result-card", page)
         self.assertNotIn(".list { min-height:104px; }", page)
