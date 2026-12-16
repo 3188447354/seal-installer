@@ -1,0 +1,172 @@
+"""页面脚本初始化回归：0.1.17 顶层 `app.memory_limit_mode` 未定义，
+整页脚本抛错、全部点击失效、计数 0。用 node + DOM stub 真跑
+page.html 脚本，模拟 MJ 旧数据形态快照，验证初始化、渲染与点击。
+node 不存在时跳过（本地/CI 有 node 时必跑）。"""
+import json
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+HARNESS = r"""
+const fs = require("fs");
+const html = fs.readFileSync(process.argv[2], "utf8");
+const js = html.match(/<script[^>]*>([\s\S]*?)<\/script>/)[1];
+const snapshot = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
+
+function makeEl(tag) {
+  const el = {
+    tagName: (tag || "div").toUpperCase(), children: [], style: {},
+    dataset: {}, listeners: {}, value: "", textContent: "",
+    className: "", disabled: false, offsetWidth: 100, files: [],
+    _classes: new Set(),
+    appendChild(c) { this.children.push(c); return c; },
+    replaceChildren(...cs) { this.children = cs; },
+    addEventListener(name, fn) {
+      (this.listeners[name] = this.listeners[name] || []).push(fn);
+    },
+    setAttribute() {}, getAttribute() { return null; },
+    querySelector() { return makeEl(); },
+    getBoundingClientRect() {
+      return {width: 100, height: 50, left: 0, bottom: 50, top: 0};
+    },
+    focus() {}, click() { this.clicked = true; this.fire("click", {}); },
+    scrollIntoView() {}, remove() {},
+    fire(name, event) {
+      (this.listeners[name] || []).forEach((fn) => fn(event || {}));
+    },
+  };
+  el.classList = {
+    add: (...cs) => cs.forEach((c) => el._classes.add(c)),
+    remove: (...cs) => cs.forEach((c) => el._classes.delete(c)),
+    toggle: (c, force) => {
+      if (force === undefined) force = !el._classes.has(c);
+      force ? el._classes.add(c) : el._classes.delete(c);
+      return force;
+    },
+    contains: (c) => el._classes.has(c),
+  };
+  return el;
+}
+const byId = {};
+global.document = {
+  getElementById: (id) => byId[id] || (byId[id] = makeEl()),
+  createElement: (tag) => makeEl(tag),
+  createTextNode: (t) => ({textContent: t}),
+  body: makeEl("body"), hidden: false,
+  addEventListener() {},
+};
+global.window = {
+  addEventListener() {}, scrollTo() {},
+  innerWidth: 430, innerHeight: 932,
+  getSelection: () => ({removeAllRanges() {}, addRange() {}}),
+};
+global.location = {search: "?code=test", hash: ""};
+global.navigator = {};
+global.setInterval = () => 0;
+global.fetch = async (path) => ({
+  status: 200,
+  json: async () => path.includes("bootstrap")
+    ? {session: "s", csrf: "c"}
+    : path.includes("log") ? {lines: []} : {state: snapshot},
+});
+
+eval(js);
+
+(async () => {
+  await new Promise((r) => setTimeout(r, 30));
+  const out = {
+    countPending: String(byId["count-pending"].textContent),
+    countInstalled: String(byId["count-installed"].textContent),
+    listRows: byId["app-list"].children.length,
+    listTitle: byId["list-title"].textContent,
+  };
+  byId["tab-pending"].fire("click", {});
+  out.titleAfterTab = byId["list-title"].textContent;
+  out.rowsAfterTab = byId["app-list"].children.length;
+  byId["nav-me"].fire("click", {});
+  out.meShown = !byId["view-me"]._classes.has("hidden");
+  out.appsHidden = byId["view-apps"]._classes.has("hidden");
+  byId["nav-apps"].fire("click", {});
+  out.uploadChangeBound =
+    (byId["upload-input"].listeners.change || []).length > 0;
+  console.log(JSON.stringify(out));
+})().catch((e) => { console.error("HARNESS FAIL", e); process.exit(1); });
+"""
+
+# MJ 旧数据形态：无 accounts/cert/device 新字段，应用无新字段
+OLD_SNAPSHOT = {
+    "phase": "idle", "mode": "install", "steps": [], "messages": [],
+    "pairing": None, "question": None, "error": None, "result": None,
+    "can_cancel": False, "running_app_id": "",
+    "account": {"paired": True, "logged_in": True, "cert_ready": True,
+                "email": "mjorb@foxmail.com", "pairing_route": "broadcast"},
+    "apps": {
+        "pending": [
+            {"id": "seal", "name": "Seal", "version": "1.1.6",
+             "bundle_id": "com.mjorb.seal", "size": 28489210,
+             "source": "seal", "imported_at": 1765900000},
+            {"id": "guoguo", "name": "Guoguo", "version": "1.0.0",
+             "bundle_id": "com.example.dongmangongheguo",
+             "size": 37200000, "source": "upload",
+             "imported_at": 1765900000},
+        ],
+        "installed": [
+            {"id": "seal", "name": "Seal", "version": "1.1.6",
+             "installed_version": "1.1.6", "bundle_id": "com.mjorb.seal",
+             "signed_id": "com.mjorb.seal.CT8QZ7352B",
+             "expires": 1999999999, "source": "seal"},
+        ],
+    },
+}
+
+# 字段形态全坏的快照：分区兜底后点击仍须可用
+BROKEN_SNAPSHOT = {
+    "phase": "idle", "mode": "install", "steps": "bad", "messages": "bad",
+    "pairing": None, "question": None, "error": None, "result": None,
+    "account": {"paired": True, "accounts": "bad"},
+    "apps": {}, "device": "bad",
+}
+
+
+@unittest.skipUnless(shutil.which("node"), "需要 node")
+class PageInitTest(unittest.TestCase):
+    def run_page(self, snapshot):
+        with tempfile.TemporaryDirectory() as tmp:
+            harness = Path(tmp) / "harness.js"
+            snap = Path(tmp) / "snapshot.json"
+            harness.write_text(HARNESS)
+            snap.write_text(json.dumps(snapshot))
+            proc = subprocess.run(
+                ["node", str(harness),
+                 str(ROOT / "seal_installer" / "page.html"), str(snap)],
+                capture_output=True, text=True, timeout=30)
+        self.assertEqual(proc.returncode, 0,
+                         proc.stdout + proc.stderr)
+        return json.loads(proc.stdout.strip().splitlines()[-1])
+
+    def test_init_renders_and_clicks_with_old_snapshot(self):
+        out = self.run_page(OLD_SNAPSHOT)
+        self.assertEqual(out["countPending"], "2")
+        self.assertEqual(out["countInstalled"], "1")
+        self.assertEqual(out["listTitle"], "已安装应用")
+        self.assertEqual(out["listRows"], 1)
+        self.assertEqual(out["titleAfterTab"], "待安装应用")
+        self.assertEqual(out["rowsAfterTab"], 2)
+        self.assertTrue(out["meShown"])
+        self.assertTrue(out["appsHidden"])
+        self.assertTrue(out["uploadChangeBound"])
+
+    def test_broken_snapshot_does_not_kill_page(self):
+        out = self.run_page(BROKEN_SNAPSHOT)
+        self.assertEqual(out["countPending"], "0")
+        self.assertTrue(out["meShown"])
+        self.assertTrue(out["uploadChangeBound"])
+
+
+if __name__ == "__main__":
+    unittest.main()

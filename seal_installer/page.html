@@ -836,6 +836,8 @@ const SEAL_ICON = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAUDBA
 let csrf = "";
 let sessionToken = "";
 const $ = (id) => document.getElementById(id);
+/* 快照字段防御：旧数据/后端少字段时按空数组处理，不许整页崩 */
+const asArray = (v) => Array.isArray(v) ? v : [];
 let view = "apps";          // apps / me / device / account
 let tab = "installed";      // wd 行为：默认落在已安装，空列表不自动切
 let lastState = null;
@@ -855,7 +857,7 @@ let signInitialDefault = "";
 let signBundleTouched = false; // 用户手动改过 Bundle ID，换账号不覆盖
 let lastInstallBundleId = "";  // 重试沿用上次自定义 ID
 let lastInstallAccount = "";
-let signMemory = app.memory_limit_mode || "auto";
+let signMemory = "auto";  // 打开签名抽屉时按应用登记恢复，顶层无 app
 let signIconPng = "";
 let lastInstallOptions = {};
 let drawerAppId = "";
@@ -1051,7 +1053,7 @@ function daysLeft(expires) {
 }
 
 function currentStep(state) {
-  const steps = state.steps || [];
+  const steps = asArray(state.steps);
   const running = steps.find((s) => s.status === "running");
   if (running) return running;
   const done = steps.filter((s) => s.status === "done").length;
@@ -1085,10 +1087,17 @@ function appIconNode(app) {
   return el("div", "app-icon letter", (app.name || "?").slice(0, 1).toUpperCase());
 }
 
+function appLists(state) {
+  const apps = (state && state.apps) || {};
+  return {
+    pending: asArray(apps.pending),
+    installed: asArray(apps.installed)
+  };
+}
 function findApp(state, appId) {
-  const apps = (state && state.apps) || {pending: [], installed: []};
-  return apps.installed.find((a) => a.id === appId) ||
-         apps.pending.find((a) => a.id === appId) || null;
+  const apps = appLists(state);
+  return apps.installed.find((a) => a && a.id === appId) ||
+         apps.pending.find((a) => a && a.id === appId) || null;
 }
 
 /* wd 删除：长按菜单 → 系统 alert 确认（文案适配去掉 Seal 字样） */
@@ -1113,7 +1122,7 @@ function confirmDeleteApp(app, which) {
 }
 
 function renderApps(state) {
-  const apps = state.apps || {pending: [], installed: []};
+  const apps = appLists(state);
   $("count-pending").textContent = apps.pending.length;
   $("count-installed").textContent = apps.installed.length;
   $("tab-pending").className = tab === "pending" ? "sel" : "";
@@ -1158,10 +1167,10 @@ function renderApps(state) {
     if (running) {
       const step = currentStep(state);
       right.appendChild(el("div", "", stageTitle(step, state.mode) + "…"));
-      const doneCount = (state.steps || [])
-        .filter((s) => s.status === "done").length;
+      const allSteps = asArray(state.steps);
+      const doneCount = allSteps.filter((s) => s && s.status === "done").length;
       right.appendChild(el("div", "sub act",
-        doneCount + "/" + (state.steps || []).length));
+        doneCount + "/" + allSteps.length));
     } else if (tab === "pending") {
       right.appendChild(el("div", "",
         fmtSize(app.size) || (app.source === "seal" ? "官方包" : "")));
@@ -1218,9 +1227,10 @@ function renderApps(state) {
       const fill = el("div");
       let pct = typeof step.progress === "number" ? step.progress : null;
       if (pct === null) {
-        const doneCount = (state.steps || [])
-          .filter((s) => s.status === "done" || s.status === "skipped").length;
-        pct = Math.round(doneCount * 100 / Math.max(1, (state.steps || []).length));
+        const allSteps = asArray(state.steps);
+        const doneCount = allSteps
+          .filter((s) => s && (s.status === "done" || s.status === "skipped")).length;
+        pct = Math.round(doneCount * 100 / Math.max(1, allSteps.length));
       }
       fill.style.width = Math.max(0, Math.min(100, pct)) + "%";
       bar.appendChild(fill);
@@ -1394,7 +1404,7 @@ function updateSegments(segments, state, step, phase) {
   const running = phase === "running";
   const done = phase === "done";
   const failed = phase === "failed" || phase === "cancelled";
-  const steps = (state && state.steps) || [];
+  const steps = asArray(state && state.steps);
   const currentSeg = running && step.id !== undefined &&
     STEP_SEGMENT[step.id] !== undefined ? STEP_SEGMENT[step.id] : -1;
   segments.forEach(({seg, fill}, i) => {
@@ -1460,7 +1470,7 @@ function buildDrawerSkeleton() {
     signDefaultId = app.default_bundle_id || app.bundle_id || "";
     signInitialDefault = signDefaultId;
     signBundleTouched = false;
-    signMemory = "auto";
+    signMemory = app.memory_limit_mode || "auto";
     signIconPng = "";
     const card = el("div", "meta-card");
     const addRow = (key) => {
@@ -1697,15 +1707,15 @@ function setBundleNote(error) {
   const nodes = drawerNodes;
   if (!nodes || !nodes.bundleNote) return;
   const account = accountOf(lastState);
-  const selected = (account.accounts || []).find(
-    (a) => a.email === signAccountEmail);
+  const selected = asArray(account.accounts).find(
+    (a) => a && a.email === signAccountEmail);
   setText(nodes.bundleNote, error || "");
   nodes.bundleNote.classList.toggle("hidden", !error);
   setClass(nodes.bundleNote, "bundle-note" + (error ? " bad" : ""));
 }
 function pickSignAccount() {
   const account = accountOf(lastState);
-  const accounts = account.accounts || [];
+  const accounts = asArray(account.accounts);
   if (!accounts.length) {
     closeDrawer();
     openAddAccount(false);
@@ -1855,8 +1865,8 @@ function renderDrawer(state) {
   if (drawerKind === "action") {
     setText($("drawer-title"), "应用操作");
     const expired = app.expires && app.expires * 1000 <= Date.now();
-    const signer = (account.accounts || []).find(
-      (a) => a.email === app.signing_email);
+    const signer = asArray(account.accounts).find(
+      (a) => a && a.email === app.signing_email);
     const keyReady = signer ? signer.key_ready : account.key_ready;
     updateMeta(nodes.metaVals, [
       ["签名账户", app.signing_email || account.email || "未登录"],
@@ -2355,11 +2365,10 @@ function renderDevice(state) {
   if (running && state.mode === "check") {
     $("check-detail").textContent = "正在检查设备连接…";
   }
-  if (state && state.mode === "check" && state.messages &&
-      state.messages.length) {
+  if (state && state.mode === "check" && asArray(state.messages).length) {
     const box = $("check-lines");
     box.replaceChildren();
-    state.messages.forEach((line) => {
+    asArray(state.messages).forEach((line) => {
       box.appendChild(el("div", "check-line", line));
     });
   }
@@ -2452,13 +2461,13 @@ function metaRow(key, val, cls) {
 }
 function renderCert(state) {
   const account = accountOf(state);
-  const accounts = account.accounts || [];
+  const accounts = asArray(account.accounts);
   const current = accounts.find((a) => a.current) ||
     accounts.find((a) => a.email === account.email) || accounts[0] || {};
   const stack = $("cert-stack");
-  const installed = ((state.apps || {}).installed || []).filter(
-    (a) => !a.signing_email || !current.email ||
-      a.signing_email === current.email);
+  const installed = appLists(state).installed.filter(
+    (a) => a && (!a.signing_email || !current.email ||
+      a.signing_email === current.email));
   const sig = JSON.stringify([current, installed.map((a) => a.id),
     account.cert_name, account.cert_expires, account.key_ready]);
   if (renderCert.sig === sig) return;
@@ -2534,7 +2543,7 @@ function renderCert(state) {
 function renderAccount(state) {
   const account = accountOf(state);
   const list = $("account-list");
-  const accounts = account.accounts || [];
+  const accounts = asArray(account.accounts);
   const sig = JSON.stringify(accounts);
   if (renderAccount.sig !== sig) {
     renderAccount.sig = sig;
@@ -2583,16 +2592,28 @@ function renderAccount(state) {
   }
   updateLoginButton();
 }
+/* 分区渲染兜底：单个渲染函数抛错只报一次 toast，
+   其余分区与点击处理照常，不许整页死。 */
+let renderErrorSig = "";
+function safeRender(name, fn) {
+  try { fn(); } catch (e) {
+    const sig = name + ":" + (e && e.message);
+    if (sig !== renderErrorSig) {
+      renderErrorSig = sig;
+      toast("页面局部显示异常：" + name);
+    }
+  }
+}
 function render(state) {
   if (!state) return;
   lastState = state;
-  renderApps(state);
-  renderPairing(state.pairing, state);
-  renderQuestion(state.question);
-  renderMe(state);
-  renderDevice(state);
-  renderAccount(state);
-  renderCert(state);
+  safeRender("应用列表", () => renderApps(state));
+  safeRender("配对", () => renderPairing(state.pairing, state));
+  safeRender("提问", () => renderQuestion(state.question));
+  safeRender("我的", () => renderMe(state));
+  safeRender("设备", () => renderDevice(state));
+  safeRender("账号", () => renderAccount(state));
+  safeRender("证书", () => renderCert(state));
 
   /* 运行开始自动弹进度抽屉（续签全部逐个弹）；用户关过的不再弹，
      但提问/配对出现时必须弹回来，免得流程卡住没入口。 */
@@ -2635,7 +2656,7 @@ function render(state) {
       state.result && state.result.expires].join("|");
     if (sig !== render.lastDrawerSig) {
       render.lastDrawerSig = sig;
-      renderDrawer(state);
+      safeRender("抽屉", () => renderDrawer(state));
     }
   }
 
@@ -2647,7 +2668,8 @@ function render(state) {
   if (state.error && !drawerShowsOutcome) {
     errorCard.classList.remove("hidden");
     $("error-title").textContent =
-      state.phase === "cancelled" ? "已取消" : (state.error.title + "失败");
+      state.phase === "cancelled" ? "已取消"
+        : ((state.error.title || "操作") + "失败");
     $("error-message").textContent = state.error.message || "";
     $("error-fix").textContent = state.error.fix || "";
   } else {
