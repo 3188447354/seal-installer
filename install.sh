@@ -15,8 +15,8 @@ else
   DOCS="$HOME/Documents"
   # 发布时由发布流程注入固定版本地址与哈希；生产环境不接受环境变量覆盖。
   BASE="https://3188447354.github.io/seal-installer"
-  TARBALL="https://github.com/3188447354/seal-installer/releases/download/v0.1.0/seal-installer.tar.gz"
-  EXPECTED_SHA="5cc01919b84ead05f0ec58256753c663ef02fee44a37cf7a4b7fe320fe5b52eb"
+  TARBALL="https://github.com/3188447354/seal-installer/releases/download/v0.1.1/seal-installer.tar.gz"
+  EXPECTED_SHA="60f3dac68d4d9c0e107d54c03d814118d5a3f259307a31940364bc6e314877ce"
   APP="$DOCS/.seal/app"
   WORK="$DOCS/.seal/install"
   ok=1
@@ -45,6 +45,10 @@ else
       actual=$(shasum -a 256 "$WORK/seal-installer.tar.gz" | awk '{print $1}')
     elif command -v openssl >/dev/null 2>&1; then
       actual=$(openssl dgst -sha256 "$WORK/seal-installer.tar.gz" | awk '{print $NF}')
+    elif command -v python3 >/dev/null 2>&1; then
+      # a-Shell mini 没有 sha256sum/shasum/openssl，用自带 python3 算。
+      printf '%s\n' 'import hashlib,sys' 'print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' > "$WORK/sha256.py"
+      actual=$(python3 "$WORK/sha256.py" "$WORK/seal-installer.tar.gz")
     fi
     if [ -z "$actual" ]; then
       echo "找不到 SHA-256 校验工具，拒绝安装未校验的包。"

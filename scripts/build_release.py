@@ -26,6 +26,7 @@ import json
 import os
 import shutil
 import sys
+import gzip
 import plistlib
 import tarfile
 import zipfile
@@ -116,7 +117,9 @@ def _make_tarball(staging: Path, out: Path, version: str) -> str:
     for path in sorted(staging.rglob("*")):
         if path.is_file() and "__pycache__" not in path.parts and path.suffix != ".pyc":
             files.append(path)
-    with tarfile.open(out, "w:gz", compresslevel=9) as tar:
+    with out.open("wb") as raw, gzip.GzipFile(
+        filename="", mode="wb", compresslevel=9, fileobj=raw, mtime=0
+    ) as gz, tarfile.open(fileobj=gz, mode="w") as tar:
         for path in files:
             arcname = f"seal-installer-{version}/" + str(path.relative_to(staging))
             info = tar.gettarinfo(str(path), arcname)

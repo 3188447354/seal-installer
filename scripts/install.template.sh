@@ -45,6 +45,10 @@ else
       actual=$(shasum -a 256 "$WORK/seal-installer.tar.gz" | awk '{print $1}')
     elif command -v openssl >/dev/null 2>&1; then
       actual=$(openssl dgst -sha256 "$WORK/seal-installer.tar.gz" | awk '{print $NF}')
+    elif command -v python3 >/dev/null 2>&1; then
+      # a-Shell mini 没有 sha256sum/shasum/openssl，用自带 python3 算。
+      printf '%s\n' 'import hashlib,sys' 'print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' > "$WORK/sha256.py"
+      actual=$(python3 "$WORK/sha256.py" "$WORK/seal-installer.tar.gz")
     fi
     if [ -z "$actual" ]; then
       echo "找不到 SHA-256 校验工具，拒绝安装未校验的包。"
