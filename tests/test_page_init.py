@@ -120,8 +120,21 @@ eval(js);
   out.meShown = !byId["view-me"]._classes.has("hidden");
   out.appsHidden = byId["view-apps"]._classes.has("hidden");
   byId["nav-apps"].fire("click", {});
+  byId["log-row"].fire("click", {});
+  out.logDrawerOpen = byId["log-drawer"]._classes.has("open");
+  out.copyLogBound =
+    (byId["copy-log-button"].listeners.click || []).length > 0;
+  byId["log-close-button"].fire("click", {});
+  out.logDrawerClosed = !byId["log-drawer"]._classes.has("open");
   out.uploadChangeBound =
     (byId["upload-input"].listeners.change || []).length > 0;
+  const texts = [];
+  (function walk(node) {
+    if (!node) return;
+    if (node.textContent) texts.push(String(node.textContent));
+    (node.children || []).forEach(walk);
+  })(byId["cert-stack"]);
+  out.certText = texts.join("|");
   console.log(JSON.stringify(out));
 })().catch((e) => { console.error("HARNESS FAIL", e); process.exit(1); });
 """
@@ -190,6 +203,15 @@ class PageInitTest(unittest.TestCase):
         self.assertTrue(out["meShown"])
         self.assertTrue(out["appsHidden"])
         self.assertTrue(out["uploadChangeBound"])
+        self.assertTrue(out["logDrawerOpen"])
+        self.assertTrue(out["copyLogBound"])
+        self.assertTrue(out["logDrawerClosed"])
+        # 签名证书页：该账号已安装应用真实显示名称/版本/剩余天数
+        self.assertIn("该账号已安装的应用", out["certText"])
+        self.assertIn("Seal", out["certText"])
+        self.assertIn("v1.1.6", out["certText"])
+        self.assertIn("剩余", out["certText"])
+        self.assertNotIn("暂无已安装应用", out["certText"])
 
     def test_subdrawer_fixed_page_and_adaptation_markers(self):
         page = (ROOT / "seal_installer" / "page.html").read_text(
@@ -237,8 +259,27 @@ class PageInitTest(unittest.TestCase):
             'autocomplete="username"', 'autocomplete="current-password"',
             'name="username"', 'name="password"', 'id="login-form"',
             # 账号点行进详情、不点选切换；选择只在签名抽屉
-            "certAccountEmail", "certReturnView", "该账号签过的应用",
+            "certAccountEmail", "certReturnView",
+            # 签名证书页该账号已安装应用：按签名邮箱过滤、
+            # 名称/版本/剩余天数、空状态对齐客户端
+            "该账号已安装的应用", "暂无已安装应用",
+            "cert-apps-empty", "ca-days",
+            "String(a.signing_email).toLowerCase() === ownerEmail",
+            '"剩余 " + days + " 天"', "app.installed_version",
             "pickSignAccount",
+            # 应用行高按 wd 72、图标无黑边
+            ".app-row { min-height:calc(72 * var(--u)); }",
+            ".app-row { padding:calc(10 * var(--u)) 8px; }",
+            "img.app-icon { background:transparent; }",
+            # 键盘根治二期：文档不滚动、main 独立滚动
+            "html, body { height:var(--stable-height); overflow:hidden;",
+            "overflow-y:auto; overflow-x:hidden;",
+            "pageScroller", "setPageScrollTop",
+            "body.keyboard-open main {",
+            # 诊断日志抽屉带复制/关闭
+            'id="log-drawer"', 'id="log-scrim"',
+            'id="copy-log-button"', 'id="log-close-button"',
+            "setLogDrawerOpen",
         ):
             self.assertIn(marker, page)
         # 动画不改布局：无 width 过渡、无 fill.style.width
@@ -247,6 +288,11 @@ class PageInitTest(unittest.TestCase):
         # 键盘不居中滚动挤页面
         self.assertNotIn('scrollIntoView({block: "center"', page)
         self.assertNotIn("interactive-widget=resizes-content", page)
+        # 键盘不许滚文档：无 window.scrollBy/scrollTo 挤页面
+        self.assertNotIn("window.scrollBy", page)
+        self.assertNotIn("window.scrollTo", page)
+        # 日志不再内联展开、复制行合并进抽屉
+        self.assertNotIn('id="copy-log-row"', page)
         # --u 必须是长度：clamp 混无单位数与 calc(100vw/390) 长度
         # 会整条失效，连带图标回自然尺寸、卡片圆角归零（0.1.19 真机）
         self.assertIn("--u:clamp(.94px,calc(100vw / 390),1.08px)", page)
