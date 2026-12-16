@@ -167,6 +167,7 @@ class Context:
     cert: Any = None
     profiles: dict[str, tuple[bytes, ProfileInfo]] = field(default_factory=dict)
     app_id_identifiers: list[str] = field(default_factory=list)
+    portal_app_id: str = ""  # 主应用门户 App ID 记录 id（appIdId）
     profile_refreshed: bool = False
     profile_expires: int = 0
     # sign / install
@@ -216,6 +217,7 @@ class InstallResult:
     team_id: str = ""
     cert_serial: str = ""
     account_email: str = ""
+    portal_app_id: str = ""
 
 
 #: 各模式实际执行的步骤。pair/login/check 是「我的」页独立入口，
@@ -438,6 +440,7 @@ class Installer:
                     getattr(ctx.cert, "serial", "") or ctx.record.get("cert_serial") or ""
                 ),
                 account_email=accounts_mod.normalize_email(ctx.email),
+                portal_app_id=ctx.portal_app_id,
             )
         except StepError as exc:
             ctx.event(exc.step or mode, "failed", exc.message)
@@ -970,10 +973,23 @@ class VendorCore:
             return
         meta: dict[str, Any] = {}
         try:
+            portal_app_ids = portal.app_ids(team.id)
             if getattr(team, "free", True):
-                meta["appid_used"] = len(portal.app_ids(team.id))
+                meta["appid_used"] = len(portal_app_ids)
             else:
                 meta["appid_used"] = None  # 付费 Team 无 10 名额概念
+            # 旧登记缺门户 App ID 时顺带补真实值（账号详情显示）
+            try:
+                from .apps import AppRegistry
+
+                AppRegistry(ctx.config.state_dir).update_portal_app_ids(
+                    email,
+                    {a.identifier: a.id for a in portal_app_ids
+                     if getattr(a, "identifier", "")
+                     and getattr(a, "id", "")},
+                )
+            except Exception:
+                pass
         except Exception:
             pass
         try:
@@ -1532,6 +1548,10 @@ class VendorCore:
                     )
                 profiles[directory] = (profile, info)
             self._record_appid_used(ctx, len(by_identifier))
+            main_portal = by_identifier.get(ids[ctx.package.main.dir])
+            if main_portal is not None:
+                ctx.portal_app_id = str(
+                    getattr(main_portal, "id", "") or "")
             ctx.profiles = profiles
             ctx.app_id_identifiers = app_id_identifiers
             ctx.expires = min(info.expires for _, info in profiles.values())
@@ -1781,6 +1801,7 @@ class VendorCore:
         app_id = next((a for a in app_ids if a.identifier == ctx.main_id), None)
         if app_id is None:
             return False
+        ctx.portal_app_id = str(getattr(app_id, "id", "") or "")
         try:
             profile = portal.profile(ctx.team.id, app_id)
             info = validate_profile(

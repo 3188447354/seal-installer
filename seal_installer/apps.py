@@ -53,6 +53,7 @@ class AppRecord:
     ipa_file: str = ""  # state_dir/apps/ 下文件名；Seal 官方包为空（清单下载）
     icon: str = ""  # data URI；Seal 用页面内嵌图标，这里为空
     signed_id: str = ""
+    portal_app_id: str = ""  # 门户 App ID 记录 id（appIdId），真实值
     team_id: str = ""
     cert_serial: str = ""
     installed_version: str = ""
@@ -117,6 +118,7 @@ class AppRecord:
         }
         if drawer:
             data["signed_id"] = self.signed_id
+            data["portal_app_id"] = self.portal_app_id
             data["cert_serial"] = self.cert_serial
             data["signing_email"] = self.signing_email
         return data
@@ -617,6 +619,7 @@ class AppRegistry:
         version: str = "",
         expires: int = 0,
         signed_id: str = "",
+        portal_app_id: str = "",
         team_id: str = "",
         cert_serial: str = "",
         signing_email: str = "",
@@ -637,6 +640,8 @@ class AppRegistry:
                 record.expires = int(expires)
             if signed_id:
                 record.signed_id = signed_id
+            if portal_app_id:
+                record.portal_app_id = portal_app_id
             if team_id:
                 record.team_id = team_id
             if cert_serial:
@@ -753,20 +758,24 @@ class AppRegistry:
         已安装版本以设备实际安装信息为准自愈修正（桌面更新过
         的版本不许再显示旧登记/清单版本）；纯集合只对账存在性。
         """
+        # Bundle ID 大小写不敏感匹配：登记与设备回的大小写
+        # 不一致时不许误判桌面卸载、也不许漏修正版本。
         if isinstance(device_apps, dict):
-            device_info = device_apps
-            device_bundle_ids = set(device_apps)
+            device_info = {
+                str(k).lower(): v for k, v in device_apps.items()}
+            device_bundle_ids = set(device_info)
         else:
             device_info = {}
-            device_bundle_ids = set(device_apps)
+            device_bundle_ids = {str(k).lower() for k in device_apps}
         removed = []
         changed = False
         with self._lock:
             for record in list(self._records.values()):
                 if not record.installed:
                     continue
-                if record.signed_id in device_bundle_ids:
-                    info = device_info.get(record.signed_id) or {}
+                if record.signed_id.lower() in device_bundle_ids:
+                    info = device_info.get(
+                        record.signed_id.lower()) or {}
                     real_version = str(info.get("version") or "")[:40]
                     real_build = str(info.get("build") or "")[:40]
                     if real_version and (
@@ -785,6 +794,7 @@ class AppRegistry:
                 record.installed_at = 0
                 record.expires = 0
                 record.installed_version = ""
+                record.portal_app_id = ""
                 record.custom_name = ""
                 record.memory_limit_mode = "auto"
                 self._drop_icon_locked(record)
@@ -799,6 +809,27 @@ class AppRegistry:
             if removed or changed:
                 self._save_locked()
         return removed
+
+    def update_portal_app_ids(self, email: str, mapping: dict) -> None:
+        """门户 App ID 列表补记：{签名 Bundle ID: appIdId} 按
+        签名邮箱匹配已安装登记（旧记录没有时后台补真实值）。"""
+        wanted = {str(k).lower(): str(v) for k, v in mapping.items() if v}
+        if not wanted:
+            return
+        changed = False
+        with self._lock:
+            for record in self._records.values():
+                if not record.installed:
+                    continue
+                if email and record.signing_email and \
+                        record.signing_email != email.strip().lower():
+                    continue
+                value = wanted.get(record.signed_id.lower(), "")
+                if value and record.portal_app_id != value:
+                    record.portal_app_id = value
+                    changed = True
+            if changed:
+                self._save_locked()
 
     def _backfill_details(self) -> None:
         """旧登记（详情字段出现前上传的包）首次快照时解析本地 IPA

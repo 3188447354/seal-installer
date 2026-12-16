@@ -206,11 +206,16 @@ class PageInitTest(unittest.TestCase):
         self.assertTrue(out["logDrawerOpen"])
         self.assertTrue(out["copyLogBound"])
         self.assertTrue(out["logDrawerClosed"])
-        # 签名证书页：该账号已安装应用真实显示名称/版本/剩余天数
-        self.assertIn("该账号已安装的应用", out["certText"])
+        # 账号详情按客户端已签名 App 页：名额卡+应用名/App ID/
+        # Bundle ID/有效期至
+        self.assertIn("App ID 名额", out["certText"])
+        self.assertIn("个可新建", out["certText"])
+        self.assertIn("已有 App ID 仍可继续签名。", out["certText"])
         self.assertIn("Seal", out["certText"])
-        self.assertIn("v1.1.6", out["certText"])
-        self.assertIn("剩余", out["certText"])
+        self.assertIn("App ID", out["certText"])
+        self.assertIn("Bundle ID", out["certText"])
+        self.assertIn("com.mjorb.seal.CT8QZ7352B", out["certText"])
+        self.assertIn("有效期至", out["certText"])
         self.assertNotIn("暂无已安装应用", out["certText"])
 
     def test_subdrawer_fixed_page_and_adaptation_markers(self):
@@ -260,17 +265,30 @@ class PageInitTest(unittest.TestCase):
             'name="username"', 'name="password"', 'id="login-form"',
             # 账号点行进详情、不点选切换；选择只在签名抽屉
             "certAccountEmail", "certReturnView",
-            # 签名证书页该账号已安装应用：按签名邮箱过滤、
-            # 名称/版本/剩余天数、空状态对齐客户端
-            "该账号已安装的应用", "暂无已安装应用",
-            "cert-apps-empty", "ca-days",
+            # 账号详情已签名 App 复刻：名额卡、应用名/App ID/
+            # Bundle ID/有效期至、扩展单独项、空状态
+            "App ID 名额", "个可新建", "已有 App ID 仍可继续签名。",
+            "暂无已安装应用", "cert-apps-empty", "signed-apps-card",
             "String(a.signing_email).toLowerCase() === ownerEmail",
-            '"剩余 " + days + " 天"', "app.installed_version",
+            'signedField("有效期至", expiry)',
+            'displayName + " · 扩展"',
             "pickSignAccount",
             # 应用行高按 wd 72、图标无黑边
             ".app-row { min-height:calc(72 * var(--u)); }",
             ".app-row { padding:calc(10 * var(--u)) 8px; }",
             "img.app-icon { background:transparent; }",
+            # 卡片贴合行内容：无 min-height 撑高、无上下 padding 空白
+            ".list { min-height:0; }",
+            "border-radius:20px; padding:0 16px; overflow:hidden; }",
+            # 报错系统弹窗/成功 toast，无悬浮卡片压列表，文案去重
+            "outcomeShownSig", "errorAlert(title, parts.join",
+            "parts.some((p) => p.includes(value)",
+            # 账号详情应用行：应用名/App ID/Bundle ID/有效期，
+            # 应用名单行省略不拉长
+            'teamId + "." + bundleId',
+            'signedField("Bundle ID", item.bundle)',
+            ".signed-app .ca-name { font-size:17px; font-weight:700;",
+            ".app-name-text { overflow:hidden; text-overflow:ellipsis;",
             # 键盘根治二期：文档不滚动、main 独立滚动
             "html, body { height:var(--stable-height); overflow:hidden;",
             "overflow-y:auto; overflow-x:hidden;",
@@ -293,6 +311,10 @@ class PageInitTest(unittest.TestCase):
         self.assertNotIn("window.scrollTo", page)
         # 日志不再内联展开、复制行合并进抽屉
         self.assertNotIn('id="copy-log-row"', page)
+        # 悬浮报错/结果卡片已删，不许再压列表
+        self.assertNotIn("error-card", page)
+        self.assertNotIn("result-card", page)
+        self.assertNotIn(".list { min-height:104px; }", page)
         # --u 必须是长度：clamp 混无单位数与 calc(100vw/390) 长度
         # 会整条失效，连带图标回自然尺寸、卡片圆角归零（0.1.19 真机）
         self.assertIn("--u:clamp(.94px,calc(100vw / 390),1.08px)", page)

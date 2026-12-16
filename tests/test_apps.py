@@ -605,6 +605,70 @@ class InstalledProofTest(unittest.TestCase):
             _t.Event().wait(0.02)
         self.assertIsNone(service.registry.get(seal.id))
 
+    def test_reconcile_case_insensitive_and_force(self):
+        # 设备回的 Bundle ID 大小写与登记不一致：仍修正版本，
+        # 不误判桌面卸载；页面首开 force 绕过 20 秒节流。
+        import threading as _t
+        service = AppService(
+            SimpleNamespace(state_dir=self.dir), FakeVault())
+        seal = service.registry.ensure_seal_official(
+            version="1.1.6", installed_at=int(time.time()),
+            signed_id="com.mjorb.seal.ABC1234567")
+        service.installed_probe = lambda: {
+            "COM.MJORB.SEAL.abc1234567":
+                {"version": "1.1.9", "build": "9"}}
+        service._reconcile_at = time.monotonic()  # 节流窗口内
+        service.reconcile_installed_async()  # 非 force：被节流
+        _t.Event().wait(0.05)
+        self.assertEqual(
+            service.registry.get(seal.id).installed_version, "1.1.6")
+        service.reconcile_installed_async(force=True)
+        for _ in range(50):
+            if not service._reconciling:
+                break
+            _t.Event().wait(0.02)
+        record = service.registry.get(seal.id)
+        self.assertIsNotNone(record)
+        self.assertEqual(record.installed_version, "1.1.9")
+        # 后台对账等端口搜索完成，不许 wait=False 抛 Searching 被吞
+        import inspect
+
+        from seal_installer import web as web_mod
+        source = inspect.getsource(web_mod.AppService._device_bundle_ids)
+        self.assertIn("session_mod.endpoint()", source)
+        self.assertNotIn("endpoint(wait=False)", source)
+
+    def test_portal_app_id_recorded_and_backfilled(self):
+        registry = AppRegistry(self.dir)
+        src = make_ipa(self.dir / "demo.ipa")
+        temp = self.dir / "up.tmp"
+        temp.write_bytes(src.read_bytes())
+        record = registry.add_upload(temp, inspect_upload(src))
+        registry.mark_installed(
+            record.id, signed_id="com.example.demo.ABC1234567",
+            portal_app_id="APPID12345", team_id="ABC1234567",
+            signing_email="a@example.com",
+            expires=int(time.time()) + 86400)
+        snap = registry.snapshot()
+        self.assertEqual(
+            snap["installed"][0]["portal_app_id"], "APPID12345")
+        # 旧记录无 App ID：门户列表补记真实值（大小写不敏感）
+        registry.mark_installed(
+            record.id, signed_id="com.example.demo.ABC1234567",
+            expires=int(time.time()) + 86400)
+        record.portal_app_id = ""
+        registry.update_portal_app_ids(
+            "a@example.com",
+            {"COM.EXAMPLE.DEMO.abc1234567": "APPID99999"})
+        self.assertEqual(
+            registry.get(record.id).portal_app_id, "APPID99999")
+        # 别的账号不补
+        registry.update_portal_app_ids(
+            "b@example.com",
+            {"com.example.demo.ABC1234567": "WRONG00000"})
+        self.assertEqual(
+            registry.get(record.id).portal_app_id, "APPID99999")
+
 
 if __name__ == "__main__":
     unittest.main()

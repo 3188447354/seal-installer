@@ -1510,6 +1510,7 @@ class AppService:
         self._reconcile_lock = threading.Lock()
         self._reconciling = False
         self._reconcile_at = 0.0
+        self._reconcile_opened = False  # 页面首开主动对账一次
         # 证书到期补记：旧数据登记没记时后台用已保存会话向门户补，
         # 不等下次登录；单飞+节流，签名运行中不抢会话。
         self.cert_meta_probe = None  # 测试可注入；None 用编排层
@@ -1536,7 +1537,10 @@ class AppService:
         record = identity.PairingRecord.from_bytes(bytes(raw))
         if record is None:
             return None
-        where = session_mod.endpoint(wait=False)
+        # 后台线程里等端口搜索完成：wait=False 会在动态端口
+        # 搜索中抛 Searching 被吞，对账永远等不到结果，
+        # 桌面更新的版本号就一直不修正（真机实证）。
+        where = session_mod.endpoint()
         session = session_mod.Session(record, where)
         try:
             apps = services.installed_apps(session)
@@ -1545,22 +1549,30 @@ class AppService:
         # installed_apps 只在收到 Complete 后返回，即完整列表
         return {
             str(a["CFBundleIdentifier"]): {
-                "version": str(a.get("CFBundleShortVersionString") or ""),
+                # Browse 请求的 ReturnAttributes 含
+                # CFBundleShortVersionString（services.installed_apps）；
+                # 个别系统只回短名时兜底，仍以设备实际版本为准。
+                "version": str(
+                    a.get("CFBundleShortVersionString")
+                    or a.get("ShortVersionString") or ""),
                 "build": str(a.get("CFBundleVersion") or ""),
             }
             for a in apps if a.get("CFBundleIdentifier")
         }
 
-    def reconcile_installed_async(self) -> None:
-        """页面轮询时后台对账：不阻塞快照，20 秒节流，单飞。"""
+    def reconcile_installed_async(self, force: bool = False) -> None:
+        """后台对账：不阻塞快照，单飞；轮询触发 20 秒节流，
+        页面首开 force 主动对账一次（不等节流窗口）。"""
         import time as _time
 
         if not any(r.installed for r in self.registry.records()):
             return
+        if self.busy_provider is not None and self.busy_provider():
+            return  # 签名/安装运行中不抢设备会话
         with self._reconcile_lock:
             if self._reconciling:
                 return
-            if _time.monotonic() - self._reconcile_at < 20:
+            if not force and _time.monotonic() - self._reconcile_at < 20:
                 return
             self._reconciling = True
             self._reconcile_at = _time.monotonic()
@@ -1568,16 +1580,33 @@ class AppService:
         def work():
             try:
                 ids = self._device_bundle_ids()
-                if ids is not None:
-                    self.registry.reconcile_installed(ids)
-            except Exception:
-                pass  # 隧道未连/查不到：不误删，下次轮询再试
+                if ids is None:
+                    self._reconcile_log("reconcile: no pairing record")
+                else:
+                    removed = self.registry.reconcile_installed(ids)
+                    self._reconcile_log(
+                        "reconcile: device lists %d apps, "
+                        "removed %d records" % (len(ids), len(removed)))
+            except Exception as exc:
+                # 隧道未连/查不到：不误删，下次轮询再试；
+                # 原因写诊断日志，不再静默吞掉无从排查。
+                self._reconcile_log(
+                    "reconcile failed: %s" % (exc,))
             finally:
                 with self._reconcile_lock:
                     self._reconciling = False
 
         threading.Thread(
             target=work, name="seal-reconcile", daemon=True).start()
+
+    @staticmethod
+    def _reconcile_log(text: str) -> None:
+        try:
+            from .vendor.baristore.log import line
+
+            line(text)
+        except Exception:
+            pass
 
     # -- 页签持久化 -------------------------------------------------------
 
@@ -1620,11 +1649,18 @@ class AppService:
         # 证书到期没记录，或可签名配额没查过/已过期（can_sign 为
         # None）：后台用已保存会话查门户（证书列表+App ID 列表）
         # 真实补记，缓存后页面显示真数；查不到保持 — 不显示假数。
+        need_app_id = {
+            (r.signing_email or "") for r in self.registry.records()
+            if r.installed and not r.portal_app_id
+        }
         missing = [
             a["email"] for a in self.accounts.public()
             if a.get("logged_in") and (
                 (not a.get("cert_expires") and a.get("key_ready"))
                 or a.get("can_sign") is None
+                or a["email"].lower() in need_app_id
+                or ("" in need_app_id
+                    and len(self.accounts.public()) <= 1)
             )
         ]
         if not missing:
@@ -1942,7 +1978,11 @@ class AppService:
         from .orchestration import pairing_route
 
         self._backfill_seal_details()
-        self.reconcile_installed_async()
+        # 页面打开（首次快照）主动对账一次，不等 20 秒节流；
+        # 之后轮询按节流重试（隧道后连上也能修正版本）。
+        force_reconcile = not self._reconcile_opened
+        self._reconcile_opened = True
+        self.reconcile_installed_async(force=force_reconcile)
         self._refresh_cert_meta_async()
         apps_snapshot = self.registry.snapshot()
         # 签名抽屉预填：默认原 ID 追加当前选中账号 TeamID（Seal 即
@@ -2067,6 +2107,8 @@ class AppService:
             version=str(getattr(result, "version", "") or ""),
             expires=int(getattr(result, "expires", 0) or 0),
             signed_id=str(getattr(result, "main_id", "") or ""),
+            portal_app_id=str(
+                getattr(result, "portal_app_id", "") or ""),
             team_id=str(getattr(result, "team_id", "") or ""),
             cert_serial=str(getattr(result, "cert_serial", "") or ""),
             signing_email=str(getattr(result, "account_email", "") or ""),

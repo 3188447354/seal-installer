@@ -512,7 +512,7 @@ class RowBorderTests(unittest.TestCase):
             / "seal_installer" / "page.html"
         ).read_text(encoding="utf-8")
         for row in (".app-row {", ".group-row {", ".account-row {",
-                    ".meta-row {", ".phone-row {", ".cert-app-row {"):
+                    ".meta-row {", ".phone-row {", ".signed-app {"):
             block = page.split(row, 1)[1].split("}", 1)[0]
             self.assertNotIn("border-radius", block, row)
             self.assertNotIn("border:", block, row)
