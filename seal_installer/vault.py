@@ -75,10 +75,17 @@ def _atomic_write_private(path: Path, data: bytes) -> None:
 
 
 class Vault:
-    def __init__(self, path: Path, data_key: bytes, envelope: dict):
+    def __init__(self, path: Path, data_key: bytes, envelope: dict,
+                 passphrase: str | None = None):
         self.path = path
         self._data_key: bytes | None = data_key
         self._envelope = envelope
+        # 仅内存：供「记住口令」开关开启时存本机；lock() 清除。
+        self._passphrase = passphrase
+
+    @property
+    def passphrase(self) -> str | None:
+        return self._passphrase if self._data_key is not None else None
 
     @classmethod
     def create(cls, path: Path, passphrase: str) -> "Vault":
@@ -101,7 +108,7 @@ class Vault:
             "wrapped_key": {"nonce": _b64(nonce), "ciphertext": _b64(wrapped)},
             "entries": {},
         }
-        vault = cls(path, data_key, envelope)
+        vault = cls(path, data_key, envelope, passphrase)
         vault._save()
         return vault
 
@@ -129,7 +136,7 @@ class Vault:
             )
         except Exception as exc:
             raise VaultError("口令错误或保险库已损坏") from exc
-        return cls(path, data_key, envelope)
+        return cls(path, data_key, envelope, passphrase)
 
     def _require_unlocked(self) -> bytes:
         if self._data_key is None:
@@ -178,3 +185,4 @@ class Vault:
 
     def lock(self) -> None:
         self._data_key = None
+        self._passphrase = None

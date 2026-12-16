@@ -491,6 +491,21 @@ def _log(text: str) -> None:
 NEW_PAIRING_MIN_IOS = (27,)
 
 
+def count_main_app_ids(identifiers) -> int:
+    """App ID 名额已用数：扩展不占名额。
+
+    共享主 profile 的扩展不单独注册；门户列表里已有的扩展
+    App ID（父应用 ID 也在列表中、自己是其子 ID）同样排除，
+    只数主应用。名额/可新建/签名预检同一口径。
+    """
+    ids = [str(i) for i in identifiers if i]
+    id_set = set(ids)
+    return sum(
+        1 for identifier in ids
+        if not any(identifier.startswith(parent + ".")
+                   for parent in id_set if parent != identifier))
+
+
 def _ios_version_key(version: str) -> tuple[int, ...] | None:
     parts = str(version or "").strip().split(".")
     if not parts or not all(part.isdigit() for part in parts):
@@ -975,7 +990,9 @@ class VendorCore:
         try:
             portal_app_ids = portal.app_ids(team.id)
             if getattr(team, "free", True):
-                meta["appid_used"] = len(portal_app_ids)
+                meta["appid_used"] = count_main_app_ids(
+                    getattr(a, "identifier", "") or f"#{i}"
+                    for i, a in enumerate(portal_app_ids))
             else:
                 meta["appid_used"] = None  # 付费 Team 无 10 名额概念
             # 旧登记缺门户 App ID 时顺带补真实值（账号详情显示）
@@ -1472,18 +1489,24 @@ class VendorCore:
                     "portal", f"读取 App ID 列表失败：{_redact_text(str(exc))}"
                 ) from exc
             by_identifier = {a.identifier: a for a in existing}
-            self._record_appid_used(ctx, len(existing))
+            self._record_appid_used(
+                ctx, count_main_app_ids(by_identifier))
             missing = [d for d in own_dirs if ids[d] not in by_identifier]
             if getattr(ctx.team, "free", True) and missing:
-                left = max(portal_mod.FREE_APP_IDS - len(existing), 0)
-                if len(missing) > left:
+                left = max(portal_mod.FREE_APP_IDS
+                           - count_main_app_ids(by_identifier), 0)
+                # 扩展不占名额：预检只数主应用缺的 App ID
+                missing_main = [
+                    d for d in missing
+                    if d == ctx.package.main.dir]
+                if len(missing_main) > left:
                     nxt = min((a.expires for a in existing if a.expires > 0), default=0)
                     when = (
                         time.strftime("%Y-%m-%d", time.gmtime(nxt)) if nxt else "未知"
                     )
                     raise StepError(
                         "portal",
-                        f"App ID 名额不足：需要 {len(missing)} 个，只剩 {left} 个。"
+                        f"App ID 名额不足：需要 {len(missing_main)} 个，只剩 {left} 个。"
                         f"下一个名额 {when} 释放。",
                         retryable=False,
                     )
@@ -1547,7 +1570,8 @@ class VendorCore:
                         retryable=False,
                     )
                 profiles[directory] = (profile, info)
-            self._record_appid_used(ctx, len(by_identifier))
+            self._record_appid_used(
+                ctx, count_main_app_ids(by_identifier))
             main_portal = by_identifier.get(ids[ctx.package.main.dir])
             if main_portal is not None:
                 ctx.portal_app_id = str(
@@ -1797,7 +1821,10 @@ class VendorCore:
             app_ids = portal.app_ids(ctx.team.id)
         except Exception:
             return False
-        self._record_appid_used(ctx, len(app_ids))
+        self._record_appid_used(
+                ctx, count_main_app_ids(
+                    getattr(a, "identifier", "") or f"#{i}"
+                    for i, a in enumerate(app_ids)))
         app_id = next((a for a in app_ids if a.identifier == ctx.main_id), None)
         if app_id is None:
             return False

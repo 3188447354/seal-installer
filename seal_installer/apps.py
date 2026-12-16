@@ -763,19 +763,37 @@ class AppRegistry:
         if isinstance(device_apps, dict):
             device_info = {
                 str(k).lower(): v for k, v in device_apps.items()}
+            device_original = {
+                str(k).lower(): str(k) for k in device_apps}
             device_bundle_ids = set(device_info)
         else:
             device_info = {}
-            device_bundle_ids = {str(k).lower() for k in device_apps}
+            device_original = {str(k).lower(): str(k)
+                               for k in device_apps}
+            device_bundle_ids = set(device_original)
         removed = []
         changed = False
         with self._lock:
             for record in list(self._records.values()):
                 if not record.installed:
                     continue
-                if record.signed_id.lower() in device_bundle_ids:
-                    info = device_info.get(
-                        record.signed_id.lower()) or {}
+                # 桌面换证书重签后签名 ID 后缀会变（如 Seal 换
+                # Team）：按原 Bundle ID 前缀认同一应用，更新
+                # 签名 ID 与真实版本，不误判卸载。
+                device_id = record.signed_id.lower()
+                if device_id not in device_bundle_ids and record.bundle_id:
+                    prefix = record.bundle_id.lower() + "."
+                    for candidate in device_bundle_ids:
+                        if candidate.startswith(prefix):
+                            device_id = candidate
+                            break
+                if device_id in device_bundle_ids:
+                    if device_id != record.signed_id.lower():
+                        # 保留设备回的原始大小写
+                        record.signed_id = device_original.get(
+                            device_id, device_id)
+                        changed = True
+                    info = device_info.get(device_id) or {}
                     real_version = str(info.get("version") or "")[:40]
                     real_build = str(info.get("build") or "")[:40]
                     if real_version and (

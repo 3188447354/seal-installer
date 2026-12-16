@@ -39,7 +39,7 @@ from .plan import INSTALL_STEPS
 HOST = "127.0.0.1"
 BOOTSTRAP_TTL = 5 * 60  # 引导码有效期（秒）
 SESSION_TTL = 30 * 60  # 会话滑动有效期（秒）
-SESSION_ABSOLUTE_TTL = 2 * 60 * 60
+SESSION_ABSOLUTE_TTL = 12 * 60 * 60  # 解锁后服务保持，刷新切页不重输口令
 QUESTION_TIMEOUT = 10 * 60  # 提问等待上限（秒），配对等待与此对齐
 MAX_BODY = 16 * 1024
 # /api/action 可带 icon_png_base64（PNG ≤2 MB，base64 约 2.8 MB）
@@ -51,6 +51,7 @@ ALLOWED_ACTIONS = frozenset({
     "install_app", "refresh_app", "refresh_all", "delete_app",
     "pair_only", "login_only", "check_connection",
     "select_account", "delete_account", "set_tab",
+    "set_remember_passphrase", "refresh_list",
 })
 RUN_MODES = ("install", "refresh", "pair", "login", "check")
 COOKIE_NAME = "seal_session"
@@ -89,6 +90,17 @@ def redact_text(text: Any) -> str:
     for pattern, replacement in _EXTRA_REDACTIONS:
         out = pattern.sub(replacement, out)
     return out
+
+
+def _disk_version() -> str:
+    try:
+        from .selfupdate import disk_version
+
+        return disk_version()
+    except Exception:
+        from . import __version__
+
+        return __version__
 
 
 def _digest(value: str) -> bytes:
@@ -185,6 +197,8 @@ class GuideBridge:
         self._result: dict | None = None
         self._error: dict | None = None
         self._started_at = 0.0
+        self._outcome_seq = 0  # 结果序号：页面首开记基线，旧结果不重放
+        self._outcome_at = 0.0
         self.running_app_id = ""
         self.running_app_name = ""
         self.extra_provider = None  # () -> dict，应用列表/账号状态
@@ -221,6 +235,8 @@ class GuideBridge:
     def finish(self, result: Any) -> None:
         with self._lock:
             self._phase = "done"
+            self._outcome_seq += 1
+            self._outcome_at = time.time()
             self.running_app_id = ""
             self.running_app_name = ""
             self._pairing = None
@@ -230,6 +246,8 @@ class GuideBridge:
     def fail(self, step: str, message: str, *, cancelled: bool = False) -> None:
         with self._lock:
             self._phase = "cancelled" if cancelled else "failed"
+            self._outcome_seq += 1
+            self._outcome_at = time.time()
             self.running_app_id = ""
             self.running_app_name = ""
             self._pairing = None
@@ -274,6 +292,8 @@ class GuideBridge:
                 "can_cancel": self._phase == "running",
                 "running_app_id": self.running_app_id,
                 "running_app_name": self.running_app_name,
+                "outcome_seq": self._outcome_seq,
+                "outcome_at": self._outcome_at,
                 **self._extra(),
             }
 
@@ -289,6 +309,9 @@ class GuideBridge:
                 "account": {},
                 "device": default_device,
                 "ui_tab": "installed",
+                "installer_version": _disk_version(),
+                "remember_passphrase": False,
+                "reconcile": {"status": "idle", "at": 0, "message": ""},
             }
         try:
             extra = self.extra_provider() or {}
@@ -302,6 +325,12 @@ class GuideBridge:
             "ui_tab": extra.get("ui_tab")
             if extra.get("ui_tab") in ("pending", "installed")
             else "installed",
+            # 实时刷新：页面盯版本号，更新完成自动刷到新版
+            "installer_version": str(extra.get("installer_version") or "")
+            or _disk_version(),
+            "remember_passphrase": extra.get("remember_passphrase") is True,
+            "reconcile": extra.get("reconcile") or
+            {"status": "idle", "at": 0, "message": ""},
         }
 
     # ---------- 编排回调 ----------
@@ -548,6 +577,7 @@ class GuideServer:
         log_provider: LogProvider | None = None,
         port: int = 0,
         app_service: Any = None,
+        update_checker: Callable[[], Any] | None = None,
     ):
         if mode not in ("install", "refresh"):
             raise ValueError(f"未知模式：{mode}")
@@ -581,6 +611,9 @@ class GuideServer:
         self._page_template = (
             Path(__file__).with_name("page.html").read_text(encoding="utf-8")
         )
+        self._template_version = _disk_version()
+        self.update_checker = update_checker
+        self._update_thread: threading.Thread | None = None
 
     # ---------- 生命周期 ----------
 
@@ -601,7 +634,26 @@ class GuideServer:
             target=self._serve_loop, name="seal-guide-server", daemon=True
         )
         self._thread.start()
+        if self.update_checker is not None:
+            self._update_thread = threading.Thread(
+                target=self._update_loop, name="seal-self-update",
+                daemon=True)
+            self._update_thread.start()
         return self
+
+    def _update_loop(self) -> None:
+        # 页面开着时后台查新版；更新完成磁盘版本变化，
+        # 快照版本号随之变化，页面自动刷新到新版。
+        if self._shutdown.wait(20):
+            return
+        while not self._shutdown.is_set():
+            if self.bridge._phase != "running":
+                try:
+                    self.update_checker()
+                except Exception:
+                    pass
+            if self._shutdown.wait(120):
+                return
 
     def stop(self) -> None:
         self._shutdown.set()
@@ -717,6 +769,15 @@ class GuideServer:
             return _matches(token, self._csrf_digest)
 
     def _page_html(self) -> tuple[str, str]:
+        # 自更新换了磁盘文件：重读模板，刷新即新版页面。
+        version = _disk_version()
+        if version != self._template_version:
+            try:
+                self._page_template = Path(__file__).with_name(
+                    "page.html").read_text(encoding="utf-8")
+                self._template_version = version
+            except OSError:
+                pass
         nonce = secrets.token_urlsafe(16)
         html = (
             self._page_template.replace("__CSP_NONCE__", nonce)
@@ -862,6 +923,21 @@ class GuideServer:
                 return 400, {"ok": False, "error": "页签无效"}
             self.app_service.set_ui_tab(tab)
             return 200, {"ok": True}
+        if action == "set_remember_passphrase":
+            enabled = payload.get("enabled")
+            if not isinstance(enabled, bool) or self.app_service is None:
+                return 400, {"ok": False, "error": "开关无效"}
+            if not self.app_service.set_remember_passphrase(enabled):
+                return 409, {"ok": False,
+                             "error": "当前口令不可用，重新运行 seal 后再开"}
+            return 200, {"ok": True}
+        if action == "refresh_list":
+            if self.app_service is None:
+                return 400, {"ok": False, "error": "应用列表未就绪"}
+            self.app_service.reconcile_installed_async(force=True)
+            return 200, {"ok": True,
+                         "reconcile": dict(
+                             self.app_service._reconcile_state)}
         if action == "start":
             mode = payload.get("mode") or self.bridge.mode
             if not isinstance(mode, str) or not self._start_run(mode):
@@ -1451,6 +1527,7 @@ def serve(
     log_provider: LogProvider | None = None,
     port: int = 0,
     app_service: Any = None,
+    update_checker: Callable[[], Any] | None = None,
 ) -> int:
     """启动页面并阻塞到用户点退出/完成；返回进程退出码语义。
 
@@ -1459,7 +1536,7 @@ def serve(
     """
     guide = GuideServer(
         runner, mode, log_provider=log_provider, port=port,
-        app_service=app_service,
+        app_service=app_service, update_checker=update_checker,
     )
     guide.start()
     try:
@@ -1511,6 +1588,7 @@ class AppService:
         self._reconciling = False
         self._reconcile_at = 0.0
         self._reconcile_opened = False  # 页面首开主动对账一次
+        self._reconcile_state = {"status": "idle", "at": 0, "message": ""}
         # 证书到期补记：旧数据登记没记时后台用已保存会话向门户补，
         # 不等下次登录；单飞+节流，签名运行中不抢会话。
         self.cert_meta_probe = None  # 测试可注入；None 用编排层
@@ -1577,21 +1655,41 @@ class AppService:
             self._reconciling = True
             self._reconcile_at = _time.monotonic()
 
+        self._reconcile_state = {"status": "checking", "at": 0,
+                                 "message": ""}
+
         def work():
+            import time as _t
+
             try:
                 ids = self._device_bundle_ids()
                 if ids is None:
+                    self._reconcile_state = {
+                        "status": "no_pairing", "at": int(_t.time()),
+                        "message": "未配对，版本未核对"}
                     self._reconcile_log("reconcile: no pairing record")
                 else:
                     removed = self.registry.reconcile_installed(ids)
+                    versions = {
+                        r.signed_id: r.installed_version
+                        for r in self.registry.records() if r.installed}
+                    self._reconcile_state = {
+                        "status": "ok", "at": int(_t.time()),
+                        "message": ""}
                     self._reconcile_log(
                         "reconcile: device lists %d apps, "
-                        "removed %d records" % (len(ids), len(removed)))
+                        "removed %d records, versions %s"
+                        % (len(ids), len(removed), versions))
             except Exception as exc:
-                # 隧道未连/查不到：不误删，下次轮询再试；
-                # 原因写诊断日志，不再静默吞掉无从排查。
+                # 4G 无 Wi-Fi/隧道未连：明确状态给页面，版本
+                # 保持登记值并标注未核对；不误删，轮询再试。
+                self._reconcile_state = {
+                    "status": "unreachable", "at": int(_t.time()),
+                    "message": "未连接 Wi-Fi 或回环隧道，"
+                               "已安装版本未核对"}
                 self._reconcile_log(
-                    "reconcile failed: %s" % (exc,))
+                    "reconcile failed: %s: %s"
+                    % (type(exc).__name__, exc))
             finally:
                 with self._reconcile_lock:
                     self._reconciling = False
@@ -1963,6 +2061,19 @@ class AppService:
             memory_known=True,
         )
 
+    def set_remember_passphrase(self, enabled: bool) -> bool:
+        from . import remember
+
+        state_dir = self.config.state_dir
+        if not enabled:
+            remember.clear(state_dir)
+            return True
+        passphrase = getattr(self.vault, "passphrase", None)
+        if not passphrase:
+            return False
+        remember.save(state_dir, passphrase)
+        return True
+
     def snapshot_extra(self) -> dict:
         self.accounts.reload()
         current = self.accounts.current() or {}
@@ -2023,9 +2134,15 @@ class AppService:
             (a for a in accounts_snapshot if a["email"] == email), {}
         )
         device = self._device_snapshot(ios_version)
+        from . import remember as _remember
+
         return {
             "apps": apps_snapshot,
             "ui_tab": self._ui_tab,
+            "installer_version": _disk_version(),
+            "remember_passphrase": _remember.is_remembered(
+                self.config.state_dir),
+            "reconcile": dict(self._reconcile_state),
             "device": device,
             "account": {
                 "ios_version": ios_version,
@@ -2193,6 +2310,16 @@ def install_page(
         )
 
     state_dir = getattr(config, "state_dir", None)
+
+    def update_checker() -> Any:
+        from .selfupdate import check_and_update
+
+        return check_and_update(
+            tuple(getattr(config, "manifest_urls", ()) or ()),
+            getattr(config, "release_public_key", None),
+            int(getattr(config, "min_manifest_sequence", 0) or 0),
+        )
+
     return serve(
         runner,
         mode,
@@ -2201,4 +2328,5 @@ def install_page(
         log_provider=lambda: default_log_lines(state_dir),
         port=port,
         app_service=app_service,
+        update_checker=update_checker,
     )

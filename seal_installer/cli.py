@@ -78,6 +78,15 @@ def _open_vault(state_dir: Path) -> Vault | None:
     vault_path = state_dir / "vault.json"
     try:
         if vault_path.exists():
+            from . import remember
+
+            saved = remember.load(state_dir)
+            if saved:
+                try:
+                    return Vault.unlock(vault_path, saved)
+                except VaultError:
+                    remember.clear(state_dir)
+                    print("记住的口令已失效，请重新输入。")
             passphrase = _read_secret("保险库口令：")
             if not passphrase:
                 print("已取消。")
@@ -238,6 +247,8 @@ def _run_installer(mode: str, use_page: bool | None = None) -> int:
 
 
 def _cmd_install(args: argparse.Namespace) -> int:
+    if not args.dry_run and not args.terminal and _self_update():
+        _restart_after_update()
     if args.dry_run:
         print(render(run_doctor(offline=args.offline)))
         print()
@@ -262,9 +273,56 @@ def _cmd_log(args: argparse.Namespace) -> int:
     return 0
 
 
+def _self_update() -> bool:
+    """查新版并更新；返回是否已更新（需重启进程加载新代码）。
+
+    无网/失败/已是最新都不阻塞，照常用当前版打开。
+    """
+    if os.environ.get("SEAL_SKIP_UPDATE"):
+        return False
+    config = _installer_config()
+    from .selfupdate import check_and_update
+
+    result = check_and_update(
+        config.manifest_urls, config.release_public_key,
+        config.min_manifest_sequence,
+    )
+    if result.status == "updated":
+        print(result.message)
+        return True
+    if result.status in ("unavailable", "failed") and result.message:
+        print(result.message)
+    _self_update.last_status = result.status
+    return False
+
+
+def _restart_after_update() -> None:
+    """更新后以新代码重启并打开页面；exec 失败则当前版继续。"""
+    os.environ["SEAL_SKIP_UPDATE"] = "1"
+    launcher = Path.home() / "Documents" / "bin" / "seal"
+    argv = [sys.executable, str(launcher), "install"] \
+        if launcher.is_file() else [sys.executable, "-m", "seal_installer.cli", "install"]
+    try:
+        sys.stdout.flush()
+        os.execv(sys.executable, argv)
+    except OSError:
+        pass
+
+
 def _cmd_update(_args: argparse.Namespace) -> int:
-    print("安装器更新需要签名清单，正在接入中。")
-    return 2
+    if _self_update():
+        _restart_after_update()
+        return 0
+    if getattr(_self_update, "last_status", "") == "current":
+        print(f"已是最新版 {__version__}。")
+    return 0
+
+
+def _cmd_open(_args: argparse.Namespace) -> int:
+    """只输 seal：查新版 → 有新版更新后打开；否则当前版打开。"""
+    if _self_update():
+        _restart_after_update()
+    return _run_installer("install")
 
 
 def _cmd_version(_args: argparse.Namespace) -> int:
@@ -312,8 +370,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     if not hasattr(args, "func"):
-        parser.print_help()
-        return 0
+        return _cmd_open(args)
     return args.func(args)
 
 

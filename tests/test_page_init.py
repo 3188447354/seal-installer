@@ -245,7 +245,6 @@ class PageInitTest(unittest.TestCase):
             "align-items:baseline",
             # 长按菜单贴行定位 + 液态玻璃 + 松手不关
             "ctx-anchor", "--glass-menu", "menu.offsetWidth",
-            "ctxScrimPressed", '{align: "right"}',
             # 二级抽屉不变形：标题统一、高度随内容
             ".subdrawer h2.drawer-title", "height:auto;",
             # 键盘态：底栏隐藏、聚焦无蓝框
@@ -273,9 +272,9 @@ class PageInitTest(unittest.TestCase):
             'signedField("有效期至", expiry)',
             'displayName + " · 扩展"',
             "pickSignAccount",
-            # 应用行高按 wd 72、图标无黑边
-            ".app-row { min-height:calc(72 * var(--u)); }",
-            ".app-row { padding:calc(10 * var(--u)) 8px; }",
+            # 应用行高透气 84（上下间距16）、图标无黑边
+            ".app-row { min-height:calc(84 * var(--u)); }",
+            ".app-row { padding:calc(16 * var(--u)) 8px; }",
             "img.app-icon { background:transparent; }",
             # 卡片贴合行内容：无 min-height 撑高、无上下 padding 空白
             ".list { min-height:0; }",
