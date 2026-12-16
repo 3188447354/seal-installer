@@ -922,6 +922,28 @@ class VendorCore:
         except Exception as exc:
             _log("login: capture team failed: %s" % _redact_text(str(exc)))
 
+    def refresh_cert_meta(self, config: Any, vault: Any,
+                          email: str) -> bool:
+        """旧数据证书到期没记录时，用已保存会话向门户补记证书
+        名/到期并存证书本体；不走密码登录、不打扰用户。
+        会话失效/无证书返回 False，页面如实显示未获取。"""
+        email = accounts_mod.normalize_email(email)
+        if not email:
+            return False
+        ctx = Context(config=config, callbacks=Callbacks(), vault=vault,
+                      mode="login", target_email=email)
+        ctx.accounts = accounts_mod.AccountRegistry(vault)
+        try:
+            with self._guard(ctx):
+                if not self._resume_session(ctx):
+                    return False
+                self._capture_team(ctx)
+        except Exception as exc:
+            _log("cert meta refresh failed: %s" % _redact_text(str(exc)))
+            return False
+        account = ctx.accounts.get(email) or {}
+        return bool(account.get("cert_expires"))
+
     @staticmethod
     def _cert_name_expires(cert_der: bytes) -> tuple[str, int]:
         """证书本体 → (CN 名字, 到期 epoch)；解析不到 ("", 0)。"""
@@ -985,6 +1007,11 @@ class VendorCore:
                         matched = False
                 if not matched:
                     continue
+                # 证书本体存保险库：之后页面本地解析到期，不靠登记
+                try:
+                    ctx.vault.set(accounts_mod.cert_entry(email), content)
+                except Exception:
+                    pass
                 name, expires = self._cert_name_expires(content)
                 meta["cert_name"] = name or str(
                     entry.get("machineName") or entry.get("name") or ""
@@ -1384,6 +1411,11 @@ class VendorCore:
                     "portal", f"向 Apple 注册这台设备失败：{_redact_text(str(exc))}"
                 ) from exc
             ctx.cert = self._certificate(ctx, portal, team_id)
+            try:
+                ctx.vault.set(
+                    accounts_mod.cert_entry(ctx.email), ctx.cert.der)
+            except Exception:
+                pass
             cert_name, cert_expires = self._cert_name_expires(ctx.cert.der)
             self._registry(ctx).update_meta(
                 ctx.email,

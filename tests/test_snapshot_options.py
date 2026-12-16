@@ -17,7 +17,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from seal_installer import seal_package
-from seal_installer.accounts import AccountRegistry, key_entry
+from seal_installer.accounts import AccountRegistry, cert_entry, key_entry
 from seal_installer.apps import (
     AppRegistry,
     inspect_package_details,
@@ -242,6 +242,66 @@ class AccountSnapshotTest(unittest.TestCase):
                 2027, 1, 1, tzinfo=datetime.timezone.utc).timestamp()))
         self.assertEqual(account["appid_used"], 3)
         self.assertEqual(registry.public()[0]["can_sign"], 7)
+        # 证书本体存保险库，之后本地解析
+        self.assertEqual(vault.get(cert_entry("a@example.com")), cert_der)
+
+    def test_cert_expires_from_local_cert_old_data(self):
+        # 旧数据：登记没记到期，本机证书本体在保险库 → 直接显示
+        _key, cert_der = make_cert()
+        vault = FakeVault()
+        registry = AccountRegistry(vault)
+        registry.upsert("a@example.com", team_id=TEAM)
+        vault.set(key_entry("a@example.com"), b"key")
+        vault.set(cert_entry("a@example.com"), cert_der)
+        public = registry.public()[0]
+        self.assertEqual(
+            public["cert_expires"],
+            int(datetime.datetime(
+                2027, 1, 1, tzinfo=datetime.timezone.utc).timestamp()))
+        self.assertEqual(
+            public["cert_name"], f"Apple Development: t ({TEAM})")
+        # 回写登记
+        self.assertEqual(
+            registry.get("a@example.com")["cert_expires"],
+            public["cert_expires"])
+
+    def test_cert_meta_background_backfill_and_tab_persist(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = FakeVault()
+            service = service_with_probe(tmp, vault)
+            service.accounts.upsert("a@example.com", team_id=TEAM)
+            vault.set(key_entry("a@example.com"), b"key")
+            from seal_installer.accounts import session_entry
+
+            vault.set(session_entry("a@example.com"), b"session")
+            calls = []
+
+            def probe(email):
+                calls.append(email)
+                service.accounts.update_meta(
+                    email, cert_name="Cert A", cert_expires=1893456000)
+
+            service.cert_meta_probe = probe
+            extra = service.snapshot_extra()
+            deadline = time.time() + 5
+            while not calls and time.time() < deadline:
+                time.sleep(0.02)
+            self.assertEqual(calls, ["a@example.com"])
+            deadline = time.time() + 5
+            while time.time() < deadline:
+                if service.snapshot_extra()["account"]["cert_expires"]:
+                    break
+                time.sleep(0.02)
+            self.assertEqual(
+                service.snapshot_extra()["account"]["cert_expires"],
+                1893456000)
+            # 页签持久化：首次默认已安装，改后重建服务仍停在待安装
+            self.assertEqual(extra["ui_tab"], "installed")
+            service.set_ui_tab("pending")
+            service2 = service_with_probe(tmp, vault)
+            self.assertEqual(service2.ui_tab(), "pending")
+            self.assertEqual(
+                service2.snapshot_extra()["ui_tab"], "pending")
 
 
 class DeviceSnapshotTest(unittest.TestCase):

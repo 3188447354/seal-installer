@@ -44,6 +44,12 @@ def key_entry(email: str) -> str:
     return secret_store.SIGNING_KEY + ":" + normalize_email(email)
 
 
+def cert_entry(email: str) -> str:
+    """本机证书本体（DER）：门户拿到证书时存保险库，页面直接解析
+    真实到期，不依赖登记表里有没有记 cert_expires。"""
+    return "signing-cert:" + normalize_email(email)
+
+
 class AccountRegistry:
     def __init__(self, vault: Any):
         self.vault = vault
@@ -142,6 +148,21 @@ class AccountRegistry:
     def has_key(self, email: str) -> bool:
         return self.vault.get(key_entry(email)) is not None
 
+    def _cert_meta_from_local(self, email: str) -> tuple[str, int]:
+        """从保险库里的本机证书本体解析 (CN, 到期 epoch)；
+        没存过/解析不到 ("", 0)。"""
+        try:
+            raw = self.vault.get(cert_entry(email))
+            if not raw:
+                return "", 0
+            from .vendor.baristore import der
+
+            info = der.cert_info(bytes(raw))
+            name = der.name_value(info.subject, "2.5.4.3") or ""
+            return name, int(info.not_after or 0)
+        except Exception:
+            return "", 0
+
     @staticmethod
     def _can_sign(account: dict) -> tuple[int | None, int | None]:
         """(appid_used, can_sign)：无记录或记录过期（>7 天）都给 None，
@@ -160,19 +181,37 @@ class AccountRegistry:
         """给页面的账号列表：只有邮箱和状态，不下发会话/私钥/序列号。"""
         current = self.current_email()
         result = []
-        for account in self.accounts():
+        accounts = self.accounts()
+        legacy_key = bool(self.vault.get(secret_store.SIGNING_KEY))
+        for account in accounts:
             email = normalize_email(account["email"])
             cert_expires = account.get("cert_expires")
+            cert_name = str(account.get("cert_name") or "")
+            if not (isinstance(cert_expires, int) and cert_expires > 0):
+                # 登记没记到期（旧数据）：解析本机证书本体，并回写
+                # 登记，之后直接读登记。
+                local_name, local_expires = self._cert_meta_from_local(email)
+                if local_expires > 0:
+                    cert_expires = local_expires
+                    cert_name = cert_name or local_name
+                    self.update_meta(
+                        email, cert_name=cert_name,
+                        cert_expires=local_expires,
+                    )
             appid_used, can_sign = self._can_sign(account)
+            # 旧单账号私钥还没认领时，单账号归属无歧义，算本机密钥
+            key_ready = self.has_key(email) or (
+                legacy_key and len(accounts) == 1)
             result.append({
                 "email": email,
                 "current": email == current,
                 "logged_in": self.has_session(email),
-                "key_ready": self.has_key(email),
+                "key_ready": key_ready,
                 "cert_ready": bool(account.get("cert_serial"))
-                or self.has_key(email),
-                # 真实证书名/到期：门户成功时记录，旧数据 ""/null
-                "cert_name": str(account.get("cert_name") or ""),
+                or key_ready
+                or bool(self.vault.get(cert_entry(email))),
+                # 真实证书名/到期：登记记录或本机证书本体解析
+                "cert_name": cert_name,
                 "cert_expires": (
                     int(cert_expires)
                     if isinstance(cert_expires, int) and cert_expires > 0
@@ -263,7 +302,8 @@ class AccountRegistry:
             a for a in data["accounts"]
             if normalize_email(a.get("email")) != email
         ]
-        for entry in (session_entry(email), route_entry(email), key_entry(email)):
+        for entry in (session_entry(email), route_entry(email),
+                      key_entry(email), cert_entry(email)):
             self.vault.delete(entry)
         if normalize_email(data.get("current")) == email:
             data["current"] = (

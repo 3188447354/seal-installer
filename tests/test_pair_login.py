@@ -482,7 +482,9 @@ class WebEntryTest(unittest.TestCase):
             # 检查按钮并入管理组，结果只显示一句
             "检查设备连接", "正在检查设备连接…", "check-detail",
             "重新配对", "重新导入配对文件", "导出配对文件",
-            "保存到文件 App", "复制配对文件内容", "直接下载文件",
+            # 导出弹窗只留保存与取消；全部弹窗统一液态玻璃原生 alert
+            "保存到文件 App", "--glass-alert", "border-radius:26px",
+            "sys-alert-btns.stacked", "specs.length > 2",
             "hero-card", "pair-progress", "wd-action outline",
             "border-radius:12px",
         ):
@@ -493,6 +495,9 @@ class WebEntryTest(unittest.TestCase):
                      # doctor 技术明细不上页面：无诊断卡/逐项行
                      "设备连接诊断", "check-card", "check-lines",
                      "check-line", "diag-head",
+                     # 导出弹窗删复制/下载与推荐句
+                     "复制配对文件内容", "直接下载文件",
+                     "推荐「保存到文件 App」",
                      "不能直接配对，请导入配对文件"):
             self.assertNotIn(gone, page)
 

@@ -50,7 +50,7 @@ ALLOWED_ACTIONS = frozenset({
     "start", "answer", "cancel", "quit",
     "install_app", "refresh_app", "refresh_all", "delete_app",
     "pair_only", "login_only", "check_connection",
-    "select_account", "delete_account",
+    "select_account", "delete_account", "set_tab",
 })
 RUN_MODES = ("install", "refresh", "pair", "login", "check")
 COOKIE_NAME = "seal_session"
@@ -551,6 +551,11 @@ class GuideServer:
         self.bridge = GuideBridge(mode)
         if app_service is not None:
             self.bridge.extra_provider = app_service.snapshot_extra
+            # 证书后台补记避开正在跑的签名/登录流程。
+            # 直读 _phase：snapshot 持 bridge 锁调 extra_provider，
+            # 再走 phase 属性抢同一把锁会死锁。
+            app_service.busy_provider = (
+                lambda: self.bridge._phase == "running")
         self.log_provider = log_provider or (lambda: default_log_lines())
         self._requested_port = port
         self.port = port
@@ -845,6 +850,13 @@ class GuideServer:
         action = payload.get("action")
         if action not in ALLOWED_ACTIONS:
             return 400, {"ok": False, "error": "未知动作"}
+        if action == "set_tab":
+            tab = payload.get("tab")
+            if tab not in ("pending", "installed") or \
+                    self.app_service is None:
+                return 400, {"ok": False, "error": "页签无效"}
+            self.app_service.set_ui_tab(tab)
+            return 200, {"ok": True}
         if action == "start":
             mode = payload.get("mode") or self.bridge.mode
             if not isinstance(mode, str) or not self._start_run(mode):
@@ -1493,6 +1505,15 @@ class AppService:
         self._reconcile_lock = threading.Lock()
         self._reconciling = False
         self._reconcile_at = 0.0
+        # 证书到期补记：旧数据登记没记时后台用已保存会话向门户补，
+        # 不等下次登录；单飞+节流，签名运行中不抢会话。
+        self.cert_meta_probe = None  # 测试可注入；None 用编排层
+        self.busy_provider = None
+        self._cert_meta_lock = threading.Lock()
+        self._cert_meta_running = False
+        self._cert_meta_at = 0.0
+        # 页签选择持久化：页面重载/切底栏/重跑都停在上次页签
+        self._ui_tab = self._load_ui_tab()
 
     def _device_bundle_ids(self):
         """设备完整已装 Bundle ID 集合；查不到返回 None（不误删）。"""
@@ -1547,6 +1568,83 @@ class AppService:
 
         threading.Thread(
             target=work, name="seal-reconcile", daemon=True).start()
+
+    # -- 页签持久化 -------------------------------------------------------
+
+    def _ui_state_path(self) -> Path:
+        return Path(self.config.state_dir) / "ui-state.json"
+
+    def _load_ui_tab(self) -> str:
+        try:
+            data = json.loads(
+                self._ui_state_path().read_text(encoding="utf-8"))
+            if data.get("tab") in ("pending", "installed"):
+                return str(data["tab"])
+        except Exception:
+            pass
+        return "installed"  # 首次默认已安装
+
+    def ui_tab(self) -> str:
+        return self._ui_tab
+
+    def set_ui_tab(self, tab: str) -> None:
+        if tab not in ("pending", "installed"):
+            return
+        self._ui_tab = tab
+        try:
+            path = self._ui_state_path()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps({"tab": tab}), encoding="utf-8")
+            tmp.replace(path)
+        except Exception:
+            pass
+
+    # -- 证书到期补记 -----------------------------------------------------
+
+    def _refresh_cert_meta_async(self) -> None:
+        """有证书（私钥在）但到期没记录的账号，后台补记。
+        没证书/没会话不补，页面显示未获取。"""
+        if self.busy_provider is not None and self.busy_provider():
+            return
+        # 证书到期没记录，或可签名配额没查过/已过期（can_sign 为
+        # None）：后台用已保存会话查门户（证书列表+App ID 列表）
+        # 真实补记，缓存后页面显示真数；查不到保持 — 不显示假数。
+        missing = [
+            a["email"] for a in self.accounts.public()
+            if a.get("logged_in") and (
+                (not a.get("cert_expires") and a.get("key_ready"))
+                or a.get("can_sign") is None
+            )
+        ]
+        if not missing:
+            return
+        with self._cert_meta_lock:
+            if self._cert_meta_running:
+                return
+            if time.monotonic() - self._cert_meta_at < 60:
+                return
+            self._cert_meta_running = True
+            self._cert_meta_at = time.monotonic()
+
+        def work() -> None:
+            try:
+                for email in missing:
+                    if self.cert_meta_probe is not None:
+                        self.cert_meta_probe(email)
+                    else:
+                        from .orchestration import VendorCore
+
+                        VendorCore().refresh_cert_meta(
+                            self.config, self.vault, email)
+            except Exception:
+                pass
+            finally:
+                with self._cert_meta_lock:
+                    self._cert_meta_running = False
+
+        threading.Thread(
+            target=work, name="seal-cert-meta", daemon=True).start()
 
     def _installer_record(self) -> dict:
         from . import secret_store
@@ -1687,12 +1785,15 @@ class AppService:
                 )
 
     def _accounts_snapshot(self, apps_snapshot: dict) -> list[dict]:
+        result = self.accounts.public()
         counts: dict[str, int] = {}
         for item in apps_snapshot.get("installed", []):
             owner = str(item.get("signing_email") or "").lower()
+            if not owner and len(result) == 1:
+                # 旧登记没记签名账号：只有一个账号时归属无歧义
+                owner = result[0]["email"].lower()
             if owner:
                 counts[owner] = counts.get(owner, 0) + 1
-        result = self.accounts.public()
         for item in result:
             item["signed_count"] = counts.get(item["email"].lower(), 0)
         return result
@@ -1832,6 +1933,7 @@ class AppService:
 
         self._backfill_seal_details()
         self.reconcile_installed_async()
+        self._refresh_cert_meta_async()
         apps_snapshot = self.registry.snapshot()
         # 签名抽屉预填：默认原 ID 追加当前选中账号 TeamID（Seal 即
         # com.mjorb.seal.<TeamID>），切换账号默认随之变化；同一账号
@@ -1873,6 +1975,7 @@ class AppService:
         device = self._device_snapshot(ios_version)
         return {
             "apps": apps_snapshot,
+            "ui_tab": self._ui_tab,
             "device": device,
             "account": {
                 "ios_version": ios_version,
@@ -1881,9 +1984,10 @@ class AppService:
                 "logged_in": bool(email)
                 and self.accounts.has_session(email),
                 "email": email,
-                "key_ready": bool(email) and self.accounts.has_key(email),
-                "cert_ready": bool(current.get("cert_serial"))
-                or (bool(email) and self.accounts.has_key(email)),
+                # 与 accounts[] 当前项同口径，避免账号可用但证书行
+                # 显示未获取
+                "key_ready": bool(current_public.get("key_ready")),
+                "cert_ready": bool(current_public.get("cert_ready")),
                 # 当前账号的证书/名额（与 accounts[] 每项同口径）
                 "cert_name": current_public.get("cert_name", ""),
                 "cert_expires": current_public.get("cert_expires"),

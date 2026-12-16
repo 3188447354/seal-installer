@@ -2,7 +2,7 @@
 <html lang="zh-Hans">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=overlays-content">
 <meta name="seal-csrf" content="__CSRF_TOKEN__">
 <meta name="seal-mode" content="__MODE__">
 <title>Seal</title>
@@ -26,6 +26,7 @@
     --u:clamp(.94px,calc(100vw / 390),1.08px);
     --pad-x:clamp(16px,5.2vw,22px);
     --glass-bg:rgba(252,252,254,.62);
+    --glass-alert:rgba(250,250,252,.74);
     --glass-drawer:rgba(246,248,251,.74);
     --glass-hi:rgba(255,255,255,.75);
     --glass-edge:rgba(255,255,255,.55);
@@ -44,6 +45,7 @@
       --card-shadow:0 1px 2px rgba(0,0,0,.35),0 12px 30px rgba(0,0,0,.32);
       --press:rgba(10,132,255,.18);
       --glass-bg:rgba(38,42,54,.58);
+      --glass-alert:rgba(46,49,62,.70);
       --glass-drawer:rgba(17,20,29,.76);
       --glass-hi:rgba(255,255,255,.22);
       --glass-edge:rgba(255,255,255,.16);
@@ -1227,9 +1229,40 @@
 
   /* 菜单/弹窗在二级抽屉之上，尺寸钳制在安全区内 */
   .sys-scrim { z-index:60; }
-  .sys-alert { z-index:61; width:min(300px,calc(100vw - 48px));
+  /* 全部系统弹窗统一：液态玻璃 iOS 原生 alert 形态。
+     宽 280、大圆角、毛玻璃+高光描边；标题 17 semibold、
+     说明 13 次要色；按钮区发丝分隔线，取消左常规字重、
+     默认右 semibold、破坏性红；两钮横排等分不换行，
+     三钮以上纵排（iOS 原生布局）。 */
+  .sys-alert { z-index:61; width:min(280px,calc(100vw - 64px));
     max-height:calc(var(--visual-height) - var(--safe-top) - var(--safe-bottom) - 32px);
-    overflow-y:auto; }
+    overflow-y:auto; border-radius:26px;
+    background:var(--glass-alert);
+    backdrop-filter:blur(34px) saturate(200%) brightness(1.07);
+    -webkit-backdrop-filter:blur(34px) saturate(200%) brightness(1.07);
+    border:.5px solid var(--glass-edge);
+    box-shadow:
+      inset 0 1px 0 var(--glass-hi),
+      inset 0 -1px 0 var(--glass-shade),
+      inset 1px 0 0 rgba(255,255,255,.10),
+      0 24px 64px rgba(0,0,0,.30); }
+  .sys-alert-text { padding:22px 20px 18px; }
+  .sys-alert-title { font-size:17px; font-weight:600;
+    line-height:1.35; letter-spacing:-.01em; }
+  .sys-alert-msg { font-size:13px; line-height:1.5; margin-top:7px;
+    color:var(--muted); }
+  .sys-alert-btns { border-top:.5px solid var(--line); }
+  .sys-alert-btns button {
+    flex:1 1 0; min-width:0; min-height:50px; padding:12px 8px;
+    font-size:17px; font-weight:400; letter-spacing:-.01em;
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .sys-alert-btns button + button { border-left:.5px solid var(--line); }
+  .sys-alert-btns button.cancel { font-weight:400; }
+  .sys-alert-btns button.default { font-weight:600; }
+  .sys-alert-btns button.destructive { color:var(--bad); font-weight:400; }
+  .sys-alert-btns.stacked { flex-direction:column; }
+  .sys-alert-btns.stacked button + button {
+    border-left:none; border-top:.5px solid var(--line); }
   .ctx-menu { z-index:62; width:min(264px,calc(100vw - 24px));
     max-height:calc(var(--visual-height) - 24px); overflow-y:auto;
     overscroll-behavior:contain; }
@@ -1467,6 +1500,51 @@
   }
   body.keyboard-open.overlay-locked { padding-bottom:0; }
 
+
+  /* ===== 客户端一比一（wd 数值）=====
+     背景纯白（MJ 客户端截图；wd SealBackdrop 浅色
+     rgb(246,248,251)，客户端已改纯白，以截图为准），
+     深色按 wd rgb(9,12,19)。
+     卡片 sealSurface 白 + hairline*0.58 描边 0.8
+     （GlassSurface sealContentCard），圆角 standard 18 /
+     appList 20（SealLayout）。 */
+  :root { --bg:#ffffff; --card:#ffffff;
+    --card-line:rgba(0,0,0,.07); --tab-sel:#e9e9ee;
+    --glass-drawer:rgba(255,255,255,.74); }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:rgb(9,12,19); --card:rgba(23,27,37,.96);
+      --card-line:rgba(255,255,255,.08); --tab-sel:#2c3444;
+      --glass-drawer:rgba(17,20,29,.76); }
+  }
+  .group, .cert-card, .meta-card, .account-card, .card,
+  .hero-card, .device-card {
+    background:var(--card); border:0.8px solid var(--card-line);
+    border-radius:18px; box-shadow:none; }
+  .app-card { background:var(--card);
+    border:0.8px solid var(--card-line); border-radius:20px;
+    box-shadow:none; }
+  /* 我的页：页边距 20、分区距 22、组标题 14 semibold 左缩 8、
+     标题与卡距 8（SettingsRootView settingsList/Section） */
+  #view-me { padding-left:20px; padding-right:20px; }
+  .group-label { font-size:14px; font-weight:600;
+    margin:22px 0 8px 8px; }
+  /* 行：minHeight 56、图标 18 宽 34、间距 16、标题/值
+     16 medium、分隔线左缩 50、卡内横距 16 */
+  .group { padding-left:16px; padding-right:16px; }
+  .group-row { min-height:56px; padding-top:0; padding-bottom:0;
+    gap:16px; font-size:16px; font-weight:500; }
+  .group-row .ic { width:34px; }
+  .group-row .val { font-size:16px; font-weight:500; }
+  .group-row::after { left:50px; right:0; }
+  /* 账号行：minHeight 62、分隔线左缩 52（CertificatesRootView），
+     去勾选后次行不再缩进 */
+  .account-row { min-height:62px; }
+  .account-line + .account-line { padding-left:0; }
+  /* 底栏选中灰胶囊 */
+  #tab-capsule { background:var(--tab-sel); }
+  #quit-button { background:var(--card);
+    border:0.8px solid var(--card-line); border-radius:18px;
+    margin-top:22px; }
 </style>
 </head>
 <body>
@@ -1524,9 +1602,9 @@
   <section id="view-me" class="hidden">
     <div class="group-label">签名</div>
     <div class="group">
-      <div class="group-row clickable" id="me-device-row"><span class="ic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M10.5 5h3"/></svg></span><span class="grow">设备配对</span><span class="val" id="me-paired">—</span><span class="row-chev"><svg class="chev-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8.25 4.5 7.5 7.5-7.5 7.5"/></svg></span></div>
-      <div class="group-row clickable" id="me-account-row"><span class="ic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="10" r="3.2"/><path d="M5.6 19.2c1.2-2.6 3.6-4 6.4-4s5.2 1.4 6.4 4"/></svg></span><span class="grow">Apple ID</span><span class="val" id="me-login">—</span><span class="row-chev"><svg class="chev-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8.25 4.5 7.5 7.5-7.5 7.5"/></svg></span></div>
-      <div class="group-row clickable" id="me-cert-row"><span class="ic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="15" height="13" rx="2"/><path d="M6 6V5a2 2 0 0 1 2-2h11a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2h-1"/><circle cx="10.5" cy="10.5" r="2.2"/><path d="M6.2 16.5c.8-1.8 2.4-2.7 4.3-2.7s3.5.9 4.3 2.7"/></svg></span><span class="grow">签名证书</span><span class="val" id="me-cert">—</span><span class="row-chev"><svg class="chev-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8.25 4.5 7.5 7.5-7.5 7.5"/></svg></span></div>
+      <div class="group-row clickable" id="me-device-row"><span class="ic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M10.5 5h3"/></svg></span><span class="grow">设备</span><span class="val" id="me-paired">—</span><span class="row-chev"><svg class="chev-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8.25 4.5 7.5 7.5-7.5 7.5"/></svg></span></div>
+      <div class="group-row clickable" id="me-account-row"><span class="ic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="10" r="3.2"/><path d="M5.6 19.2c1.2-2.6 3.6-4 6.4-4s5.2 1.4 6.4 4"/></svg></span><span class="grow">Apple ID</span><span class="row-chev"><svg class="chev-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8.25 4.5 7.5 7.5-7.5 7.5"/></svg></span></div>
+      <div class="group-row clickable" id="me-cert-row"><span class="ic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="15" height="13" rx="2"/><path d="M6 6V5a2 2 0 0 1 2-2h11a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2h-1"/><circle cx="10.5" cy="10.5" r="2.2"/><path d="M6.2 16.5c.8-1.8 2.4-2.7 4.3-2.7s3.5.9 4.3 2.7"/></svg></span><span class="grow">签名证书</span><span class="row-chev"><svg class="chev-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8.25 4.5 7.5 7.5-7.5 7.5"/></svg></span></div>
     </div>
     <div class="group-label">诊断</div>
     <div class="group">
@@ -1596,13 +1674,21 @@
         <h2>Apple ID</h2>
         <p>用于个人IPA 签名，密码不保存</p>
       </div>
-      <div class="add-form">
-        <input type="text" id="login-email" placeholder="邮箱或手机号" enterkeyhint="next"
-          autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
-        <input type="password" id="login-password" placeholder="密码" enterkeyhint="go"
-          autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
-      </div>
-      <button class="big" id="login-button" type="button">添加账号</button>
+      <!-- form + username/current-password 触发 iOS 钥匙串自动填充，
+           可用手机存过的账号密码直接登录（a-Shell WebView 是否
+           弹出填充由系统决定，属性齐全） -->
+      <form class="add-form" id="login-form" method="post" action="#">
+        <input type="text" id="login-email" name="username"
+          placeholder="邮箱或手机号" enterkeyhint="next"
+          autocomplete="username" inputmode="email"
+          autocapitalize="off" autocorrect="off" spellcheck="false">
+        <input type="password" id="login-password" name="password"
+          placeholder="密码" enterkeyhint="go"
+          autocomplete="current-password"
+          autocapitalize="off" autocorrect="off" spellcheck="false">
+      </form>
+      <button class="big" id="login-button" type="submit"
+        form="login-form">添加账号</button>
     </div>
     <div class="verify-stack hidden" id="verify-stack"></div>
   </section>
@@ -1678,7 +1764,18 @@ const $ = (id) => document.getElementById(id);
 /* 快照字段防御：旧数据/后端少字段时按空数组处理，不许整页崩 */
 const asArray = (v) => Array.isArray(v) ? v : [];
 let view = "apps";          // apps / me / device / account
-let tab = "installed";      // wd 行为：默认落在已安装，空列表不自动切
+/* 页签选择保持：首次默认已安装；之后停在上次页签。
+   localStorage 管同端口重载，服务端 ui_tab 管换端口重跑，
+   首个快照到达时以服务端为准（用户已切过则不覆盖）。 */
+let tab = "installed";
+let tabTouched = false;
+let certAccountEmail = "";   // 账号详情看哪个账号（空=当前账号）
+let certReturnView = "me";   // 详情返回去向
+try {
+  const savedTab = window.localStorage &&
+    window.localStorage.getItem("seal-tab");
+  if (savedTab === "pending" || savedTab === "installed") tab = savedTab;
+} catch (e) {}
 let lastState = null;
 let lastQuestionId = "";
 let lastPairCode = "";
@@ -1725,9 +1822,15 @@ const nextFrame = (fn) => {
   else setTimeout(fn, 16);
 };
 
-/* 适配：stable-height 只随方向/窗口变，不随键盘变，抽屉档位不跳；
-   visual-height/keyboard-inset 只供带输入的二级/提问抽屉避键盘。 */
+/* 键盘根治：布局视口固定。a-Shell WebView 键盘弹起可能 resize
+   布局视口（innerHeight 跟着缩），旧逻辑拿 innerHeight 当
+   stable-height，整页被键盘挤走。stable-height 只认同宽度下
+   见过的最大高度（方向/宽度变才重置），键盘只算 inset 遮挡：
+   页面高度锁 stable、底栏滑出、内容靠底部留白独立滚动，
+   布局不压缩。visual-height/keyboard-inset 供输入抽屉避键盘。 */
 let viewportSyncTimer = null;
+let stableHeightPx = 0;
+let stableWidthPx = 0;
 function setRootVar(name, value) {
   const root = document.documentElement;
   if (root && root.style && root.style.setProperty) {
@@ -1736,13 +1839,19 @@ function setRootVar(name, value) {
 }
 function syncViewport(syncPagerToo) {
   const vv = window.visualViewport;
-  const visualHeight = vv && vv.height ? vv.height : window.innerHeight;
+  const innerHeight = window.innerHeight || 0;
+  const innerWidth = window.innerWidth || 0;
+  const visualHeight = vv && vv.height ? vv.height : innerHeight;
   const offsetTop = vv && vv.offsetTop ? vv.offsetTop : 0;
-  const keyboardInset = Math.max(0,
-    Math.round((window.innerHeight || visualHeight) - visualHeight - offsetTop));
-  if (keyboardInset < 80) {
-    setRootVar("--stable-height", Math.round(window.innerHeight || visualHeight) + "px");
+  if (!stableHeightPx || Math.abs(innerWidth - stableWidthPx) > 2) {
+    stableHeightPx = Math.max(innerHeight, visualHeight);
+    stableWidthPx = innerWidth;
+  } else if (innerHeight > stableHeightPx) {
+    stableHeightPx = innerHeight;
   }
+  const keyboardInset = Math.max(0,
+    Math.round(stableHeightPx - visualHeight - offsetTop));
+  setRootVar("--stable-height", Math.round(stableHeightPx) + "px");
   setRootVar("--visual-height", Math.round(visualHeight) + "px");
   setRootVar("--keyboard-inset", keyboardInset + "px");
   if (document.body && document.body.classList) {
@@ -1843,7 +1952,10 @@ function presentNextAlert() {
   $("sys-alert-msg").classList.toggle("hidden", !options.message);
   const btns = $("sys-alert-btns");
   btns.replaceChildren();
-  (options.buttons || [{label: "知道了", role: "default"}]).forEach((spec) => {
+  const specs = options.buttons || [{label: "知道了", role: "default"}];
+  /* iOS 原生布局：两钮横排等分，三钮以上纵排 */
+  btns.classList.toggle("stacked", specs.length > 2);
+  specs.forEach((spec) => {
     const button = el("button", spec.role || "", spec.label);
     button.type = "button";
     button.addEventListener("click", () => {
@@ -2237,7 +2349,19 @@ function syncPager() {
   const inkCls = "tab-ink" + (tab === "installed" ? " right" : "");
   if (ink.className !== inkCls) ink.className = inkCls;
 }
-function setTab(name) {
+function setTab(name, fromServer) {
+  if (name !== "pending" && name !== "installed") return;
+  if (!fromServer) {
+    tabTouched = true;
+    try {
+      if (window.localStorage) {
+        window.localStorage.setItem("seal-tab", name);
+      }
+    } catch (e) {}
+    if (tab !== name && sessionToken) {
+      action({action: "set_tab", tab: name}).catch(() => {});
+    }
+  }
   if (tab === name) { syncPager(); return; }
   tab = name;
   syncPager();  /* 只滑页，不重渲染列表，位置尺寸不动 */
@@ -3739,9 +3863,6 @@ function renderQuestion(question) {
 function renderMe(state) {
   const account = accountOf(state);
   setText($("me-paired"), account.paired ? "已配对" : "未配对");
-  setText($("me-login"),
-    account.email || (account.logged_in ? "已登录" : "未登录"));
-  setText($("me-cert"), account.cert_ready ? "可用" : "未获取");
 }
 
 function setBusyButton(button, busy, label, busyLabel) {
@@ -3917,12 +4038,14 @@ function metaRow(key, val, cls) {
 function renderCert(state) {
   const account = accountOf(state);
   const accounts = asArray(account.accounts);
-  const current = accounts.find((a) => a.current) ||
+  const current = accounts.find((a) => a.email === certAccountEmail) ||
+    accounts.find((a) => a.current) ||
     accounts.find((a) => a.email === account.email) || accounts[0] || {};
   const stack = $("cert-stack");
   const installed = appLists(state).installed.filter(
-    (a) => a && (!a.signing_email || !current.email ||
-      a.signing_email === current.email));
+    (a) => a && (a.signing_email
+      ? a.signing_email === current.email
+      : accounts.length <= 1));
   const sig = JSON.stringify([current,
     installed.map((a) => [a.id, a.name, a.signed_id, a.bundle_id,
       a.icon ? a.icon.length : 0, a.source]),
@@ -3931,30 +4054,17 @@ function renderCert(state) {
   renderCert.sig = sig;
   stack.replaceChildren();
   const card1 = el("div", "cert-card");
+  /* 账号选择只在签名抽屉，详情页不切换 */
   const idRow = metaRow("Apple ID", current.email || account.email || "未登录");
-  idRow.classList.add("clickable");
-  const updown = el("span", "chev-updown");
-  updown.innerHTML = UPDOWN_ICON;
-  idRow.querySelector(".meta-val").appendChild(updown);
-  idRow.addEventListener("click", () => {
-    if (!accounts.length) { openAddAccount(false); return; }
-    showContextMenu(accounts.map((item) => ({
-      label: item.email, checked: !!item.current,
-      onClick: async () => {
-        await action({action: "select_account", email: item.email});
-        poll();
-      }
-    })), idRow);
-  });
   card1.appendChild(idRow);
   card1.appendChild(metaRow("团队 ID",
-    current.team_id || account.team_id || "—", "mono"));
+    current.team_id || "—", "mono"));
   stack.appendChild(card1);
 
   const card2 = el("div", "cert-card");
   const nameRow = el("div", "cert-name-row");
   nameRow.appendChild(el("div", "cert-name",
-    current.cert_name || account.cert_name || "Seal-iPhone"));
+    current.cert_name || "Seal-iPhone"));
   const menuBtn = el("button", "cert-menu-btn");
   menuBtn.innerHTML = ELLIPSIS_ICON;
   menuBtn.type = "button";
@@ -3974,15 +4084,17 @@ function renderCert(state) {
   });
   nameRow.appendChild(menuBtn);
   card2.appendChild(nameRow);
-  const certExpires = current.cert_expires || account.cert_expires;
+  const certExpires = current.cert_expires;
+  const keyReady = !!current.key_ready;
+  /* 有证书显示真实到期（登记/本机证书解析/后台补记）；
+     没有证书才显示未获取。 */
   card2.appendChild(metaRow("证书有效期至",
-    certExpires ? fmtExpiry(certExpires) : "—"));
-  const keyReady = current.key_ready !== undefined
-    ? current.key_ready : account.key_ready;
+    certExpires ? fmtExpiry(certExpires)
+      : (keyReady ? "—" : "未获取")));
   card2.appendChild(metaRow("本机证书密钥",
     keyReady ? "可用" : "不可用", keyReady ? "ok" : "bad"));
   const head = el("div", "cert-apps-head");
-  head.appendChild(el("span", "", "本机已安装 App"));
+  head.appendChild(el("span", "", "该账号签过的应用"));
   head.appendChild(el("span", "n", installed.length + " 个"));
   card2.appendChild(head);
   installed.forEach((app) => {
@@ -4014,10 +4126,6 @@ function renderAccount(state) {
          次行 Team 名（无则「名称未记录」）+ 右已签名/可签名 */
       const row = el("div", "account-row");
       const line1 = el("div", "account-line");
-      const accountCheck = el("span", "account-check");
-      accountCheck.innerHTML = CHECK_ICON;
-      if (!item.current) accountCheck.classList.add("reserve-hidden");
-      line1.appendChild(accountCheck);
       line1.appendChild(el("span", "account-email", item.email));
       const status = el("span",
         "account-status " + (item.logged_in ? "ok" : "go"),
@@ -4031,8 +4139,9 @@ function renderAccount(state) {
         "已签名 " + (item.signed_count || 0) + " · 可签名 " +
         (typeof item.can_sign === "number" ? item.can_sign : "—")));
       row.appendChild(line2);
-      /* wd 长按菜单：复制邮箱 / 重新验证 Apple ID / 删除账号；
-         点行切换当前账号保持（安装器功能） */
+      /* 长按菜单：复制邮箱 / 重新验证 Apple ID / 删除账号；
+         点行进账号详情看签过的应用，不点选切换（选择只在
+         签名抽屉） */
       attachLongPress(row, (x, y) => {
         showContextMenu([
           {label: "复制邮箱", icon: "copy",
@@ -4043,11 +4152,12 @@ function renderAccount(state) {
            onClick: () => confirmDeleteAccount(item)}
         ], row, {touchX: x});
       });
-      row.addEventListener("click", async () => {
-        if (!item.logged_in) { openAddAccount(true, item.email); return; }
-        if (item.current) return;
-        await action({action: "select_account", email: item.email});
-        poll();
+      row.addEventListener("click", () => {
+        certAccountEmail = item.email;
+        certReturnView = "account";
+        renderCert.sig = "";
+        if (lastState) renderCert(lastState);
+        setView("cert");
       });
       list.appendChild(row);
     });
@@ -4069,6 +4179,7 @@ function safeRender(name, fn) {
 function render(state) {
   if (!state) return;
   lastState = state;
+  if (!tabTouched && state.ui_tab) setTab(state.ui_tab, true);
   safeRender("应用列表", () => renderApps(state));
   safeRender("配对", () => renderPairing(state.pairing, state));
   safeRender("提问", () => renderQuestion(state.question));
@@ -4103,7 +4214,7 @@ function render(state) {
     suppressedTaskMode = "";
     if (state.phase === "done" &&
         (state.mode === "install" || state.mode === "refresh")) {
-      tab = "installed";
+      setTab("installed");
     }
   }
   prevPhase = state.phase;
@@ -4203,9 +4314,10 @@ function setView(next) {
   if (next === view) return;
   const subViews = ["device", "account", "addaccount", "cert"];
   const goingBack = (subViews.includes(view) && next === "me") ||
-    (view === "addaccount" && next === "account");
+    (view === "addaccount" && next === "account") ||
+    (view === "cert" && next === "account");
   const goingForward = (view === "me" && subViews.includes(next)) ||
-    (view === "account" && next === "addaccount");
+    (view === "account" && (next === "addaccount" || next === "cert"));
   const views = {
     apps: $("view-apps"), me: $("view-me"),
     device: $("view-device"), account: $("view-account"),
@@ -4264,7 +4376,8 @@ function setView(next) {
       chev.innerHTML = CHEVRON_LEFT;
       left.appendChild(chev);
       left.setAttribute("aria-label", "返回");
-      left.onclick = () => setView("me");
+      left.onclick = () => setView(
+        view === "cert" ? certReturnView : "me");
       setText($("nav-title"),
         view === "device" ? "设备"
         : view === "cert" ? "签名证书" : "Apple ID 证书");
@@ -4283,7 +4396,13 @@ function setView(next) {
 
 $("me-device-row").addEventListener("click", () => setView("device"));
 $("me-account-row").addEventListener("click", () => setView("account"));
-$("me-cert-row").addEventListener("click", () => setView("cert"));
+$("me-cert-row").addEventListener("click", () => {
+  certAccountEmail = "";
+  certReturnView = "me";
+  renderCert.sig = "";
+  if (lastState) renderCert(lastState);
+  setView("cert");
+});
 function startPairing() {
   const paired = !!(lastState && accountOf(lastState).paired);
   openTaskDrawer("pair");
@@ -4331,7 +4450,16 @@ function scrollFieldIntoView(field) {
 }
 ["login-email", "login-password"].forEach((id) => {
   $(id).addEventListener("input", updateLoginButton);
-  $(id).addEventListener("focus", () => scrollFieldIntoView($(id)));
+  /* 钥匙串自动填充不一定触发 input，change/focus 也刷新按钮 */
+  $(id).addEventListener("change", updateLoginButton);
+  $(id).addEventListener("focus", () => {
+    updateLoginButton();
+    scrollFieldIntoView($(id));
+  });
+});
+$("login-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  if (!$("login-button").disabled) $("login-button").click();
 });
 $("login-email").addEventListener("keydown", (event) => {
   if (event.key === "Enter") {
@@ -4356,24 +4484,19 @@ $("login-password").addEventListener("keydown", (event) => {
 });
 updateLoginButton();
 $("export-pairing-row").addEventListener("click", () => {
-  /* wd confirmationDialog「导出设备配对凭据？」；a-Shell 内置浏览器
-     下载常被拦，三条路明示：存文件 App / 复制内容 / 直接下载。 */
+  /* wd confirmationDialog「导出设备配对凭据？」：只留保存与取消，
+     保存直接写文件 App 可见目录（a-Shell 内置浏览器下载常被拦）。 */
   showAlert({
     title: "导出设备配对凭据？",
-    message: "配对文件含设备连接密钥，请妥善保存，勿发给他人或上传公共网盘。" +
-      "推荐「保存到文件 App」，下载被拦时用「复制内容」。",
+    message: "配对文件含设备连接密钥，请妥善保存，勿发给他人或上传公共网盘。",
     buttons: [
+      {label: "取消", role: "cancel"},
       {label: "保存到文件 App", role: "default",
-       onClick: () => exportPairingFile("save")},
-      {label: "复制配对文件内容", role: "default",
-       onClick: () => exportPairingFile("copy")},
-      {label: "直接下载文件", role: "default",
-       onClick: () => exportPairingFile("download")},
-      {label: "取消", role: "cancel"}
+       onClick: () => exportPairingFile()}
     ]
   });
 });
-async function exportPairingFile(mode) {
+async function exportPairingFile() {
   try {
     const response = await fetch("/api/export-pairing", {
       method: "POST",
@@ -4384,39 +4507,20 @@ async function exportPairingFile(mode) {
         "X-Seal-CSRF": csrf,
         "X-Seal-Session": sessionToken
       },
-      body: JSON.stringify({confirmed: true, mode: mode})
+      body: JSON.stringify({confirmed: true, mode: "save"})
     });
+    let data = {};
+    try { data = await response.json(); } catch (e) { data = {}; }
     if (response.status !== 200) {
-      let data = {};
-      try { data = await response.json(); } catch (e) { data = {}; }
       errorAlert("无法导出配对文件",
         (data.error || "文件没有保存成功。") + "请重试。");
       return;
     }
-    if (mode === "save") {
-      const data = await response.json();
-      showAlert({
-        title: "已保存配对文件",
-        message: data.saved || "已保存到文件 App。",
-        buttons: [{label: "知道了", role: "default"}]
-      });
-      return;
-    }
-    if (mode === "copy") {
-      const data = await response.json();
-      await copyText(data.content || "", "已复制配对文件内容");
-      return;
-    }
-    const blob = await response.blob();
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = "SealPairing.mobiledevicepairing";
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 4000);
-    toast("已开始下载，没反应请用保存到文件 App");
+    showAlert({
+      title: "已保存配对文件",
+      message: data.saved || "已保存到文件 App。",
+      buttons: [{label: "知道了", role: "default"}]
+    });
   } catch (e) {
     errorAlert("无法导出配对文件", "文件没有保存成功，请重试。");
   }
@@ -4586,7 +4690,7 @@ $("upload-input").addEventListener("change", async (event) => {
     let data = {};
     try { data = await response.json(); } catch (e) { data = {}; }
     if (response.status === 200 && data.ok) {
-      tab = "pending";
+      setTab("pending");
       toast("已加入待安装");
     } else {
       errorAlert("无法上传 IPA",
@@ -4657,10 +4761,8 @@ document.addEventListener("focusin", (event) => {
   const t = event.target;
   if (!t || (t.tagName !== "INPUT" && t.tagName !== "TEXTAREA")) return;
   if (document.body.classList.contains("overlay-locked")) return;
-  setTimeout(() => {
-    try { t.scrollIntoView({block: "center", behavior: "smooth"}); }
-    catch (e) {}
-  }, 320);
+  /* 不居中滚动挤页面：只在字段被键盘遮住时最小位移 */
+  scrollFieldIntoView(t);
 });
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) poll();

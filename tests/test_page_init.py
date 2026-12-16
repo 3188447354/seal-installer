@@ -223,11 +223,27 @@ class PageInitTest(unittest.TestCase):
             ".subdrawer h2.drawer-title", "height:auto;",
             # 键盘态：底栏隐藏、聚焦无蓝框
             "body.keyboard-open .tabbar-wrap", "caret-color:var(--accent)",
+            # 键盘根治：overlays-content + stable 高度只增不缩
+            "interactive-widget=overlays-content", "stableHeightPx",
+            "stableHeightPx - visualHeight",
+            # 页签保持：localStorage + 服务端 ui_tab
+            "seal-tab", "ui_tab", "set_tab", "tabTouched",
+            # 全部弹窗统一液态玻璃原生 alert
+            "--glass-alert", "sys-alert-btns.stacked",
+            # 钥匙串自动填充
+            'autocomplete="username"', 'autocomplete="current-password"',
+            'name="username"', 'name="password"', 'id="login-form"',
+            # 账号点行进详情、不点选切换；选择只在签名抽屉
+            "certAccountEmail", "certReturnView", "该账号签过的应用",
+            "pickSignAccount",
         ):
             self.assertIn(marker, page)
         # 动画不改布局：无 width 过渡、无 fill.style.width
         self.assertNotIn("transition:width", page)
         self.assertNotIn("fill.style.width", page)
+        # 键盘不居中滚动挤页面
+        self.assertNotIn('scrollIntoView({block: "center"', page)
+        self.assertNotIn("interactive-widget=resizes-content", page)
         # --u 必须是长度：clamp 混无单位数与 calc(100vw/390) 长度
         # 会整条失效，连带图标回自然尺寸、卡片圆角归零（0.1.19 真机）
         self.assertIn("--u:clamp(.94px,calc(100vw / 390),1.08px)", page)
