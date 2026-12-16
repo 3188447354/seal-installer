@@ -9,7 +9,9 @@ Apple 登录门户/IPA 签名）。秘密只进加密保险库或内存：vendor
 from __future__ import annotations
 
 import base64
+import binascii
 import io
+import json
 import os
 import plistlib
 import threading
@@ -525,48 +527,147 @@ def pairing_route(ios_version: str) -> str:
 MAX_PAIRING_FILE_BYTES = 1024 * 1024
 
 
-def parse_pairing_file(data: bytes) -> bytes:
-    """校验导入的配对文件，返回规范化 XML；格式不对抛 ValueError（人话）。
+_PAIRING_KEY_ALIASES = {
+    "private_key": ("private_key", "privateKey", "e_private_key"),
+    "public_key": ("public_key", "publicKey", "e_public_key"),
+    "identifier": ("identifier", "Identifier", "host_identifier"),
+    "alt_irk": ("alt_irk", "altIRK", "altIrk"),
+}
+_LOCKDOWN_KEYS = ("HostPrivateKey", "HostID", "SystemBUID", "EscrowBag")
 
-    支持 RemotePairing 格式 plist（XML/二进制）：public_key/private_key
-    各 32 字节、identifier 字符串，alt_irk 可选 16 字节，peer_* 可选。
-    Seal 导出的 .mobiledevicepairing 与 SideStore/StikDebug 导入的是
-    同一种。旧式 lockdown 配对文件（HostPrivateKey 等）连不上现在的
-    设备服务，明确拒绝而不是存进去装成功。
-    """
-    if not data:
-        raise ValueError("配对文件是空的。")
-    if len(data) > MAX_PAIRING_FILE_BYTES:
-        raise ValueError("配对文件超过 1 MB。")
-    try:
-        parsed = plistlib.loads(data)
-    except Exception:
-        raise ValueError("不是配对文件。") from None
-    if not isinstance(parsed, dict):
-        raise ValueError("这个文件不是配对文件（读不出配对记录）。")
-    if "HostPrivateKey" in parsed or "HostID" in parsed:
-        raise ValueError(
-            "旧式配对文件不可用，请导入 Seal 的配对文件。"
-        )
-    for key in ("public_key", "private_key"):
-        value = parsed.get(key)
-        if not isinstance(value, (bytes, bytearray)) or len(value) != 32:
-            raise ValueError(f"配对文件无效：缺 {key}。")
-    identifier = parsed.get("identifier")
-    if not isinstance(identifier, str) or not identifier.strip():
-        raise ValueError("配对文件无效：缺 identifier。")
-    alt_irk = parsed.get("alt_irk")
-    if alt_irk is not None and (
-        not isinstance(alt_irk, (bytes, bytearray)) or len(alt_irk) != 16
+
+def _pairing_value(record: dict, field: str) -> Any:
+    for key in _PAIRING_KEY_ALIASES[field]:
+        if record.get(key) is not None:
+            return record[key]
+    return None
+
+
+def _pairing_bytes(value: Any) -> bytes | None:
+    """配对密钥的各种写法：plist Data、base64/hex 字符串、整数数组。"""
+    if isinstance(value, (bytes, bytearray)):
+        return bytes(value)
+    if isinstance(value, list) and value and all(
+        isinstance(item, int) and 0 <= item <= 255 for item in value
     ):
-        raise ValueError("配对文件无效：alt_irk 长度不对。")
+        return bytes(value)
+    if isinstance(value, str):
+        text = "".join(value.split())
+        if not text:
+            return None
+        if len(text) % 2 == 0 and all(
+            char in "0123456789abcdefABCDEF" for char in text
+        ) and len(text) in (32, 64, 128):
+            try:
+                return bytes.fromhex(text)
+            except ValueError:
+                return None
+        padded = text + "=" * (-len(text) % 4)
+        try:
+            return base64.b64decode(padded, validate=False)
+        except (binascii.Error, ValueError):
+            pass
+        try:
+            return base64.urlsafe_b64decode(padded)
+        except (binascii.Error, ValueError):
+            return None
+    return None
+
+
+def _pairing_dict(data: bytes) -> dict | None:
+    """plist（XML/二进制）、JSON、或整份 base64 文本，统一成 dict。"""
+    text = data.strip().lstrip(b"\xef\xbb\xbf").strip()
+    if not text:
+        return None
+    try:
+        parsed = plistlib.loads(text)
+        if isinstance(parsed, dict):
+            return parsed
+    except Exception:
+        pass
+    try:
+        parsed = json.loads(text.decode("utf-8"))
+        if isinstance(parsed, dict):
+            return parsed
+    except (ValueError, UnicodeDecodeError):
+        pass
+    decoded = _pairing_bytes(text.decode("ascii", "ignore"))
+    if decoded and decoded.strip() != text:
+        return _pairing_dict(decoded)
+    return None
+
+
+def _find_pairing_record(parsed: dict) -> dict | None:
+    """顶层或一层嵌套里找含 RemotePairing 私钥的记录。"""
+    if _pairing_value(parsed, "private_key") is not None:
+        return parsed
+    for value in parsed.values():
+        if isinstance(value, dict) and (
+            _pairing_value(value, "private_key") is not None
+        ):
+            return value
+    return None
+
+
+def parse_pairing_file(data: bytes) -> bytes:
+    """校验导入的配对文件，返回规范化 XML；不对抛 ValueError（人话）。
+
+    全覆盖：RemotePairing plist（XML/二进制）、SideStore/StikDebug 的
+    rp_pairing_file/pairingFile、iLoader 导出的 lockdown+RemotePairing
+    合并 plist（忽略 lockdown 半边，只取 RemotePairing 四键）、Seal
+    客户端导出、peer_* 变体、JSON 形态、整份 base64 文本；密钥可为
+    Data/base64/hex，私钥 64 字节（种子+公钥）与缺公钥（由私钥推出）
+    都接受。alt_irk 缺失或长度不对直接丢弃（连接验证不用它），不拒
+    整份文件。错误分清：格式不对 / 只有旧式 lockdown / 公私钥不匹配。
+    """
+    if not data or not data.strip():
+        raise ValueError("格式不对：配对文件是空的。")
+    if len(data) > MAX_PAIRING_FILE_BYTES:
+        raise ValueError("格式不对：配对文件超过 1 MB。")
+    parsed = _pairing_dict(data)
+    if parsed is None:
+        raise ValueError("格式不对：不是配对文件（读不出配对记录）。")
+    record_dict = _find_pairing_record(parsed)
+    if record_dict is None:
+        if any(key in parsed for key in _LOCKDOWN_KEYS):
+            raise ValueError(
+                "旧式配对文件不可用：只有 lockdown 记录、没有 "
+                "RemotePairing 密钥。请在 iLoader 里导出含 Remote "
+                "Pairing 的配对文件，或导入 Seal 的配对文件。"
+            )
+        raise ValueError("格式不对：文件里没有配对密钥（private_key）。")
+    private = _pairing_bytes(_pairing_value(record_dict, "private_key"))
+    if private is None or len(private) not in (32, 64):
+        raise ValueError("格式不对：private_key 不是 32 字节私钥。")
+    seed, embedded_public = private[:32], private[32:]
+    identifier = _pairing_value(record_dict, "identifier")
+    if isinstance(identifier, (bytes, bytearray)):
+        identifier = bytes(identifier).decode("utf-8", "ignore")
+    if not isinstance(identifier, str) or not identifier.strip():
+        raise ValueError("格式不对：缺 identifier。")
     from .vendor.baristore.pairing import identity
 
-    record = identity.PairingRecord.from_bytes(data)
-    if record is None:
-        raise ValueError("配对文件无效：公私钥不匹配。")
-    return record.to_xml()
-
+    alt_irk = _pairing_bytes(_pairing_value(record_dict, "alt_irk"))
+    host = identity.HostIdentity(
+        seed, identifier.strip(),
+        alt_irk if alt_irk and len(alt_irk) == 16 else os.urandom(16),
+    )
+    derived_public = host.public_key()
+    public = _pairing_bytes(_pairing_value(record_dict, "public_key"))
+    if public is not None and public != derived_public:
+        raise ValueError("密钥不匹配：public_key 与 private_key 对不上。")
+    if embedded_public and embedded_public != derived_public:
+        raise ValueError("密钥不匹配：private_key 后半与私钥对不上。")
+    text = lambda key: (  # noqa: E731
+        record_dict[key] if isinstance(record_dict.get(key), str) else ""
+    )
+    raw = lambda key: _pairing_bytes(record_dict.get(key)) or b""  # noqa: E731
+    peer = identity.Peer(
+        text("peer_udid") or text("UDID") or text("udid"),
+        text("peer_identifier"), text("peer_name"), text("peer_model"),
+        raw("peer_alt_irk"), raw("peer_public_key"),
+    )
+    return identity.PairingRecord(host, peer).to_xml()
 
 class VendorCore:
     """用 vendor 下层核心实现每一步；秘密经 secret_store 守卫进保险库。"""
@@ -657,7 +758,7 @@ class VendorCore:
                     ctx.pairing_record = record
                     return
                 except StepError as exc:
-                    if "不匹配" not in exc.message and "not paired" not in exc.message:
+                    if "设备不认" not in exc.message and "not paired" not in exc.message:
                         raise
                     if not ctx.callbacks.ask_confirm(
                         "重新配对",
@@ -723,7 +824,8 @@ class VendorCore:
         except session_mod.NotPaired as exc:
             raise StepError(
                 "pair",
-                "配对文件与本机不匹配，请确认是这台设备的配对文件。",
+                "配对文件格式没问题，但设备不认这个配对：可能不是这台设备"
+                "配的，或配对已被重置。请确认文件来源，或重新配对。",
             ) from exc
         except session_mod.NoRoute as exc:
             raise StepError("pair", _route_message(str(exc))) from exc

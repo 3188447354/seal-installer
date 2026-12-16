@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import http.client
 import json
 import plistlib
@@ -174,6 +175,79 @@ class PairingFileTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "1 MB"):
             parse_pairing_file(b"x" * (1024 * 1024 + 1))
 
+    def test_all_pairing_file_shapes(self):
+        """iLoader 合并/SideStore/Seal/JSON/base64/hex/64 字节私钥全收。"""
+        host = identity.HostIdentity.generate()
+        base = host.base_dict()
+        shapes = {
+            # iLoader 导出：lockdown + RemotePairing 合并一份 plist
+            "iloader_merged": plistlib.dumps({
+                **base, "HostID": "H", "HostPrivateKey": b"k" * 100,
+                "SystemBUID": "S", "EscrowBag": b"e" * 50,
+                "UDID": "00008110-001234567890ABCD",
+            }),
+            # SideStore/StikDebug rp_pairing_file：二进制 plist 四键
+            "binary_four_keys": plistlib.dumps(base, fmt=plistlib.FMT_BINARY),
+            # Seal 导出：无 alt_irk
+            "no_alt_irk": plistlib.dumps(
+                {k: v for k, v in base.items() if k != "alt_irk"}),
+            # alt_irk 空/长度不对：丢弃不拒整份
+            "bad_alt_irk": plistlib.dumps({**base, "alt_irk": b""}),
+            # 缺 public_key：由私钥推出
+            "no_public": plistlib.dumps(
+                {k: v for k, v in base.items() if k != "public_key"}),
+            # 私钥 64 字节（种子+公钥）
+            "private_64": plistlib.dumps({
+                **base, "private_key": host.seed + host.public_key()}),
+            # JSON 形态，密钥 base64 字符串
+            "json_base64": json.dumps({
+                "identifier": host.identifier,
+                "public_key": base64.b64encode(
+                    host.public_key()).decode(),
+                "private_key": base64.b64encode(host.seed).decode(),
+                "alt_irk": base64.b64encode(host.alt_irk).decode(),
+            }).encode(),
+            # hex 字符串密钥 + camelCase 键名
+            "hex_camel": json.dumps({
+                "identifier": host.identifier,
+                "publicKey": host.public_key().hex(),
+                "privateKey": host.seed.hex(),
+                "altIRK": host.alt_irk.hex(),
+            }).encode(),
+            # 整份 base64 文本
+            "whole_base64": base64.b64encode(plistlib.dumps(base)),
+            # 一层嵌套
+            "nested": plistlib.dumps({"pairing": base}),
+        }
+        for name, blob in shapes.items():
+            with self.subTest(shape=name):
+                record = identity.PairingRecord.from_bytes(
+                    parse_pairing_file(blob))
+                self.assertIsNotNone(record, name)
+                self.assertEqual(record.host.identifier, host.identifier)
+                self.assertEqual(record.host.seed, host.seed)
+                self.assertEqual(record.host.public_key(),
+                                 host.public_key())
+        # 导出形态导回：remote_only 四键
+        exported = identity.remote_only_xml(host)
+        self.assertIsNotNone(identity.PairingRecord.from_bytes(
+            parse_pairing_file(exported)))
+
+    def test_pairing_error_categories(self):
+        host = identity.HostIdentity.generate()
+        base = host.base_dict()
+        with self.assertRaisesRegex(ValueError, "格式不对"):
+            parse_pairing_file(b"junk")
+        with self.assertRaisesRegex(ValueError, "旧式.*lockdown"):
+            parse_pairing_file(plistlib.dumps(
+                {"HostID": "x", "HostPrivateKey": b"k" * 9}))
+        with self.assertRaisesRegex(ValueError, "密钥不匹配"):
+            parse_pairing_file(plistlib.dumps(
+                {**base, "public_key": b"\x00" * 32}))
+        with self.assertRaisesRegex(ValueError, "格式不对.*identifier"):
+            parse_pairing_file(plistlib.dumps(
+                {k: v for k, v in base.items() if k != "identifier"}))
+
     def _ctx(self, tmp, vault, candidate):
         return Context(
             config=InstallerConfig(state_dir=Path(tmp), offline_doctor=True),
@@ -245,6 +319,10 @@ class FakeAppService:
 
     def export_pairing(self):
         return self.pairing
+
+    def save_pairing_export(self, raw):
+        self.saved = raw
+        return "文件 App → 我的 iPhone → a-Shell → Seal → SealPairing.mobiledevicepairing"
 
 
 def wait_for(predicate, timeout=5.0):
@@ -336,6 +414,29 @@ class WebEntryTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(body, raw)
 
+    def test_export_pairing_save_and_copy_modes(self):
+        raw = pairing_bytes()
+        service = FakeAppService(raw)
+        server, session, csrf = self.make(
+            lambda *a: {}, app_service=service
+        )
+        status, body = self.post(
+            server, session, csrf, "/api/export-pairing",
+            {"confirmed": True, "mode": "save"},
+        )
+        self.assertEqual(status, 200)
+        self.assertIn("a-Shell", json.loads(body)["saved"])
+        self.assertEqual(service.saved, raw)
+        status, body = self.post(
+            server, session, csrf, "/api/export-pairing",
+            {"confirmed": True, "mode": "copy"},
+        )
+        self.assertEqual(status, 200)
+        content = json.loads(body)["content"]
+        # 复制出去的内容能原样导回
+        self.assertIsNotNone(identity.PairingRecord.from_bytes(
+            parse_pairing_file(content.encode())))
+
     def test_import_pairing_bad_and_valid(self):
         calls = []
 
@@ -381,6 +482,7 @@ class WebEntryTest(unittest.TestCase):
             # 检查按钮并入管理组，结果只显示一句
             "检查设备连接", "正在检查设备连接…", "check-detail",
             "重新配对", "重新导入配对文件", "导出配对文件",
+            "保存到文件 App", "复制配对文件内容", "直接下载文件",
             "hero-card", "pair-progress", "wd-action outline",
             "border-radius:12px",
         ):

@@ -1266,6 +1266,21 @@ def _make_handler(guide: GuideServer) -> type[BaseHTTPRequestHandler]:
             if not raw:
                 self._error(409, "还没有配对记录，先配对再导出")
                 return
+            mode = str(payload.get("mode") or "download")
+            if mode == "save":
+                # a-Shell 内置浏览器下载常被拦：直接存进文件 App 看得见的
+                # ~/Documents/Seal，页面把路径明示给用户。
+                try:
+                    display = guide.app_service.save_pairing_export(raw)
+                except OSError:
+                    self._error(500, "保存失败，请改用复制内容")
+                    return
+                self._json(200, {"ok": True, "saved": display})
+                return
+            if mode == "copy":
+                self._json(200, {"ok": True,
+                                 "content": raw.decode("utf-8")})
+                return
             self._send(
                 200, raw, "application/octet-stream",
                 {"Content-Disposition":
@@ -1886,14 +1901,32 @@ class AppService:
             self._sync_seal_record()
 
     def export_pairing(self) -> bytes | None:
-        """导出配对记录原文（含私钥）；调用方必须先二次确认+警告。"""
+        """导出配对文件（含私钥）；调用方必须先二次确认+警告。
+
+        只导 RemotePairing 四键（与导入格式互通，SideStore/StikDebug/
+        Seal 都认），不带 peer/lockdown 半边。"""
         from . import secret_store
+        from .vendor.baristore.pairing import identity
 
         try:
             raw = self.vault.get(secret_store.PAIRING_RECORD)
         except Exception:
             return None
-        return bytes(raw) if raw else None
+        if not raw:
+            return None
+        record = identity.PairingRecord.from_bytes(bytes(raw))
+        return record.remote_only_xml() if record else bytes(raw)
+
+    def save_pairing_export(self, raw: bytes) -> str:
+        """存到文件 App 看得见的目录，返回给用户看的路径说明。"""
+        from .vendor.baristore import state as vendor_state
+
+        folder = Path(self.config.state_dir).parent / "Seal"
+        folder.mkdir(parents=True, exist_ok=True)
+        target = folder / "SealPairing.mobiledevicepairing"
+        vendor_state.write_private(str(target), raw)
+        return ("文件 App → 我的 iPhone → a-Shell → Seal → "
+                "SealPairing.mobiledevicepairing")
 
     def new_upload_temp(self) -> Path:
         self.registry.apps_dir.mkdir(parents=True, exist_ok=True)

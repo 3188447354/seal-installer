@@ -1414,7 +1414,7 @@
         <label class="wd-action outline" id="import-pairing-row">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v10m0 0 4-4m-4 4-4-4"/><path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>
           <span id="import-pairing-label">导入配对文件</span>
-          <input type="file" id="import-pairing-input" accept=".mobiledevicepairing,.plist,application/octet-stream" class="hidden">
+          <input type="file" id="import-pairing-input" accept=".mobiledevicepairing,.plist,.mobilepair,.json,.txt,application/octet-stream" class="hidden">
         </label>
         <button class="wd-action outline" id="export-pairing-row" type="button">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 13V3m0 0 4 4m-4-4-4 4"/><path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>
@@ -4142,17 +4142,24 @@ $("login-password").addEventListener("keydown", (event) => {
 });
 updateLoginButton();
 $("export-pairing-row").addEventListener("click", () => {
-  /* wd confirmationDialog「导出设备配对凭据？」 */
+  /* wd confirmationDialog「导出设备配对凭据？」；a-Shell 内置浏览器
+     下载常被拦，三条路明示：存文件 App / 复制内容 / 直接下载。 */
   showAlert({
     title: "导出设备配对凭据？",
-    message: "配对文件含设备连接密钥，请妥善保存，勿发给他人或上传公共网盘。",
+    message: "配对文件含设备连接密钥，请妥善保存，勿发给他人或上传公共网盘。" +
+      "推荐「保存到文件 App」，下载被拦时用「复制内容」。",
     buttons: [
-      {label: "取消", role: "cancel"},
-      {label: "导出配对文件", role: "default", onClick: exportPairingFile}
+      {label: "保存到文件 App", role: "default",
+       onClick: () => exportPairingFile("save")},
+      {label: "复制配对文件内容", role: "default",
+       onClick: () => exportPairingFile("copy")},
+      {label: "直接下载文件", role: "default",
+       onClick: () => exportPairingFile("download")},
+      {label: "取消", role: "cancel"}
     ]
   });
 });
-async function exportPairingFile() {
+async function exportPairingFile(mode) {
   try {
     const response = await fetch("/api/export-pairing", {
       method: "POST",
@@ -4163,13 +4170,27 @@ async function exportPairingFile() {
         "X-Seal-CSRF": csrf,
         "X-Seal-Session": sessionToken
       },
-      body: JSON.stringify({confirmed: true})
+      body: JSON.stringify({confirmed: true, mode: mode})
     });
     if (response.status !== 200) {
       let data = {};
       try { data = await response.json(); } catch (e) { data = {}; }
       errorAlert("无法导出配对文件",
         (data.error || "文件没有保存成功。") + "请重试。");
+      return;
+    }
+    if (mode === "save") {
+      const data = await response.json();
+      showAlert({
+        title: "已保存配对文件",
+        message: data.saved || "已保存到文件 App。",
+        buttons: [{label: "知道了", role: "default"}]
+      });
+      return;
+    }
+    if (mode === "copy") {
+      const data = await response.json();
+      await copyText(data.content || "", "已复制配对文件内容");
       return;
     }
     const blob = await response.blob();
@@ -4181,7 +4202,7 @@ async function exportPairingFile() {
     link.click();
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 4000);
-    toast("已导出");
+    toast("已开始下载，没反应请用保存到文件 App");
   } catch (e) {
     errorAlert("无法导出配对文件", "文件没有保存成功，请重试。");
   }
