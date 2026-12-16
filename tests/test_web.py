@@ -30,6 +30,7 @@ class Client:
         self.port = port
         self.cookie = ""
         self.csrf = ""
+        self.session = ""
 
     def request(self, method, path, body=None, headers=None, host=None):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
@@ -40,6 +41,8 @@ class Client:
             hdrs.setdefault("Content-Type", "application/json")
         if self.cookie:
             hdrs.setdefault("Cookie", self.cookie)
+        if self.session:
+            hdrs.setdefault("X-Seal-Session", self.session)
         if host is not None:
             conn.putrequest(method, path, skip_host=True)
             conn.putheader("Host", host)
@@ -57,15 +60,17 @@ class Client:
         return result
 
     def bootstrap(self, url):
-        path = urlsplit(url).path
-        status, headers, _ = self.request("GET", path)
-        assert status == 303, status
-        self.cookie = headers["Set-Cookie"].split(";")[0]
+        code = urlsplit(url).fragment
         status, headers, body = self.request("GET", "/")
         assert status == 200, status
-        match = re.search(rb'name="seal-csrf" content="([^"]+)"', body)
-        assert match, "页面应带 CSRF token"
-        self.csrf = match.group(1).decode()
+        status, _h, payload = self.request(
+            "POST", "/api/bootstrap", body={"code": code},
+            headers={"X-Seal-Request": "1"},
+        )
+        assert status == 200, status
+        data = json.loads(payload)
+        self.session = data["session"]
+        self.csrf = data["csrf"]
         return headers, body
 
     def state(self):
@@ -105,13 +110,16 @@ class GuideServerTests(unittest.TestCase):
 
     def test_bootstrap_one_time_and_session_required(self):
         server, client = self.make_server(lambda mode, cb, cancelled: {})
-        # 无会话访问页面/API 被拒
+        # 页面外壳可打开（不含秘密），API 无会话被拒
         status, _h, _b = client.request("GET", "/")
-        self.assertEqual(status, 401)
+        self.assertEqual(status, 200)
         status, _h, _b = client.request("GET", "/api/state")
         self.assertEqual(status, 401)
         # 错误引导码被拒
-        status, _h, _b = client.request("GET", "/bootstrap/wrong-code")
+        status, _h, _b = client.request(
+            "POST", "/api/bootstrap", body={"code": "wrong-code"},
+            headers={"X-Seal-Request": "1"},
+        )
         self.assertEqual(status, 403)
         # 正确引导码换会话，页面带 CSP nonce 与 CSRF
         headers, body = client.bootstrap(server.url)
@@ -122,7 +130,11 @@ class GuideServerTests(unittest.TestCase):
         self.assertNotIn(b"__CSRF_TOKEN__", body)
         # 引导码重放被拒
         replay = Client(server.port)
-        status, _h, _b = replay.request("GET", urlsplit(server.url).path)
+        status, _h, _b = replay.request(
+            "POST", "/api/bootstrap",
+            body={"code": urlsplit(server.url).fragment},
+            headers={"X-Seal-Request": "1"},
+        )
         self.assertEqual(status, 403)
         # 未知路径 404
         status, _h, _b = client.request("GET", "/api/catalog")

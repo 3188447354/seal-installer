@@ -461,7 +461,7 @@ class GuideServer:
     @property
     def url(self) -> str:
         """一次性引导地址；只应交给内置浏览器，不写日志。"""
-        return f"http://{HOST}:{self.port}/bootstrap/{self._bootstrap_code}"
+        return f"http://{HOST}:{self.port}/#{self._bootstrap_code}"
 
     @property
     def origin(self) -> str:
@@ -567,8 +567,11 @@ class GuideServer:
             self._session_deadline = now + SESSION_ABSOLUTE_TTL
             return session
 
-    def _check_session(self, cookie_header: str | None) -> bool:
-        value = _cookie_value(cookie_header, COOKIE_NAME)
+    def _check_session(
+        self, cookie_header: str | None, header_value: str | None = None
+    ) -> bool:
+        # a-Shell 内置浏览器不存 cookie，会话改走自定义头；cookie 仅作兼容。
+        value = header_value or _cookie_value(cookie_header, COOKIE_NAME)
         with self._lock:
             if not _matches(value, self._session_digest):
                 return False
@@ -723,7 +726,9 @@ def _make_handler(guide: GuideServer) -> type[BaseHTTPRequestHandler]:
             return hmac.compare_digest(origin, guide.origin)
 
         def _session_ok(self) -> bool:
-            return guide._check_session(self.headers.get("Cookie"))
+            return guide._check_session(
+                self.headers.get("Cookie"), self.headers.get("X-Seal-Session")
+            )
 
         # ---------- 路由 ----------
 
@@ -748,14 +753,17 @@ def _make_handler(guide: GuideServer) -> type[BaseHTTPRequestHandler]:
                 self._send(303, b"", "text/plain; charset=utf-8",
                            {"Location": "/", "Set-Cookie": cookie})
                 return
-            if not self._session_ok():
-                self._error(401, "会话无效，请重新运行 seal install")
-                return
             if path == "/":
+                # 页面外壳不含秘密；引导码在 URL fragment 里，由页面 JS
+                # POST /api/bootstrap 换会话（内置浏览器不存 cookie）。
                 html, nonce = guide._page_html()
                 self._send(200, html.encode("utf-8"),
                            "text/html; charset=utf-8", nonce=nonce)
-            elif path == "/api/state":
+                return
+            if not self._session_ok():
+                self._error(401, "会话无效，请重新运行 seal install")
+                return
+            if path == "/api/state":
                 self._json(200, {"ok": True, "state": guide.bridge.snapshot()})
             elif path == "/api/log":
                 try:
@@ -773,6 +781,38 @@ def _make_handler(guide: GuideServer) -> type[BaseHTTPRequestHandler]:
                 self._error(403, "Host 不允许")
                 return
             path = urlsplit(self.path).path
+            if path == "/api/bootstrap":
+                if not self._origin_ok():
+                    self._error(403, "Origin 不允许")
+                    return
+                if self.headers.get("X-Seal-Request") != "1":
+                    self._error(403, "缺少自定义请求头")
+                    return
+                try:
+                    length = int(self.headers.get("Content-Length") or "")
+                except ValueError:
+                    self._error(400, "Content-Length 无效")
+                    return
+                if length < 0 or length > MAX_BODY:
+                    self._error(413, "请求过大")
+                    return
+                raw = self.rfile.read(length) if length else b""
+                try:
+                    payload = json.loads(raw.decode("utf-8") or "{}")
+                except (ValueError, UnicodeDecodeError):
+                    self._error(400, "JSON 无效")
+                    return
+                code = payload.get("code") if isinstance(payload, dict) else None
+                session = guide._exchange_bootstrap(code) if code else None
+                if session is None:
+                    self._error(403, "引导码无效或已过期")
+                    return
+                self._json(200, {
+                    "ok": True,
+                    "session": session,
+                    "csrf": guide._csrf_token,
+                })
+                return
             if path != "/api/action":
                 self._error(404, "不存在")
                 return
