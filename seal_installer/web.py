@@ -440,7 +440,7 @@ class GuideServer:
         self.port = port
         self._bootstrap_code = secrets.token_urlsafe(32)
         self._bootstrap_digest = _digest(self._bootstrap_code)
-        self._bootstrap_expires = time.monotonic() + BOOTSTRAP_TTL
+        self._bootstrap_expires = time.monotonic() + SESSION_ABSOLUTE_TTL
         self._bootstrap_failures = 0
         self._session_digest: bytes | None = None
         self._csrf_digest: bytes | None = None
@@ -557,7 +557,7 @@ class GuideServer:
                 if self._bootstrap_failures >= 10:
                     self._bootstrap_digest = None
                 return None
-            self._bootstrap_digest = None  # 一次性：成功即失效
+            # 内置浏览器切后台会重载页面丢会话，引导码在本次运行内可重复换会话。
             session = secrets.token_urlsafe(32)
             self._session_digest = _digest(session)
             self._csrf_token = secrets.token_urlsafe(32)

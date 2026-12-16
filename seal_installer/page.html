@@ -527,7 +527,6 @@ async function bootstrapSession() {
     if (response.status === 200 && data.session) {
       sessionToken = data.session;
       csrf = data.csrf || "";
-      history.replaceState(null, "", "/");
     }
   } catch (e) {}
   poll();

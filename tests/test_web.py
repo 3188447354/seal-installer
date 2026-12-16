@@ -128,17 +128,17 @@ class GuideServerTests(unittest.TestCase):
         self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
         self.assertIn("画中画", body.decode("utf-8"))
         self.assertNotIn(b"__CSRF_TOKEN__", body)
-        # 引导码重放被拒
+        # 引导码在本次运行内可重复换会话（内置浏览器重载丢会话）
         replay = Client(server.port)
         status, _h, _b = replay.request(
             "POST", "/api/bootstrap",
             body={"code": urlsplit(server.url).query.split("=", 1)[1]},
             headers={"X-Seal-Request": "1"},
         )
-        self.assertEqual(status, 403)
-        # 未知路径 404
+        self.assertEqual(status, 200)
+        # 重换会话后旧会话失效
         status, _h, _b = client.request("GET", "/api/catalog")
-        self.assertEqual(status, 404)
+        self.assertEqual(status, 401)
 
     def test_csrf_origin_host_and_action_whitelist(self):
         server, client = self.make_server(lambda mode, cb, cancelled: {})
