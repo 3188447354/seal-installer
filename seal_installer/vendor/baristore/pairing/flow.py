@@ -61,7 +61,7 @@ def run(on_event, cancelled=None):
         elif st in ("paired", "failed", "stopped"):
             done.set()
 
-    ann = announcer.Announcer(state.home(), DISPLAY_NAME, ways.DEFAULT, on_state=on_state,
+    ann = announcer.Announcer(state.home(), DISPLAY_NAME, tuple(ways.WAYS), on_state=on_state,
                               on_log=lambda line: log("pair: %s" % line))
     if not ann.start():
         raise Failed(_why(ann.error))
