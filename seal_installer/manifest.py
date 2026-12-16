@@ -147,7 +147,11 @@ class _RestrictedRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         parsed = urlparse(newurl)
         host = (parsed.hostname or "").lower()
-        if parsed.scheme == "https" and host in self.allowed_hosts:
+        github_asset = (
+            "github.com" in self.allowed_hosts
+            and host.endswith(".githubusercontent.com")
+        )
+        if parsed.scheme == "https" and (host in self.allowed_hosts or github_asset):
             return super().redirect_request(req, fp, code, msg, headers, newurl)
         if parsed.scheme == "http" and host in ("127.0.0.1", "localhost"):
             return super().redirect_request(req, fp, code, msg, headers, newurl)
