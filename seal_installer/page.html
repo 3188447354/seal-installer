@@ -4994,11 +4994,15 @@ function renderCert(state) {
   } else {
     const quotaHead = el("div", "quota-head");
     quotaHead.appendChild(el("span", "quota-title", "App ID 名额"));
-    const canSign = typeof current.can_sign === "number" &&
-      current.can_sign >= 0;
+    /* 可签只认 Apple availableQuantity：本页真查结果优先，
+       其次账号登记的最近真值；都没有显示未提供，不推算 */
+    const available = (portal && portal.status === "ok" &&
+        typeof portal.appid_available === "number")
+      ? portal.appid_available : current.can_sign;
+    const canSign = typeof available === "number" && available >= 0;
     quotaHead.appendChild(el("span",
       "quota-count" + (canSign ? "" : " unknown"),
-      canSign ? current.can_sign + " 个可签" : "Apple 未提供"));
+      canSign ? available + " 个可签" : "Apple 未提供"));
     quota.appendChild(quotaHead);
     quota.appendChild(quotaExplain());
     if (portal && portal.status === "error" && installed.length) {

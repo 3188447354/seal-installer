@@ -15,7 +15,7 @@ from ..log import line as log
 
 MACHINE_NAME = "Seal"
 CERTS_FULL = 7460           # submitDevelopmentCSR's code when the team has no room for a certificate
-FREE_APP_IDS = 10           # App IDs a free team may hold at once (they expire 7 days after creation)
+FREE_APP_IDS = 10           # nominal free-team cap; the live quota is listAppIds' availableQuantity
 # What only reads is asked again when the network or Apple's server fails
 # (issue 29: a refresh from a Shortcut failed where the App IDs came slowly).
 READS = {"listTeams", "listDevices", "listAllDevelopmentCerts", "listAppIds", "listApplicationGroups",
@@ -79,6 +79,33 @@ class AppId:
 
     def __init__(self, id, identifier, name, features, expires):
         self.id, self.identifier, self.name, self.features, self.expires = id, identifier, name, features, expires
+
+
+class AppIdInventory:
+    """listAppIds reply: the App IDs plus Apple's own quota counters.
+
+    `available_quantity` is how many *new* App IDs Apple will register
+    right now (rolling 7-day window on free teams); it is not
+    max-minus-listed: expired-but-listed IDs, IDs registered by other
+    tools, and window roll-off all make the two differ. Either counter
+    is None when Apple omits it (seen on paid teams / empty replies);
+    callers must then show "not provided", never guess from the list.
+    """
+
+    def __init__(self, app_ids, max_quantity, available_quantity):
+        self.app_ids = app_ids
+        self.max_quantity = max_quantity
+        self.available_quantity = available_quantity
+
+
+def _quantity(v):
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, int):
+        return v if v >= 0 else None
+    if isinstance(v, str) and v.strip().isdigit():
+        return int(v.strip())
+    return None
 
 
 def _s(d, k):
@@ -305,8 +332,16 @@ class Portal:
         state.write_private(state.path("signing-key.der"), crypto.rsa_to_der(key))
         return DevCert.listed(listed, cert_der, key).serial
 
+    def app_id_inventory(self, team):
+        reply = self.call("listAppIds", team)
+        return AppIdInventory(
+            [to_app_id(d) for d in _list(reply, "appIds")],
+            _quantity(reply.get("maxQuantity")),
+            _quantity(reply.get("availableQuantity")),
+        )
+
     def app_ids(self, team):
-        return [to_app_id(d) for d in _list(self.call("listAppIds", team), "appIds")]
+        return self.app_id_inventory(team).app_ids
 
     def add_app_id(self, team, identifier, name):
         r = self.call("addAppId", team, {"identifier": identifier, "name": clean_name(name)})

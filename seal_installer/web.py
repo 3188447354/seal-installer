@@ -2027,6 +2027,12 @@ class AppService:
                                 result.get("certificates") or []
                                 if isinstance(c, dict)
                                 and c.get("serial")],
+                            # Apple 名额原值随真查结果进快照，
+                            # 页面优先显示这份最新值
+                            "appid_used": result.get("appid_used"),
+                            "appid_available":
+                                result.get("appid_available"),
+                            "appid_max": result.get("appid_max"),
                             "error": "",
                         }
                     else:
@@ -2057,9 +2063,10 @@ class AppService:
         没证书/没会话不补，页面显示未获取。"""
         if self.busy_provider is not None and self.busy_provider():
             return
-        # 证书到期没记录，或可签名配额没查过/已过期（can_sign 为
-        # None）：后台用已保存会话查门户（证书列表+App ID 列表）
-        # 真实补记，缓存后页面显示真数；查不到保持 — 不显示假数。
+        # 证书到期没记录，或名额没查过（can_sign 为 None，含旧版
+        # 只记已用数的记录）或名额记录超过 60 秒：后台用已保存
+        # 会话真查门户（wd 进账号页即刷新 inventory 同口径），
+        # 页面随后显示 Apple 原值；查不到保持 — 不显示假数。
         need_app_id = {
             (r.signing_email or "") for r in self.registry.records()
             if r.installed and not r.portal_app_id
@@ -2069,6 +2076,7 @@ class AppService:
             if a.get("logged_in") and (
                 (not a.get("cert_expires") and a.get("key_ready"))
                 or a.get("can_sign") is None
+                or time.time() - (a.get("appid_quota_at") or 0) > 60
                 or a["email"].lower() in need_app_id
                 or ("" in need_app_id
                     and len(self.accounts.public()) <= 1)
@@ -2252,7 +2260,13 @@ class AppService:
             if owner:
                 counts[owner] = counts.get(owner, 0) + 1
         for item in result:
-            item["signed_count"] = counts.get(item["email"].lower(), 0)
+            # wd 已签名数=门户未过期 distinct App ID 数
+            # （usedBundleIDCount，含扩展/其他工具注册的）；
+            # 没查过门户才退回本地已安装登记数。
+            item["signed_count"] = (
+                item["appid_used"]
+                if isinstance(item.get("appid_used"), int)
+                else counts.get(item["email"].lower(), 0))
         return result
 
     # 设备网络状态缓存有效期：快照轮询频繁，20 秒内不重复探测
@@ -2479,6 +2493,7 @@ class AppService:
                 "cert_expires": current_public.get("cert_expires"),
                 "appid_used": current_public.get("appid_used"),
                 "can_sign": current_public.get("can_sign"),
+                "appid_max": current_public.get("appid_max"),
                 "accounts": accounts_snapshot,
             },
         }

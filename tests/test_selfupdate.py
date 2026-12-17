@@ -235,18 +235,46 @@ class SnapshotVersionTest(unittest.TestCase):
             self.assertIn("未核对",
                           service._reconcile_state["message"])
 
-    def test_appid_quota_excludes_extensions(self):
-        from seal_installer.orchestration import count_main_app_ids
+    def test_appid_used_count_wd口径(self):
+        # wd usedBundleIDCount：未过期 distinct（含扩展），
+        # 大小写不敏感；已过期剔除（ApplePortalAppIDPolicy）
+        from types import SimpleNamespace
 
-        ids = [
-            "com.mjorb.seal.TEAM123456",
-            "com.mjorb.seal.TEAM123456.SealTunnel",
-            "com.mjorb.seal.TEAM123456.LiveActivity",
-            "com.example.app.TEAM123456",
-            "com.example.app.TEAM123456.Widget",
+        from seal_installer.orchestration import count_used_app_ids
+
+        now = 1_800_000_000
+        entry = lambda identifier, expires=0: SimpleNamespace(
+            identifier=identifier, expires=expires)
+        entries = [
+            entry("com.mjorb.seal.TEAM123456"),
+            entry("com.mjorb.seal.TEAM123456.SealTunnel"),
+            entry("COM.MJORB.SEAL.TEAM123456"),  # 重复不双计
+            entry("com.example.old", expires=now - 1),  # 已过期
+            entry("com.example.app", expires=now + 86400),
         ]
-        self.assertEqual(count_main_app_ids(ids), 2)
-        self.assertEqual(count_main_app_ids([]), 0)
+        self.assertEqual(count_used_app_ids(entries, now=now), 3)
+        self.assertEqual(count_used_app_ids([], now=now), 0)
+
+    def test_portal_inventory_parses_apple_quota(self):
+        # listAppIds 回复顶层 maxQuantity/availableQuantity 原值；
+        # 缺失/负数/布尔一律未提供，不拿列表长度推算
+        from seal_installer.vendor.baristore.apple import portal as pm
+
+        portal = pm.Portal.__new__(pm.Portal)
+        portal.call = lambda endpoint, team=None, body=None: {
+            "appIds": [{"appIdId": "A1", "identifier": "com.a",
+                        "name": "A"}],
+            "maxQuantity": 10, "availableQuantity": 4}
+        inventory = portal.app_id_inventory("TEAM")
+        self.assertEqual(inventory.max_quantity, 10)
+        self.assertEqual(inventory.available_quantity, 4)
+        self.assertEqual(len(inventory.app_ids), 1)
+        for reply in ({"appIds": []},
+                      {"appIds": [], "availableQuantity": -1},
+                      {"appIds": [], "availableQuantity": True}):
+            portal.call = lambda e, t=None, b=None, r=reply: r
+            self.assertIsNone(
+                portal.app_id_inventory("TEAM").available_quantity)
 
     def test_page_markers(self):
         html = (Path(__file__).parent.parent

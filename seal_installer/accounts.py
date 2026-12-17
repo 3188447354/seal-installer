@@ -3,11 +3,14 @@
 结构（保险库条目）：
 - accounts-registry: JSON {version, current, accounts:[{email, team_id,
   team_name, cert_serial, cert_name, cert_expires, appid_used,
-  appid_used_at, added_at, last_login_at}]}
+  appid_available, appid_max, appid_used_at, added_at, last_login_at}]}
   cert_name/cert_expires 是门户成功时从真实证书（CN/到期）记录的，
-  本地没有证书本体（只有私钥），旧数据为空/0；appid_used 是登录/
-  签名时从门户 App ID 列表记录的已用数（免费 Team 上限 10），
-  超过 7 天视为过期数据不再推算可签名额。
+  本地没有证书本体（只有私钥），旧数据为空/0；appid_used 是门户
+  未过期 App ID 的 distinct 数（wd usedBundleIDCount 口径，含扩展），
+  appid_available/appid_max 是 listAppIds 回复里 Apple 自己给的
+  availableQuantity/maxQuantity——可签名额只认这个真数，绝不用
+  10-已用数推算（7 天滑动窗口下两者本就不相等）。旧版只记
+  appid_used 的记录没有 available，显示「未提供」并触发真查刷新。
 - apple-session:<email小写> / anisette-route:<email> / signing-key:<email>
   每账号独立会话、登录路线、证书私钥，切换不串。
 
@@ -24,8 +27,7 @@ from typing import Any
 from . import secret_store
 
 REGISTRY_ENTRY = "accounts-registry"
-FREE_APP_ID_LIMIT = 10  # 免费 Team 同时可持有的 App ID 数（7 天过期释放）
-APPID_USED_TTL = 7 * 86400  # 已用数记录超过一周不再可信（名额已释放）
+APPID_USED_TTL = 7 * 86400  # 名额记录超过一周不再可信（窗口早已滚动）
 
 
 def normalize_email(email: Any) -> str:
@@ -100,6 +102,8 @@ class AccountRegistry:
             "cert_name": str(record.get("cert_name") or ""),
             "cert_expires": int(record.get("cert_expires") or 0),
             "appid_used": None,
+            "appid_available": None,
+            "appid_max": None,
             "appid_used_at": 0,
             "added_at": now,
             "last_login_at": now,
@@ -164,18 +168,28 @@ class AccountRegistry:
             return "", 0
 
     @staticmethod
-    def _can_sign(account: dict) -> tuple[int | None, int | None]:
-        """(appid_used, can_sign)：无记录或记录过期（>7 天）都给 None，
-        不拿旧数据假装名额。"""
-        used = account.get("appid_used")
-        if not isinstance(used, int) or isinstance(used, bool) or used < 0:
-            return None, None
+    def _quota(account: dict) -> tuple[int | None, int | None,
+                                        int | None, int]:
+        """(appid_used, can_sign, appid_max, quota_at)。
+
+        can_sign 只认 Apple 返回的 availableQuantity 原值；没查过、
+        Apple 没给、或记录超过 7 天都给 None（页面显示「Apple
+        未提供」/「—」并触发真查），不用 10-已用数冒充。"""
         recorded_at = account.get("appid_used_at")
         if not isinstance(recorded_at, int) or not recorded_at:
-            return None, None
+            return None, None, None, 0
         if time.time() - recorded_at > APPID_USED_TTL:
-            return None, None
-        return used, max(FREE_APP_ID_LIMIT - used, 0)
+            return None, None, None, recorded_at
+
+        def clean(value: Any) -> int | None:
+            if isinstance(value, bool) or not isinstance(value, int):
+                return None
+            return value if value >= 0 else None
+
+        return (clean(account.get("appid_used")),
+                clean(account.get("appid_available")),
+                clean(account.get("appid_max")),
+                recorded_at)
 
     def public(self) -> list[dict]:
         """给页面的账号列表：邮箱/状态/证书序列号，不下发会话/私钥。
@@ -200,7 +214,8 @@ class AccountRegistry:
                         email, cert_name=cert_name,
                         cert_expires=local_expires,
                     )
-            appid_used, can_sign = self._can_sign(account)
+            appid_used, can_sign, appid_max, quota_at = \
+                self._quota(account)
             # 旧单账号私钥还没认领时，单账号归属无歧义，算本机密钥
             key_ready = self.has_key(email) or (
                 legacy_key and len(accounts) == 1)
@@ -220,9 +235,12 @@ class AccountRegistry:
                     if isinstance(cert_expires, int) and cert_expires > 0
                     else None
                 ),
-                # 可签名名额：10 - 门户 App ID 已用数；无数据 null
+                # 已签名数=门户未过期 distinct App ID；可签名=
+                # Apple availableQuantity 原值；无数据 null
                 "appid_used": appid_used,
                 "can_sign": can_sign,
+                "appid_max": appid_max,
+                "appid_quota_at": quota_at,
                 # 签名抽屉换账号时默认 Bundle ID 随 TeamID 更新要用
                 "team_id": str(account.get("team_id") or ""),
                 "team_name": str(account.get("team_name") or ""),
@@ -239,11 +257,13 @@ class AccountRegistry:
             if normalize_email(account.get("email")) == email:
                 for key, value in meta.items():
                     # 空字符串/None 不覆盖旧值（调用方常传空占位）；
-                    # 0 是真值（appid_used=0）要能写。appid_used 例外：
-                    # 传 None 表示清掉记录（付费 Team 无名额概念）。
-                    if key == "appid_used":
+                    # 0 是真值（名额为 0）要能写。名额三字段例外：
+                    # 传 None 表示 Apple 没给/清掉，照写；任一字段
+                    # 出现即刷新名额时间戳（同一次门户查询）。
+                    if key in ("appid_used", "appid_available",
+                               "appid_max"):
                         account[key] = value
-                        account["appid_used_at"] = now if value is not None else 0
+                        account["appid_used_at"] = now
                     elif key == "cert_expires" and not value:
                         pass  # 解析不到到期（0）不覆盖已记录的真实值
                     elif value is not None and value != "":
@@ -259,7 +279,11 @@ class AccountRegistry:
             "cert_name": str(meta.get("cert_name") or ""),
             "cert_expires": int(meta.get("cert_expires") or 0),
             "appid_used": meta.get("appid_used"),
-            "appid_used_at": now if meta.get("appid_used") is not None else 0,
+            "appid_available": meta.get("appid_available"),
+            "appid_max": meta.get("appid_max"),
+            "appid_used_at": now if any(
+                key in meta for key in
+                ("appid_used", "appid_available", "appid_max")) else 0,
             "added_at": now,
             "last_login_at": now,
         }

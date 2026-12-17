@@ -491,19 +491,61 @@ def _log(text: str) -> None:
 NEW_PAIRING_MIN_IOS = (27,)
 
 
-def count_main_app_ids(identifiers) -> int:
-    """App ID 名额已用数：扩展不占名额。
+def count_used_app_ids(entries, now: float | None = None) -> int:
+    """已签名数（wd usedBundleIDCount 口径）：门户列表里未过期
+    App ID 的 distinct Bundle ID 数，大小写不敏感、含扩展。
 
-    共享主 profile 的扩展不单独注册；门户列表里已有的扩展
-    App ID（父应用 ID 也在列表中、自己是其子 ID）同样排除，
-    只数主应用。名额/可新建/签名预检同一口径。
+    只用于「已签名 N」显示；可签名额绝不能用 10-N 推算——免费
+    账号上限是 7 天内注册数的滑动窗口（wd ApplePortalSigning
+    Service 注释），存活数与可新建数本就不互补，必须用 Apple
+    listAppIds 回复的 availableQuantity 原值。
     """
-    ids = [str(i) for i in identifiers if i]
-    id_set = set(ids)
-    return sum(
-        1 for identifier in ids
-        if not any(identifier.startswith(parent + ".")
-                   for parent in id_set if parent != identifier))
+    moment = time.time() if now is None else now
+    seen = set()
+    for entry in entries or []:
+        if isinstance(entry, dict):
+            identifier = str(entry.get("identifier") or "")
+            expires = entry.get("expires") or 0
+        else:
+            identifier = str(getattr(entry, "identifier", "") or "")
+            expires = getattr(entry, "expires", 0) or 0
+        if not identifier:
+            continue
+        # wd ApplePortalAppIDPolicy.includes：无到期保留，已过期剔除
+        if expires and expires <= moment:
+            continue
+        seen.add(identifier.lower())
+    return len(seen)
+
+
+def appid_quota_meta(inventory: Any) -> dict:
+    """门户 inventory → 账号登记名额字段（Apple 原值，不推算）。"""
+    entries = getattr(inventory, "app_ids", None)
+    if entries is None:
+        entries = inventory or []
+    return {
+        "appid_used": count_used_app_ids(entries),
+        "appid_available": getattr(
+            inventory, "available_quantity", None),
+        "appid_max": getattr(inventory, "max_quantity", None),
+    }
+
+
+def fetch_app_id_inventory(portal: Any, team_id: str) -> Any:
+    """真查门户 App ID inventory；旧 fake/旧门户只有 app_ids()
+    时包一层，名额给 None（未提供），不拿列表长度冒充。"""
+    fetch = getattr(portal, "app_id_inventory", None)
+    if callable(fetch):
+        return fetch(team_id)
+
+    class _Inventory:
+        pass
+
+    inventory = _Inventory()
+    inventory.app_ids = portal.app_ids(team_id)
+    inventory.max_quantity = None
+    inventory.available_quantity = None
+    return inventory
 
 
 def _ios_version_key(version: str) -> tuple[int, ...] | None:
@@ -986,7 +1028,8 @@ class VendorCore:
         用已保存会话（不走密码登录）查门户 listAppIds，返回
         服务器记录（id/identifier/name/expires），页面与本地登记
         合并显示；查不到明确报错，不拿本地登记冒充服务器记录。
-        顺带回写名额已用数与本地登记的门户 App ID。"""
+        顺带回写 Apple 名额原值（availableQuantity/maxQuantity）
+        与本地登记的门户 App ID；已过期记录按 wd 口径不显示。"""
         email = accounts_mod.normalize_email(email)
         if not email:
             return {"ok": False, "error": "没有选中的 Apple ID。"}
@@ -1005,7 +1048,8 @@ class VendorCore:
                 team = self._select_team(ctx, portal)
                 ctx.team = team
                 try:
-                    entries = portal.app_ids(team.id)
+                    inventory = fetch_app_id_inventory(portal, team.id)
+                    entries = inventory.app_ids
                 except Exception as exc:
                     return {"ok": False, "error":
                             "读取 App ID 列表失败："
@@ -1017,7 +1061,9 @@ class VendorCore:
                     "name": str(getattr(a, "name", "") or ""),
                     "expires": int(getattr(a, "expires", 0) or 0),
                 } for a in entries
-                    if getattr(a, "identifier", "")]
+                    if getattr(a, "identifier", "")
+                    and not (getattr(a, "expires", 0)
+                             and a.expires <= time.time())]
                 # 签名证书页「账号下的其他证书」：同会话真查门户证书
                 # 列表（名/序列号/到期），查不到给空、不冒充。
                 certificates = []
@@ -1046,10 +1092,7 @@ class VendorCore:
                         email,
                         team_id=str(getattr(team, "id", "") or ""),
                         team_name=str(getattr(team, "name", "") or ""),
-                        appid_used=(
-                            count_main_app_ids(
-                                a["identifier"] for a in app_ids)
-                            if getattr(team, "free", True) else None))
+                        **appid_quota_meta(inventory))
                     from .apps import AppRegistry
 
                     AppRegistry(ctx.config.state_dir)\
@@ -1059,11 +1102,16 @@ class VendorCore:
                              if a["id"]})
                 except Exception:
                     pass
-                _log("portal app ids: %s lists %d records"
-                     % (email, len(app_ids)))
+                quota = appid_quota_meta(inventory)
+                _log("portal app ids: %s lists %d records, "
+                     "available %s" % (email, len(app_ids),
+                                        quota["appid_available"]))
                 return {"ok": True,
                         "team_id": str(getattr(team, "id", "") or ""),
                         "app_ids": app_ids,
+                        "appid_used": quota["appid_used"],
+                        "appid_available": quota["appid_available"],
+                        "appid_max": quota["appid_max"],
                         "certificates": certificates}
         except StepError as exc:
             return {"ok": False, "error": _redact_text(str(exc))}
@@ -1159,13 +1207,11 @@ class VendorCore:
             return
         meta: dict[str, Any] = {}
         try:
-            portal_app_ids = portal.app_ids(team.id)
-            if getattr(team, "free", True):
-                meta["appid_used"] = count_main_app_ids(
-                    getattr(a, "identifier", "") or f"#{i}"
-                    for i, a in enumerate(portal_app_ids))
-            else:
-                meta["appid_used"] = None  # 付费 Team 无 10 名额概念
+            inventory = fetch_app_id_inventory(portal, team.id)
+            portal_app_ids = inventory.app_ids
+            # 名额只认 Apple availableQuantity 原值（wd 口径）；
+            # Apple 没给就是 None，页面显示未提供，不推算。
+            meta.update(appid_quota_meta(inventory))
             # 旧登记缺门户 App ID 时顺带补真实值（账号详情显示）
             try:
                 from .apps import AppRegistry
@@ -1233,16 +1279,18 @@ class VendorCore:
             except Exception:
                 pass
 
-    def _record_appid_used(self, ctx: Context, used: int) -> None:
-        """记录门户 App ID 已用数（页面 can_sign=10-used）；付费 Team
-        清掉记录。失败不阻断签名。"""
+    def _record_appid_quota(self, ctx: Context, inventory: Any,
+                            newly_registered: int = 0) -> None:
+        """记录门户名额真值：已用=未过期 distinct 数，可签=Apple
+        availableQuantity（本次新注册的从中扣掉）。失败不阻断。"""
         try:
-            self._registry(ctx).update_meta(
-                ctx.email,
-                appid_used=(
-                    int(used) if getattr(ctx.team, "free", True) else None
-                ),
-            )
+            meta = appid_quota_meta(inventory)
+            if newly_registered:
+                meta["appid_used"] += newly_registered
+                if meta["appid_available"] is not None:
+                    meta["appid_available"] = max(
+                        meta["appid_available"] - newly_registered, 0)
+            self._registry(ctx).update_meta(ctx.email, **meta)
         except Exception:
             pass
 
@@ -1654,33 +1702,33 @@ class VendorCore:
                 ext.dir for ext in ctx.package.extensions if ext.dir in independent
             ]
             try:
-                existing = portal.app_ids(team_id)
+                inventory = fetch_app_id_inventory(portal, team_id)
+                existing = inventory.app_ids
             except Exception as exc:
                 raise StepError(
                     "portal", f"读取 App ID 列表失败：{_redact_text(str(exc))}"
                 ) from exc
-            by_identifier = {a.identifier: a for a in existing}
-            self._record_appid_used(
-                ctx, count_main_app_ids(by_identifier))
-            missing = [d for d in own_dirs if ids[d] not in by_identifier]
-            if getattr(ctx.team, "free", True) and missing:
-                left = max(portal_mod.FREE_APP_IDS
-                           - count_main_app_ids(by_identifier), 0)
-                # 扩展不占名额：预检只数主应用缺的 App ID
-                missing_main = [
-                    d for d in missing
-                    if d == ctx.package.main.dir]
-                if len(missing_main) > left:
-                    nxt = min((a.expires for a in existing if a.expires > 0), default=0)
-                    when = (
-                        time.strftime("%Y-%m-%d", time.gmtime(nxt)) if nxt else "未知"
-                    )
-                    raise StepError(
-                        "portal",
-                        f"App ID 名额不足：需要 {len(missing_main)} 个，只剩 {left} 个。"
-                        f"下一个名额 {when} 释放。",
-                        retryable=False,
-                    )
+            # Bundle ID 大小写不敏感匹配，避免已有 ID 被当缺失重注册
+            by_identifier = {
+                a.identifier.lower(): a for a in existing
+                if getattr(a, "identifier", "")}
+            self._record_appid_quota(ctx, inventory)
+            missing = [d for d in own_dirs
+                       if ids[d].lower() not in by_identifier]
+            # wd ApplePortalAppIDQuotaPolicy：只有 Apple 本次回复
+            # 明确给出 availableQuantity 才预检拦截；没给就交给
+            # addAppId 裁决。需求=本次要新注册的全部 App ID
+            # （主应用+独立扩展；共享 profile 的扩展不注册不占）。
+            available = getattr(inventory, "available_quantity", None)
+            if missing and available is not None \
+                    and len(missing) > available:
+                raise StepError(
+                    "portal",
+                    f"Apple 当前仅允许新建 {available} 个 App ID，"
+                    f"但本次签名还需要 {len(missing)} 个。"
+                    "等待 Apple 恢复可用名额后再试，或签名已注册的应用。",
+                    retryable=False,
+                )
             names = {ctx.package.main.dir: ctx.app_name}
             for ext in ctx.package.extensions:
                 names[ext.dir] = (
@@ -1690,7 +1738,7 @@ class VendorCore:
             app_id_identifiers: list[str] = []
             for directory in own_dirs:
                 identifier = ids[directory]
-                app_id = by_identifier.get(identifier)
+                app_id = by_identifier.get(identifier.lower())
                 if app_id is None:
                     ctx.event("portal", "progress", f"注册 App ID：{identifier}")
                     try:
@@ -1700,7 +1748,7 @@ class VendorCore:
                             "portal",
                             f"注册 App ID {identifier} 失败：{_redact_text(str(exc))}",
                         ) from exc
-                    by_identifier[identifier] = app_id
+                    by_identifier[identifier.lower()] = app_id
                 app_id_identifiers.append(identifier)
                 if not ctx.is_seal and directory == ctx.package.main.dir:
                     self._register_app_groups(
@@ -1741,9 +1789,10 @@ class VendorCore:
                         retryable=False,
                     )
                 profiles[directory] = (profile, info)
-            self._record_appid_used(
-                ctx, count_main_app_ids(by_identifier))
-            main_portal = by_identifier.get(ids[ctx.package.main.dir])
+            self._record_appid_quota(
+                ctx, inventory, newly_registered=len(missing))
+            main_portal = by_identifier.get(
+                ids[ctx.package.main.dir].lower())
             if main_portal is not None:
                 ctx.portal_app_id = str(
                     getattr(main_portal, "id", "") or "")
@@ -1774,7 +1823,7 @@ class VendorCore:
                 wanted.update(g for g in groups if isinstance(g, str))
         if not wanted:
             return
-        main_app_id = by_identifier.get(ids[ctx.package.main.dir])
+        main_app_id = by_identifier.get(ids[ctx.package.main.dir].lower())
         if main_app_id is None:
             return
         mapped_group = "group." + ctx.main_id
@@ -1989,14 +2038,14 @@ class VendorCore:
         if not any(a.get("CFBundleIdentifier") == ctx.main_id for a in installed):
             return False
         try:
-            app_ids = portal.app_ids(ctx.team.id)
+            inventory = fetch_app_id_inventory(portal, ctx.team.id)
+            app_ids = inventory.app_ids
         except Exception:
             return False
-        self._record_appid_used(
-                ctx, count_main_app_ids(
-                    getattr(a, "identifier", "") or f"#{i}"
-                    for i, a in enumerate(app_ids)))
-        app_id = next((a for a in app_ids if a.identifier == ctx.main_id), None)
+        self._record_appid_quota(ctx, inventory)
+        app_id = next(
+            (a for a in app_ids
+             if a.identifier.lower() == ctx.main_id.lower()), None)
         if app_id is None:
             return False
         ctx.portal_app_id = str(getattr(app_id, "id", "") or "")

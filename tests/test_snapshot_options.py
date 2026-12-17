@@ -160,7 +160,8 @@ class AccountSnapshotTest(unittest.TestCase):
         registry.upsert(
             "a@example.com", team_id=TEAM,
             cert_name=f"Apple Development: a ({TEAM})",
-            cert_expires=1893456000, appid_used=3)
+            cert_expires=1893456000, appid_used=3,
+            appid_available=5, appid_max=10)
         vault.set(key_entry("a@example.com"), b"key")
         registry.upsert("b@example.com")  # 旧数据形态：什么都没有
         public = {a["email"]: a for a in registry.public()}
@@ -168,7 +169,9 @@ class AccountSnapshotTest(unittest.TestCase):
         self.assertEqual(a["cert_name"], f"Apple Development: a ({TEAM})")
         self.assertEqual(a["cert_expires"], 1893456000)
         self.assertEqual(a["appid_used"], 3)
-        self.assertEqual(a["can_sign"], 7)
+        # 可签=Apple availableQuantity 原值，不是 10-3=7
+        self.assertEqual(a["can_sign"], 5)
+        self.assertEqual(a["appid_max"], 10)
         self.assertTrue(a["key_ready"])
         b = public["b@example.com"]
         self.assertEqual(b["cert_name"], "")
@@ -179,35 +182,47 @@ class AccountSnapshotTest(unittest.TestCase):
 
     def test_can_sign_bounds_and_stale(self):
         registry = AccountRegistry(FakeVault())
+        # 旧版记录只有已用数：不许用 10-已用 推算可签
         registry.upsert("a@example.com", appid_used=0)
-        self.assertEqual(registry.public()[0]["can_sign"], 10)
-        registry.upsert("a@example.com", appid_used=12)
+        self.assertIsNone(registry.public()[0]["can_sign"])
+        self.assertEqual(registry.public()[0]["appid_used"], 0)
+        registry.upsert("a@example.com", appid_used=12,
+                        appid_available=0, appid_max=10)
         self.assertEqual(registry.public()[0]["can_sign"], 0)
+        # 存活数可超过 10（窗口滚动），Apple 说能新建就照显示
+        registry.upsert("a@example.com", appid_used=14,
+                        appid_available=3, appid_max=10)
+        self.assertEqual(registry.public()[0]["can_sign"], 3)
         # 记录超过 7 天：名额可能已释放，不拿旧数据推算
         registry._load()["accounts"][0]["appid_used_at"] = (
             int(time.time()) - 8 * 86400)
         registry._save()
         self.assertIsNone(registry.public()[0]["can_sign"])
         self.assertIsNone(registry.public()[0]["appid_used"])
-        # 付费 Team 清记录
-        registry.upsert("a@example.com", appid_used=None)
-        self.assertIsNone(registry.get("a@example.com")["appid_used"])
+        # Apple 没给名额：清掉，不显示推算值
+        registry.upsert("a@example.com", appid_used=2,
+                        appid_available=None, appid_max=None)
+        self.assertIsNone(registry.public()[0]["can_sign"])
+        self.assertEqual(registry.public()[0]["appid_used"], 2)
 
     def test_snapshot_account_mirrors_current(self):
         with tempfile.TemporaryDirectory() as tmp:
             service = service_with_probe(tmp)
             service.accounts.upsert(
                 "a@example.com", team_id=TEAM, cert_name="Cert A",
-                cert_expires=1893456000, appid_used=4)
+                cert_expires=1893456000, appid_used=4,
+                appid_available=2, appid_max=10)
             extra = service.snapshot_extra()
             account = extra["account"]
             self.assertEqual(account["cert_name"], "Cert A")
             self.assertEqual(account["cert_expires"], 1893456000)
             self.assertEqual(account["appid_used"], 4)
-            self.assertEqual(account["can_sign"], 6)
+            self.assertEqual(account["can_sign"], 2)
             self.assertIn("key_ready", account)
             item = account["accounts"][0]
-            self.assertEqual(item["can_sign"], 6)
+            self.assertEqual(item["can_sign"], 2)
+            # 已签名数同 wd：门户未过期 App ID 数，不是本地登记数
+            self.assertEqual(item["signed_count"], 4)
             self.assertEqual(item["cert_name"], "Cert A")
 
     def test_capture_account_meta_from_portal(self):
@@ -221,8 +236,14 @@ class AccountSnapshotTest(unittest.TestCase):
         ctx.accounts = registry
 
         class FakePortal:
-            def app_ids(self, team):
-                return [object(), object(), object()]
+            def app_id_inventory(self, team):
+                entry = lambda i, exp: SimpleNamespace(
+                    id=str(i), identifier=f"com.example.app{i}",
+                    name="App", expires=exp)
+                return SimpleNamespace(
+                    app_ids=[entry(1, 0), entry(2, 0),
+                             entry(3, 1)],  # 第 3 个已过期不计数
+                    max_quantity=10, available_quantity=6)
 
             def certificates(self, team):
                 return [{
@@ -240,8 +261,9 @@ class AccountSnapshotTest(unittest.TestCase):
             account["cert_expires"],
             int(datetime.datetime(
                 2027, 1, 1, tzinfo=datetime.timezone.utc).timestamp()))
-        self.assertEqual(account["appid_used"], 3)
-        self.assertEqual(registry.public()[0]["can_sign"], 7)
+        self.assertEqual(account["appid_used"], 2)
+        self.assertEqual(account["appid_available"], 6)
+        self.assertEqual(registry.public()[0]["can_sign"], 6)
         # 证书本体存保险库，之后本地解析
         self.assertEqual(vault.get(cert_entry("a@example.com")), cert_der)
 
@@ -605,7 +627,8 @@ class PortalMemoryTest(unittest.TestCase):
     """VendorCore.portal 的 increased-memory capability 请求与名额记录。"""
 
     def _run_portal(self, ctx, *, profile_memory=True,
-                    add_memory_error=None, existing=2):
+                    add_memory_error=None, existing=2,
+                    available=None):
         from seal_installer.vendor.baristore.apple import portal as portal_mod
 
         calls = {"add_memory": 0, "profile": 0}
@@ -618,13 +641,16 @@ class PortalMemoryTest(unittest.TestCase):
             def ensure_device(self, *args):
                 pass
 
-            def app_ids(self, team):
-                return [
-                    SimpleNamespace(
-                        id=str(i), identifier=f"com.other.app{i}",
-                        name="Other", features={}, expires=0)
-                    for i in range(existing)
-                ]
+            def app_id_inventory(self, team):
+                return SimpleNamespace(
+                    app_ids=[
+                        SimpleNamespace(
+                            id=str(i),
+                            identifier=f"com.other.app{i}",
+                            name="Other", features={}, expires=0)
+                        for i in range(existing)
+                    ],
+                    max_quantity=10, available_quantity=available)
 
             def add_app_id(self, team, identifier, name):
                 return SimpleNamespace(
@@ -699,6 +725,24 @@ class PortalMemoryTest(unittest.TestCase):
             self.assertEqual(
                 account["cert_name"], f"Apple Development: t ({TEAM})")
             self.assertTrue(account["cert_expires"])
+
+    def test_quota_precheck_uses_apple_available(self):
+        # wd 策略：Apple 给了 available 且不够新注册数才拦；
+        # 存活数（existing）再多也不拿 10-存活 推算拦截
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx, registry = self._ctx(tmp)
+            with self.assertRaises(StepError) as caught:
+                self._run_portal(ctx, existing=14, available=0)
+            self.assertIn("仅允许新建 0 个", caught.exception.message)
+            self.assertEqual(
+                registry.get("a@example.com")["appid_available"], 0)
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx, registry = self._ctx(tmp)
+            # 存活 14 个但 Apple 说还能新建 3 个：放行，签后扣 1
+            self._run_portal(ctx, existing=14, available=3)
+            account = registry.get("a@example.com")
+            self.assertEqual(account["appid_used"], 15)
+            self.assertEqual(account["appid_available"], 2)
 
     def test_memory_on_capability_refused_stops(self):
         with tempfile.TemporaryDirectory() as tmp:
