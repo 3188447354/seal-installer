@@ -15,7 +15,9 @@ from urllib.parse import urlsplit
 
 from seal_installer import secret_store
 from seal_installer.manifest import load_manifest, select_release
+from seal_installer import orchestration
 from seal_installer.orchestration import (
+    MAX_PAIRING_FILE_BYTES,
     Callbacks,
     Context,
     Installer,
@@ -171,9 +173,17 @@ class PairingFileTest(unittest.TestCase):
         data["public_key"] = b"\x00" * 32
         with self.assertRaises(ValueError):
             parse_pairing_file(plistlib.dumps(data))
-        # 超上限
-        with self.assertRaisesRegex(ValueError, "1 MB"):
-            parse_pairing_file(b"x" * (1024 * 1024 + 1))
+        # 超上限仍拒（防滥用边界保留）
+        with self.assertRaisesRegex(ValueError, "16 MB"):
+            parse_pairing_file(b"x" * (MAX_PAIRING_FILE_BYTES + 1))
+        # 深嵌套/套娃不崩，判格式不对
+        with self.assertRaises(ValueError):
+            parse_pairing_file(b"[" * 100000)
+        # 巨型假私钥不解码放大
+        data = plistlib.loads(pairing_bytes())
+        data["private_key"] = "A" * (2 * 1024 * 1024)
+        with self.assertRaisesRegex(ValueError, "private_key"):
+            parse_pairing_file(plistlib.dumps(data))
 
     def test_all_pairing_file_shapes(self):
         """iLoader 合并/SideStore/Seal/JSON/base64/hex/64 字节私钥全收。"""
@@ -232,6 +242,28 @@ class PairingFileTest(unittest.TestCase):
         exported = identity.remote_only_xml(host)
         self.assertIsNotNone(identity.PairingRecord.from_bytes(
             parse_pairing_file(exported)))
+
+    def test_large_merged_pairing_file_over_1mb(self):
+        """合并配对文件超过 1 MB 也能导入（MJ 真机报障）。"""
+        host = identity.HostIdentity.generate()
+        merged = {
+            **host.base_dict(), "HostID": "H",
+            "HostPrivateKey": b"k" * 4096, "SystemBUID": "S",
+            "EscrowBag": b"e" * (2 * 1024 * 1024),
+            "UDID": "00008110-001234567890ABCD",
+        }
+        for blob in (
+            plistlib.dumps(merged),  # XML：base64 后约 2.7 MB
+            plistlib.dumps(merged, fmt=plistlib.FMT_BINARY),
+            base64.b64encode(plistlib.dumps(merged)),  # 整份 base64
+        ):
+            self.assertGreater(len(blob), 1024 * 1024)
+            normalized = parse_pairing_file(blob)
+            record = identity.PairingRecord.from_bytes(normalized)
+            self.assertIsNotNone(record)
+            self.assertEqual(record.host.identifier, host.identifier)
+            # 规范化记录只留四键，不把大块带进保险库
+            self.assertLess(len(normalized), 4096)
 
     def test_pairing_error_categories(self):
         host = identity.HostIdentity.generate()
@@ -450,14 +482,26 @@ class WebEntryTest(unittest.TestCase):
         )
         self.assertEqual(status, 400)
         self.assertIn("不是配对文件", body.decode())
-        status, _ = self.post(
-            server, session, csrf, "/api/import-pairing",
-            b"x" * (1024 * 1024 + 1), raw=True,
-        )
+        original_max = orchestration.MAX_PAIRING_FILE_BYTES
+        orchestration.MAX_PAIRING_FILE_BYTES = 1024
+        try:
+            status, _ = self.post(
+                server, session, csrf, "/api/import-pairing",
+                b"x" * 2048, raw=True,
+            )
+        finally:
+            orchestration.MAX_PAIRING_FILE_BYTES = original_max
         self.assertEqual(status, 413)
+        # 超过 1 MB 的合并配对文件经 HTTP 通道也能导入
+        host = identity.HostIdentity.generate()
+        large_merged = plistlib.dumps({
+            **host.base_dict(), "HostID": "H",
+            "EscrowBag": b"e" * (2 * 1024 * 1024),
+        })
+        self.assertGreater(len(large_merged), 1024 * 1024)
         status, _ = self.post(
             server, session, csrf, "/api/import-pairing",
-            pairing_bytes(), raw=True,
+            large_merged, raw=True,
         )
         self.assertEqual(status, 200)
         wait_for(lambda: server.bridge.phase == "done")
@@ -482,6 +526,7 @@ class WebEntryTest(unittest.TestCase):
             # 检查按钮并入管理组，结果只显示一句
             "检查设备连接", "正在检查设备连接…", "check-detail",
             "重新配对", "重新导入配对文件", "导出配对文件",
+            "16 * 1024 * 1024", "配对文件超过 16 MB。",
             # 导出弹窗只留保存与取消；全部弹窗统一液态玻璃原生 alert
             "保存到文件 App", "--glass-alert", "border-radius:26px",
             "sys-alert-btns.stacked", "specs.length > 2",

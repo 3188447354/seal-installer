@@ -542,7 +542,9 @@ def pairing_route(ios_version: str) -> str:
         return "both"
     return "broadcast" if key >= NEW_PAIRING_MIN_IOS else "import"
 
-MAX_PAIRING_FILE_BYTES = 1024 * 1024
+# 合并配对文件（lockdown+RemotePairing，含证书/EscrowBag 等大块）
+# 可超过 1 MB；16 MB 容得下真实大文件，又挡住拿任意大文件灌内存。
+MAX_PAIRING_FILE_BYTES = 16 * 1024 * 1024
 
 
 _PAIRING_KEY_ALIASES = {
@@ -592,7 +594,7 @@ def _pairing_bytes(value: Any) -> bytes | None:
     return None
 
 
-def _pairing_dict(data: bytes) -> dict | None:
+def _pairing_dict(data: bytes, _depth: int = 0) -> dict | None:
     """plist（XML/二进制）、JSON、或整份 base64 文本，统一成 dict。"""
     text = data.strip().lstrip(b"\xef\xbb\xbf").strip()
     if not text:
@@ -607,12 +609,23 @@ def _pairing_dict(data: bytes) -> dict | None:
         parsed = json.loads(text.decode("utf-8"))
         if isinstance(parsed, dict):
             return parsed
-    except (ValueError, UnicodeDecodeError):
+    except (ValueError, UnicodeDecodeError, RecursionError):
         pass
+    if _depth >= 3:
+        return None
     decoded = _pairing_bytes(text.decode("ascii", "ignore"))
     if decoded and decoded.strip() != text:
-        return _pairing_dict(decoded)
+        return _pairing_dict(decoded, _depth + 1)
     return None
+
+
+def _pairing_key_bytes(value: Any) -> bytes | None:
+    """密钥字段专用：真实密钥至多 64 字节，超长直接判无效不解码。"""
+    if isinstance(value, (bytes, bytearray, list)) and len(value) > 512:
+        return None
+    if isinstance(value, str) and len(value) > 1024:
+        return None
+    return _pairing_bytes(value)
 
 
 def _find_pairing_record(parsed: dict) -> dict | None:
@@ -641,7 +654,9 @@ def parse_pairing_file(data: bytes) -> bytes:
     if not data or not data.strip():
         raise ValueError("格式不对：配对文件是空的。")
     if len(data) > MAX_PAIRING_FILE_BYTES:
-        raise ValueError("格式不对：配对文件超过 1 MB。")
+        raise ValueError(
+            f"格式不对：配对文件超过 {MAX_PAIRING_FILE_BYTES // (1024 * 1024)} MB。"
+        )
     parsed = _pairing_dict(data)
     if parsed is None:
         raise ValueError("格式不对：不是配对文件（读不出配对记录）。")
@@ -654,32 +669,34 @@ def parse_pairing_file(data: bytes) -> bytes:
                 "Pairing 的配对文件，或导入 Seal 的配对文件。"
             )
         raise ValueError("格式不对：文件里没有配对密钥（private_key）。")
-    private = _pairing_bytes(_pairing_value(record_dict, "private_key"))
+    private = _pairing_key_bytes(_pairing_value(record_dict, "private_key"))
     if private is None or len(private) not in (32, 64):
         raise ValueError("格式不对：private_key 不是 32 字节私钥。")
     seed, embedded_public = private[:32], private[32:]
     identifier = _pairing_value(record_dict, "identifier")
     if isinstance(identifier, (bytes, bytearray)):
         identifier = bytes(identifier).decode("utf-8", "ignore")
-    if not isinstance(identifier, str) or not identifier.strip():
+    if (not isinstance(identifier, str) or not identifier.strip()
+            or len(identifier) > 1024):
         raise ValueError("格式不对：缺 identifier。")
     from .vendor.baristore.pairing import identity
 
-    alt_irk = _pairing_bytes(_pairing_value(record_dict, "alt_irk"))
+    alt_irk = _pairing_key_bytes(_pairing_value(record_dict, "alt_irk"))
     host = identity.HostIdentity(
         seed, identifier.strip(),
         alt_irk if alt_irk and len(alt_irk) == 16 else os.urandom(16),
     )
     derived_public = host.public_key()
-    public = _pairing_bytes(_pairing_value(record_dict, "public_key"))
+    public = _pairing_key_bytes(_pairing_value(record_dict, "public_key"))
     if public is not None and public != derived_public:
         raise ValueError("密钥不匹配：public_key 与 private_key 对不上。")
     if embedded_public and embedded_public != derived_public:
         raise ValueError("密钥不匹配：private_key 后半与私钥对不上。")
     text = lambda key: (  # noqa: E731
-        record_dict[key] if isinstance(record_dict.get(key), str) else ""
+        record_dict[key][:1024]
+        if isinstance(record_dict.get(key), str) else ""
     )
-    raw = lambda key: _pairing_bytes(record_dict.get(key)) or b""  # noqa: E731
+    raw = lambda key: _pairing_key_bytes(record_dict.get(key)) or b""  # noqa: E731
     peer = identity.Peer(
         text("peer_udid") or text("UDID") or text("udid"),
         text("peer_identifier"), text("peer_name"), text("peer_model"),

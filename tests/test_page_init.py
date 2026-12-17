@@ -339,6 +339,12 @@ class PageInitTest(unittest.TestCase):
             # 钥匙串自动填充
             'autocomplete="username"', 'autocomplete="current-password"',
             'name="username"', 'name="password"', 'id="login-form"',
+            # 登录/双重认证：页内流程不弹抽屉盖验证码、错误内联、
+            # 取消真取消、提交失败按钮恢复、验证码格当前格高亮
+            'id="login-error"', "renderLoginState", "loginSubmitting",
+            '!(state.mode === "login" && view === "addaccount")',
+            "验证码不对，请重新输入。", "vh-error", "code-box.active",
+            "回答没送达，请再试一次。", 'action({action: "cancel"})',
             # 账号点行进详情、不点选切换；选择只在签名抽屉
             "certAccountEmail", "certReturnView",
             # 账号详情已签名 App 复刻：名额卡、应用名/App ID/

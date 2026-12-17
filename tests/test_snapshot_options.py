@@ -924,6 +924,20 @@ class TwoFactorQuestionTest(unittest.TestCase):
         thread.join(timeout=5)
         self.assertEqual(result["answer"], "text:1")
 
+    def test_wrong_code_hint_translated(self):
+        bridge = GuideBridge()
+        thread, result, question = self._ask(
+            bridge,
+            "That code was wrong. Try again. "
+            "Enter the code Apple texted to +86 ••• ••• 1234.",
+            [("again", "Send the code again")])
+        self.assertIn("验证码不对，请重新输入。", question["message"])
+        self.assertNotIn("That code was wrong", question["message"])
+        self.assertEqual(question["tail"], "1234")
+        self.assertTrue(bridge.answer(question["id"], {"value": "123456"}))
+        thread.join(timeout=5)
+        self.assertEqual(result["answer"], "123456")
+
     def test_devices_code_has_no_tail_and_choice_stays_strings(self):
         bridge = GuideBridge()
         thread, result, question = self._ask(

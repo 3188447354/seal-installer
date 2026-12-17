@@ -449,6 +449,11 @@ class GuideBridge:
         text = re.sub(
             r"Apple did not send it that way \((.+?)\): choose another\.",
             r"刚才那种方式没发出去（\1），换一种。", text)
+        text = text.replace(
+            "That code was wrong. Try again.",
+            "验证码不对，请重新输入。")
+        text = text.replace(
+            "The code has 6 digits.", "验证码是 6 位数字。")
         pairs = []
         for value, label in options:
             shown = str(label)
@@ -1571,7 +1576,7 @@ def _make_handler(guide: GuideServer) -> type[BaseHTTPRequestHandler]:
             )
 
         def _handle_import_pairing(self) -> None:
-            """导入配对文件：原始字节，上限 1 MB，同上传通道校验。
+            """导入配对文件：原始字节，上限见 MAX_PAIRING_FILE_BYTES。
 
             解析通过后启动 pair 模式真实验证连接；验证成功才存保险库，
             失败原有配对不动（见 orchestration candidate_pairing）。
@@ -1609,7 +1614,9 @@ def _make_handler(guide: GuideServer) -> type[BaseHTTPRequestHandler]:
                 reject(400, "文件是空的")
                 return
             if length > MAX_PAIRING_FILE_BYTES:
-                reject(413, "配对文件太大了（上限 1 MB），这不像配对文件")
+                reject(413, "配对文件太大了（上限 "
+                           f"{MAX_PAIRING_FILE_BYTES // (1024 * 1024)} MB），"
+                           "这不像配对文件")
                 return
             raw = self.rfile.read(length)
             if len(raw) != length:
