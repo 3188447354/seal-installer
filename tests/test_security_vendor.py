@@ -90,8 +90,8 @@ if __name__ == "__main__":
 
 
 class RouteAdmissionTests(unittest.TestCase):
-    def test_route_allows_cellular_when_tunnel_up(self):
-        # 蜂窝可用、Wi-Fi 未连：route 只看回环隧道，不预拦
+    def test_route_requires_wifi_and_tunnel(self):
+        # 蜂窝可用、Wi-Fi 未连：route 预拦 NO_WIFI，隧道通也不放行
         from seal_installer.vendor.baristore.device import session
         from seal_installer.vendor.baristore.pairing import netinfo
 
@@ -99,8 +99,14 @@ class RouteAdmissionTests(unittest.TestCase):
                 mock.patch.object(session, "looped", return_value=True), \
                 mock.patch.object(
                     session, "override_endpoint", return_value=None):
+            self.assertEqual(session.route(), session.NO_WIFI)
+        with mock.patch.object(netinfo, "wifi_joined", return_value=True), \
+                mock.patch.object(session, "looped", return_value=True), \
+                mock.patch.object(
+                    session, "override_endpoint", return_value=None):
             self.assertIsNone(session.route())
-        with mock.patch.object(session, "looped", return_value=False), \
+        with mock.patch.object(netinfo, "wifi_joined", return_value=True), \
+                mock.patch.object(session, "looped", return_value=False), \
                 mock.patch.object(
                     session, "override_endpoint", return_value=None), \
                 mock.patch.object(session, "VPN_WAIT", 0):

@@ -1,8 +1,8 @@
 """seal doctor：安装前环境检查。
 
-检查宿主、Python、cryptography、存储、回环 VPN、网络
-（Wi-Fi 或蜂窝任一可用）和 RemotePairing 端口。签名续签
-准入以回环隧道通 + 网络可达为准，不单独要求 Wi-Fi。
+检查宿主、Python、cryptography、存储、Wi-Fi、回环 VPN
+和 RemotePairing 端口。签名续签必须 Wi-Fi 和回环隧道
+都通，蜂窝数据不能代替 Wi-Fi。
 """
 
 from __future__ import annotations
@@ -105,27 +105,30 @@ def parse_ifconfig(text: str) -> dict[str, str]:
     return result
 
 
-def check_network(state: dict | None = None) -> CheckResult:
-    """网络准入：Wi-Fi 或蜂窝任一可用即可（签名要连 Apple 服务器，
-    设备连接走回环隧道）；两者都明确未连才 fail，测不到 warn
-    不阻断、不误报。Wi-Fi 未连但蜂窝可用是正常状态。"""
+def check_wifi(state: dict | None = None) -> CheckResult:
+    """Wi-Fi 硬门槛：签名续签必须 Wi-Fi + 回环隧道，蜂窝可用
+    也不能代替 Wi-Fi；测不到同样不放行，但文案只说未检测到，
+    不误报成已确认未连接。"""
     if state is None:
         state = network_state()
     wifi, cellular = state.get("wifi"), state.get("cellular")
-    if wifi and cellular:
-        return CheckResult("网络", "ok", "Wi-Fi 已连接，蜂窝数据可用")
     if wifi:
-        return CheckResult("网络", "ok", "Wi-Fi 已连接")
-    if cellular:
-        return CheckResult("网络", "ok", "蜂窝数据可用（Wi-Fi 未连接）")
-    if wifi is False and cellular is False:
+        return CheckResult("Wi-Fi", "ok", "Wi-Fi 已连接")
+    if wifi is False:
+        detail = ("Wi-Fi 未连接（蜂窝数据可用，但不能代替 Wi-Fi）"
+                  if cellular else "Wi-Fi 未连接")
         return CheckResult(
-            "网络",
-            "fail",
-            "Wi-Fi 与蜂窝数据均未连接",
-            "连接 Wi-Fi 或开启蜂窝数据后重试",
+            "Wi-Fi", "fail", detail,
+            "连接 Wi-Fi 后重试；签名续签需要 Wi-Fi 和回环隧道",
         )
-    return CheckResult("网络", "warn", "未检测到网络状态")
+    return CheckResult(
+        "Wi-Fi", "fail", "未检测到 Wi-Fi",
+        "连接 Wi-Fi 后重试；签名续签需要 Wi-Fi 和回环隧道",
+    )
+
+
+#: 旧名兼容：语义已是 Wi-Fi 硬门槛，不再是 Wi-Fi/蜂窝任一。
+check_network = check_wifi
 
 def probe_loopback_udp(timeout: float = 1.5) -> bool:
     """回环探测：给 10.7.0.1 的自身端口发 UDP，只有回环 VPN 能送回来。"""
@@ -251,8 +254,8 @@ def run_doctor(offline: bool = False) -> list[CheckResult]:
         results.append(CheckResult("网络检查", "info", "已跳过（--offline）"))
         return results
     state = network_state()
+    results.append(check_wifi(state))
     results.append(check_loopback(state))
-    results.append(check_network(state))
     if state.get("loopback"):
         results.append(check_remote_pairing_port())
     return results
@@ -281,9 +284,9 @@ _SUMMARY = {
     "Python": "运行环境版本过低，请更新 a-Shell mini 后重试。",
     "cryptography": "运行环境缺少签名组件，请更新 a-Shell mini 后重试。",
     "存储": "存储空间不足或不可写，请清理空间后重试。",
-    "Wi-Fi": "未检测到可用网络，请连接 Wi-Fi 或开启蜂窝数据后重试。",
-    "网络": "未检测到可用网络，请连接 Wi-Fi 或开启蜂窝数据后重试。",
-    "回环 VPN": "回环隧道未连接，请开启回环工具后重试。",
+    "Wi-Fi": "签名续签需要 Wi-Fi 和回环隧道，请连接 Wi-Fi 后重试。",
+    "网络": "签名续签需要 Wi-Fi 和回环隧道，请连接 Wi-Fi 后重试。",
+    "回环 VPN": "签名续签需要 Wi-Fi 和回环隧道，请开启回环工具后重试。",
     "设备配对服务": "设备配对服务未响应，请重启 iPhone 后重试。",
 }
 
@@ -291,13 +294,14 @@ _SUMMARY = {
 def summary_sentence(results: list[CheckResult]) -> str | None:
     """首个未通过项的一句原因+下一步；全过返回 None。
 
-    fail 优先于 warn；同级按检查顺序（回环在网络之前）。
-    网络 warn（测不到）与配对服务 info 不算失败、不报红。
+    fail 优先于 warn；同级按检查顺序（Wi-Fi 在回环之前：
+    隧道已连、Wi-Fi 未连时明确报需连接 Wi-Fi）。
+    配对服务 info 不算失败、不报红。
     """
     for status in ("fail", "warn"):
         for result in results:
             if result.status == status and not (
-                status == "warn" and result.name in ("网络", "设备配对服务")
+                status == "warn" and result.name == "设备配对服务"
             ):
                 return _SUMMARY.get(
                     result.name, "设备连接未通过，请检查后重试。")

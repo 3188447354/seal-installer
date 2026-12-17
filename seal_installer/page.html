@@ -204,7 +204,8 @@
   }
   .sys-scrim.open { opacity:1; pointer-events:auto; }
   .sys-alert {
-    position:fixed; left:50%; top:50%; z-index:41; width:min(270px,86vw);
+    position:fixed; left:50%; top:calc(var(--stable-height) / 2);
+    z-index:41; width:min(270px,86vw);
     transform:translate(-50%,-50%) scale(1.12); opacity:0; pointer-events:none;
     background:var(--card); border-radius:14px; overflow:hidden; text-align:center;
     box-shadow:0 18px 50px rgba(0,0,0,.28);
@@ -1251,18 +1252,16 @@
     overflow-wrap:anywhere; margin-top:3px; }
   .sub-list-main { flex:1; min-width:0; overflow-wrap:anywhere; line-height:1.35; }
 
-  /* 键盘：页面已锁定；只有带输入的二级/提问抽屉跟随可视区，
-     主签名抽屉与背景不位移 */
-  body.keyboard-open .subdrawer.keyboard-aware,
-  body.keyboard-open .drawer.has-input {
-    bottom:var(--keyboard-inset);
-    max-height:calc(var(--visual-height) - var(--safe-top) - 8px);
+  /* 键盘不挤压：页面与抽屉高度都不变，带输入的抽屉只整体
+     上移避键盘（平移量钳制到顶部不越安全区），不缩高、
+     不压缩内容；背景页面布局纹丝不动。 */
+  body.keyboard-open .subdrawer.keyboard-aware.open {
+    transform:translateY(calc(-1 * var(--keyboard-inset)));
   }
-  body.keyboard-open .subdrawer.keyboard-aware {
-    height:min(var(--subdrawer-h),calc(var(--visual-height) - var(--safe-top) - 8px));
-  }
-  body.keyboard-open .drawer.has-input {
-    height:min(var(--drawer-h),calc(var(--visual-height) - var(--safe-top) - 8px));
+  body.keyboard-open .drawer.has-input.open {
+    transform:translateY(calc(-1 * min(var(--keyboard-inset),
+      max(0px, calc(var(--stable-height) - var(--drawer-h)
+        - var(--safe-top) - 8px)))));
   }
 
   /* 菜单/弹窗在二级抽屉之上，尺寸钳制在安全区内 */
@@ -1273,7 +1272,7 @@
      默认右 semibold、破坏性红；两钮横排等分不换行，
      三钮以上纵排（iOS 原生布局）。 */
   .sys-alert { z-index:61; width:min(280px,calc(100vw - 64px));
-    max-height:calc(var(--visual-height) - var(--safe-top) - var(--safe-bottom) - 32px);
+    max-height:calc(var(--stable-height) - var(--safe-top) - var(--safe-bottom) - 32px);
     overflow-y:auto; border-radius:26px;
     background:var(--glass-alert);
     backdrop-filter:blur(34px) saturate(200%) brightness(1.07);
@@ -1359,8 +1358,12 @@
   .meta-val.mono { font-family:ui-monospace,"SF Mono",Menlo,monospace;
     font-size:14.5px; }
   .sub-icon-preview .app-icon.letter { font-size:52px; }
-  .sys-alert { top:calc(var(--visual-height) / 2); }
+  .sys-alert { top:calc(var(--stable-height) / 2); }
   .toast { bottom:calc(96px + var(--safe-bottom) + var(--keyboard-inset)); }
+  /* 口令弹窗键盘时整体上移半个键盘高，尺寸/页面不变 */
+  body.keyboard-open #unlock-alert.open {
+    transform:translate(-50%, calc(-50% - var(--keyboard-inset) / 2));
+  }
   /* 矮屏配对抽屉继续压缩比例，一屏全展示优先 */
   @media (max-height:740px) {
     .drawer.pair-fit .progress-card { padding:12px 14px; margin-bottom:10px; }
@@ -1475,7 +1478,6 @@
     max-height:min(760px,calc(var(--stable-height) * .88)); }
   body.keyboard-open .subdrawer.keyboard-aware {
     height:auto;
-    max-height:calc(var(--visual-height) - var(--safe-top) - 8px);
   }
   .subdrawer .drawer-scroll { flex:0 1 auto; }
   .subdrawer .meta-card, .subdrawer .sub-input-card {
@@ -1532,10 +1534,6 @@
     transform:translateY(calc(100% + 32px));
     opacity:0; pointer-events:none;
   }
-  body.keyboard-open {
-    padding-bottom:calc(var(--keyboard-inset) + 28px);
-  }
-  body.keyboard-open.overlay-locked { padding-bottom:0; }
 
 
   /* ===== 客户端一比一（wd 数值）=====
@@ -1602,9 +1600,8 @@
       calc(var(--pad-x) + var(--safe-left));
   }
   main::-webkit-scrollbar { width:0; height:0; }
-  body.keyboard-open { padding-bottom:0; }
-  body.keyboard-open main {
-    padding-bottom:calc(var(--keyboard-inset) + 28px); }
+  /* 键盘弹起 main 内边距/高度不变：不挤压页面、不跳动；
+     字段被遮时只做最小滚动（scrollFieldIntoView）。 */
   body.overlay-locked { position:static; width:auto; }
   body.overlay-locked main { overflow:hidden; touch-action:none; }
   /* 诊断日志抽屉：液态玻璃同主抽屉，日志区内滚 */
@@ -2039,7 +2036,15 @@ function syncViewport(syncPagerToo) {
   setRootVar("--visual-height", Math.round(visualHeight) + "px");
   setRootVar("--keyboard-inset", keyboardInset + "px");
   if (document.body && document.body.classList) {
+    const wasOpen = document.body.classList.contains("keyboard-open");
     document.body.classList.toggle("keyboard-open", keyboardInset >= 80);
+    if (!wasOpen && keyboardInset >= 80 &&
+        typeof scrollFieldIntoView === "function") {
+      const ae = document.activeElement;
+      if (ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA")) {
+        scrollFieldIntoView(ae);
+      }
+    }
   }
   if (syncPagerToo && typeof syncPager === "function") syncPager();
 }
@@ -2403,7 +2408,7 @@ function promptUnlock() {
     $("sys-scrim").classList.remove("menu-scrim");
     $("sys-scrim").classList.add("open");
     $("unlock-alert").classList.add("open");
-    setTimeout(() => { try { $("unlock-passphrase").focus(); } catch (e) {} }, 80);
+    setTimeout(() => { try { $("unlock-passphrase").focus({preventScroll: true}); } catch (e) { $("unlock-passphrase").focus(); } }, 80);
   });
 }
 $("unlock-submit").addEventListener("click", async () => {
@@ -4256,17 +4261,20 @@ function renderDevice(state) {
     (paired ? " ok" : importOnly ? " warn" : ""));
   setText($("device-status"),
     paired ? "已配对" : importOnly ? "待配对" : "准备配对");
-  /* 准入=回环隧道通+网络可达（Wi-Fi 或蜂窝任一）；Wi-Fi 未连
-     但蜂窝可用不误报阻断。 */
+  /* 准入=Wi-Fi + 回环隧道，两者缺一不可，蜂窝不能代替 Wi-Fi。
+     文案按真实状态说清缺哪一个，不误报。 */
   const device0 = state.device || {};
-  const netOk = device0.wifi === true || device0.cellular === true;
-  const netDown = device0.wifi === false && device0.cellular === false;
+  const wifiOk = device0.wifi === true;
+  const loopOk = device0.loopback === true;
   setText($("device-status-note"), paired
-    ? (device0.loopback === true && netOk ? "可签名与续签"
-      : device0.loopback === true && netDown
-        ? "回环隧道已连接，未检测到可用网络"
-      : device0.loopback === false ? "开启回环隧道后可签名与续签"
-      : "正在检测回环隧道与网络…")
+    ? (loopOk && wifiOk ? "可签名与续签"
+      : loopOk && device0.wifi === false
+        ? "回环隧道已连接，连接 Wi-Fi 后才能签名与续签"
+      : wifiOk && device0.loopback === false
+        ? "Wi-Fi 已连接，开启回环隧道后才能签名与续签"
+      : device0.wifi === false && device0.loopback === false
+        ? "连接 Wi-Fi 并开启回环隧道后才能签名与续签"
+      : "正在检测 Wi-Fi 与回环隧道…")
     : importOnly ? "准备一份这台 iPhone 的配对文件。"
     : "在这台 iPhone 上完成系统确认。");
   /* 配对流程卡只在未配对时出现（wd showsPairingSetup） */
@@ -4325,7 +4333,7 @@ function renderDevice(state) {
   if (showFields) {
     const stages = ["开发者模式", "设备配对", "回环隧道", "完成"];
     const loopDone = device.loopback === true;
-    const allDone = loopDone && netOk;
+    const allDone = loopDone && wifiOk;
     const progSig = stages.join("/") + "|" + loopDone + "|" + allDone;
     if (prog.dataset.sig !== progSig) {
       prog.dataset.sig = progSig;
@@ -4341,15 +4349,12 @@ function renderDevice(state) {
     }
     const stateText = (v, yes, no) =>
       v === true ? [yes, "ok"] : v === false ? [no, "bad"] : ["—", ""];
-    /* Wi-Fi/蜂窝行显示真实状态：单项未连但另一项可用只是中性
-       「未连接」，不报红「不可用」；两者都未连才报不可用。 */
-    const netText = (v, yes) =>
-      v === true ? [yes, "ok"]
-      : v === false ? (netDown ? ["不可用", "bad"] : ["未连接", ""])
-      : ["—", ""];
+    /* Wi-Fi 是签名续签硬门槛：未连报红「未连接」；蜂窝只是
+       真实状态展示，未连中性、不影响准入判断。 */
     const loop = stateText(device.loopback, "已连接", "未连接");
-    const wifi = netText(device.wifi, "已连接");
-    const cell = netText(device.cellular, "可用");
+    const wifi = stateText(device.wifi, "已连接", "未连接");
+    const cell = device.cellular === true ? ["可用", "ok"]
+      : device.cellular === false ? ["未连接", ""] : ["—", ""];
     const fieldSig = JSON.stringify([loop, wifi, cell, device.udid]);
     if (fields.dataset.sig !== fieldSig) {
       fields.dataset.sig = fieldSig;
@@ -4940,8 +4945,10 @@ function updateLoginButton() {
     replacingAccount ? "重新验证账号" : "添加账号", "正在登录…");
 }
 function scrollFieldIntoView(field) {
-  /* 键盘弹起不乱跳：只在字段真被键盘遮住时做最小位移，
-     不做居中平滑滚动。 */
+  /* 键盘弹起不挤压不乱跳：字段真被键盘遮住时只在其所在
+     滚动容器（main 或抽屉内部）做最小滚动位移；抽屉本身
+     只平移不缩高，弹窗不滚、不居中滚动。 */
+  if (field.closest && field.closest(".sys-alert")) return;
   setTimeout(() => {
     syncViewport();
     if (!field.getBoundingClientRect) return;
@@ -4949,7 +4956,10 @@ function scrollFieldIntoView(field) {
     const visualHeight = window.visualViewport && window.visualViewport.height
       ? window.visualViewport.height : window.innerHeight;
     const covered = rect.bottom - (visualHeight - 16);
-    const scroller = pageScroller();
+    const drawer = field.closest
+      ? field.closest(".drawer,.subdrawer") : null;
+    const scroller = drawer
+      ? drawer.querySelector(".drawer-scroll") : pageScroller();
     if (covered > 0 && scroller) {
       scroller.scrollTop = (scroller.scrollTop || 0) + covered;
     }
@@ -4971,14 +4981,14 @@ $("login-form").addEventListener("submit", (event) => {
 $("login-email").addEventListener("keydown", (event) => {
   if (event.key === "Enter") {
     event.preventDefault();
-    $("login-password").focus();
+    try { $("login-password").focus({preventScroll: true}); } catch (e) { $("login-password").focus(); }
   }
 });
 $("login-button").addEventListener("click", async () => {
   const email = $("login-email").value.trim();
   const password = $("login-password").value;
-  if (!email) { $("login-email").focus(); return; }
-  if (!password) { $("login-password").focus(); return; }
+  if (!email) { try { $("login-email").focus({preventScroll: true}); } catch (e) { $("login-email").focus(); } return; }
+  if (!password) { try { $("login-password").focus({preventScroll: true}); } catch (e) { $("login-password").focus(); } return; }
   $("login-password").value = "";
   updateLoginButton();
   openTaskDrawer("login");
@@ -5326,7 +5336,6 @@ $("quit-button").addEventListener("click", () => {
 document.addEventListener("focusin", (event) => {
   const t = event.target;
   if (!t || (t.tagName !== "INPUT" && t.tagName !== "TEXTAREA")) return;
-  if (document.body.classList.contains("overlay-locked")) return;
   /* 不居中滚动挤页面：只在字段被键盘遮住时最小位移 */
   scrollFieldIntoView(t);
 });

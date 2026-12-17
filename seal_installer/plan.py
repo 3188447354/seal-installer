@@ -13,7 +13,7 @@ class Step:
 
 
 INSTALL_STEPS: tuple[Step, ...] = (
-    Step("doctor", "检查环境", "回环 VPN、网络、存储空间"),
+    Step("doctor", "检查环境", "Wi-Fi、回环 VPN、存储空间"),
     Step("pair", "配对本机", "在开发者模式里与这台手机配对"),
     Step("login", "登录 Apple ID", "密码只用来登录，不保存"),
     Step("download", "准备安装包", "读取你上传的包并校验"),

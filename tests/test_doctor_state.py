@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 from seal_installer.doctor import (
-    CheckResult, check_loopback, check_network, has_failure,
+    CheckResult, check_loopback, check_wifi, has_failure,
     parse_ifconfig, render, run_doctor, summary_sentence,
 )
 from seal_installer.state import StateStore, redact
@@ -26,41 +26,43 @@ class DoctorTests(unittest.TestCase):
     def test_summary_sentence_one_line_no_tech_detail(self):
         results = [
             CheckResult("宿主", "ok", "a-Shell / a-Shell mini"),
+            CheckResult("Wi-Fi", "fail", "Wi-Fi 未连接", "连接 Wi-Fi"),
             CheckResult("回环 VPN", "fail", "10.7.0.1 没有回环响应", "打开回环"),
-            CheckResult("网络", "fail", "Wi-Fi 与蜂窝数据均未连接", "连网"),
             CheckResult("设备配对服务", "info", "10.7.0.1:49152 未响应"),
         ]
         line = summary_sentence(results)
-        self.assertEqual(line, "回环隧道未连接，请开启回环工具后重试。")
+        self.assertEqual(line, "签名续签需要 Wi-Fi 和回环隧道，请连接 Wi-Fi 后重试。")
         for tech in ("en0", "192.168", "10.7.0.1", "49152", "***IP***"):
             self.assertNotIn(tech, line)
 
-    def test_cellular_with_tunnel_is_normal_not_wifi_block(self):
-        # 截图场景：5G、回环已连接、Wi-Fi 未连 -> 准入通过，不误报
+    def test_cellular_with_tunnel_still_needs_wifi(self):
+        # 截图场景：5G、回环已连接、Wi-Fi 未连 -> 硬门槛不放行，
+        # 文案准确：隧道已连、需连接 Wi-Fi 才能签名续签
         state = {"wifi": False, "cellular": True, "loopback": True}
-        results = [check_loopback(state), check_network(state)]
-        self.assertFalse(has_failure(results))
-        self.assertIsNone(summary_sentence(results))
+        results = [check_wifi(state), check_loopback(state)]
+        self.assertTrue(has_failure(results))
+        self.assertEqual(results[0].status, "fail")
+        self.assertIn("不能代替 Wi-Fi", results[0].detail)
         self.assertEqual(results[1].status, "ok")
-        self.assertIn("蜂窝", results[1].detail)
-
-    def test_network_admission_matrix(self):
-        self.assertEqual(check_network(
-            {"wifi": True, "cellular": False}).status, "ok")
-        self.assertEqual(check_network(
-            {"wifi": False, "cellular": False}).status, "fail")
-        unknown = check_network({"wifi": None, "cellular": None})
-        self.assertEqual(unknown.status, "warn")
-        # 测不到不阻断、不上页面报红
-        self.assertIsNone(summary_sentence([unknown]))
         self.assertEqual(
-            summary_sentence([check_network(
-                {"wifi": False, "cellular": False})]),
-            "未检测到可用网络，请连接 Wi-Fi 或开启蜂窝数据后重试。")
+            summary_sentence(results),
+            "签名续签需要 Wi-Fi 和回环隧道，请连接 Wi-Fi 后重试。")
+
+    def test_wifi_admission_matrix(self):
+        self.assertEqual(check_wifi(
+            {"wifi": True, "cellular": False}).status, "ok")
+        self.assertEqual(check_wifi(
+            {"wifi": False, "cellular": True}).status, "fail")
+        self.assertEqual(check_wifi(
+            {"wifi": False, "cellular": False}).status, "fail")
+        unknown = check_wifi({"wifi": None, "cellular": True})
+        self.assertEqual(unknown.status, "fail")
+        self.assertIn("未检测到", unknown.detail)
 
     def test_summary_sentence_warn_and_ok(self):
         self.assertIsNone(summary_sentence(
-            [CheckResult("网络", "ok", "蜂窝数据可用（Wi-Fi 未连接）")]))
+            [CheckResult("Wi-Fi", "ok", "Wi-Fi 已连接"),
+             CheckResult("回环 VPN", "ok", "回环通")]))
         # 动态端口不在 49152 是常态，不报红
         self.assertIsNone(summary_sentence([CheckResult(
             "设备配对服务", "info", "10.7.0.1:49152 未响应")]))

@@ -360,7 +360,13 @@ class PageInitTest(unittest.TestCase):
             "html, body { height:var(--stable-height); overflow:hidden;",
             "overflow-y:auto; overflow-x:hidden;",
             "pageScroller", "setPageScrollTop",
-            "body.keyboard-open main {",
+            # 键盘不挤压：抽屉只平移不缩高、弹窗锚 stable 平移
+            "body.keyboard-open .subdrawer.keyboard-aware.open",
+            "body.keyboard-open .drawer.has-input.open",
+            "body.keyboard-open #unlock-alert.open",
+            "top:calc(var(--stable-height) / 2)",
+            'field.closest(".sys-alert")',
+            'drawer.querySelector(".drawer-scroll")', 
             # 诊断日志抽屉带复制/关闭
             'id="log-drawer"', 'id="log-scrim"',
             'id="copy-log-button"', 'id="clear-log-button"',
@@ -380,10 +386,17 @@ class PageInitTest(unittest.TestCase):
         self.assertNotIn("window.scrollTo", page)
         # 日志不再内联展开、复制行合并进抽屉
         self.assertNotIn('id="copy-log-row"', page)
-        # 设备页：隧道通+蜂窝可用不误报 Wi-Fi 阻断
-        self.assertIn("可签名与续签", page)
+        # 设备页：Wi-Fi+回环双硬门槛，隧道通 Wi-Fi 未连准确提示
+        self.assertIn("回环隧道已连接，连接 Wi-Fi 后才能签名与续签", page)
+        self.assertIn("连接 Wi-Fi 并开启回环隧道后才能签名与续签", page)
         self.assertNotIn("可启动 Wi-Fi 签名与续签", page)
-        self.assertIn('netText(device.wifi, "已连接")', page)
+        self.assertNotIn("蜂窝数据可用（Wi-Fi 未连接）", page)
+        # 键盘不挤压：无 main 键盘内边距、无抽屉缩高
+        self.assertNotIn("body.keyboard-open main {", page)
+        self.assertNotIn(
+            "height:min(var(--drawer-h),calc(var(--visual-height)", page)
+        self.assertNotIn(
+            "max-height:calc(var(--visual-height) - var(--safe-top)", page)
         # 应用列表无刷新按钮，只下拉刷新
         self.assertNotIn('id="refresh-list"', page)
         self.assertNotIn(".refresh-list", page)
