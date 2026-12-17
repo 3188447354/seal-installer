@@ -1,4 +1,4 @@
-"""证书共用：p12 互导 + 新建前冲突拦截（不与桌面 Seal 抢证书）。"""
+"""p12 私钥证书导入导出（口令/配对/门户核对）。"""
 
 from __future__ import annotations
 
@@ -63,99 +63,6 @@ class CertShareFileTest(unittest.TestCase):
         raw = certshare.export_p12(vault, EMAIL, "right-pw")
         with self.assertRaises(certshare.CertShareError):
             certshare.open_import_p12(raw, "wrong-pw")
-
-
-class CertificateGuardTest(unittest.TestCase):
-    def _ctx(self, pick):
-        config = InstallerConfig(state_dir=Path("/tmp"),
-                                 offline_doctor=True)
-        asked = []
-
-        def ask_choice(title, message, options):
-            asked.append((title, message, list(options)))
-            return pick(options) if callable(pick) else pick
-
-        ctx = Context(config=config,
-                      callbacks=Callbacks(ask_choice=ask_choice),
-                      vault=FakeVault())
-        ctx.email = EMAIL
-        ctx.team = SimpleNamespace(id="TEAM123456", free=True)
-        return ctx, asked
-
-    def test_existing_seal_cert_blocks_silent_create(self):
-        _key, cert_der = make_cert()
-        ctx, asked = self._ctx(lambda opts: opts[0])  # 取消去导入
-        portal = SimpleNamespace(
-            certificates=lambda team: [portal_entry(cert_der)],
-            call=mock.Mock(side_effect=AssertionError("不许新建")))
-        with self.assertRaises(CancelledError):
-            VendorCore()._certificate(ctx, portal, "TEAM123456")
-        self.assertEqual(asked[0][0], "检测到已有签名证书")
-        self.assertIn("共用一张", asked[0][2][0])
-
-    def test_create_only_after_explicit_choice(self):
-        _key, cert_der = make_cert()
-        ctx, _asked = self._ctx(lambda opts: opts[1])  # 仍新建
-        # 本机私钥对上新建回来的证书：先把门户列表换成本机证书
-        calls = []
-
-        def certificates(team):
-            if not calls:
-                return [portal_entry(cert_der)]
-            raw = ctx.vault.get(key_entry(EMAIL))
-            mine = crypto.rsa_from_der(raw)
-            return [portal_entry(cert_der),
-                    {"certContent": cert_der, "machineName": "Seal Installer",
-                     "serialNumber": "9999", "machineId": "MID-2",
-                     "_key": mine}]
-
-        # 新建证书本体与本机私钥配对的真证书
-        from tests.test_snapshot_options import make_cert as _mc
-        # 用本机私钥签一张证书冒充 Apple 签发
-        def call(endpoint, team, body):
-            calls.append((endpoint, body))
-            return {"certRequest": {"certRequestId": "REQ1"}}
-
-        portal = SimpleNamespace(certificates=certificates, call=call)
-        # 第二次列表里 certificateId 对上 REQ1 即认领
-        orig = certificates
-
-        def certificates2(team):
-            entries = orig(team)
-            if calls:
-                entries[1] = dict(entries[1], certificateId="REQ1")
-            return entries
-
-        portal.certificates = certificates2
-        cert = VendorCore()._certificate(ctx, portal, "TEAM123456")
-        self.assertEqual(cert.serial, "9999")
-        self.assertEqual(calls[0][1]["machineName"], "Seal Installer")
-
-    def test_full_quota_offers_import_before_revoke(self):
-        _k1, der1 = make_cert()
-        _k2, der2 = make_cert()
-        ctx, asked = self._ctx(lambda opts: opts[0])  # 取消去导入
-        portal = SimpleNamespace(
-            certificates=lambda team: [portal_entry(der1),
-                                       portal_entry(der2, serial="5678")],
-            call=mock.Mock(side_effect=AssertionError("不许新建")),
-            revoke=mock.Mock(side_effect=AssertionError("不许撤销")))
-        with self.assertRaises(CancelledError):
-            VendorCore()._certificate(ctx, portal, "TEAM123456")
-        self.assertEqual(asked[0][0], "证书名额已满")
-        self.assertIn("共用一张", asked[0][2][0])
-        self.assertTrue(any("桌面 Seal" in o for o in asked[0][2]))
-
-    def test_matching_local_key_reuses_without_asking(self):
-        key, cert_der = make_cert()
-        ctx, asked = self._ctx(lambda opts: opts[0])
-        ctx.vault.set(key_entry(EMAIL), crypto.rsa_to_der(key))
-        portal = SimpleNamespace(
-            certificates=lambda team: [portal_entry(cert_der)],
-            call=mock.Mock(side_effect=AssertionError("不许新建")))
-        cert = VendorCore()._certificate(ctx, portal, "TEAM123456")
-        self.assertEqual(cert.serial, "1234")
-        self.assertEqual(asked, [])
 
 
 class ImportCertificateTest(unittest.TestCase):

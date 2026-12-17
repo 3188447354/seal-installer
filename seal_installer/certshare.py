@@ -1,4 +1,4 @@
-"""与桌面 Seal 共用一张签名证书（p12 互导）。
+"""p12 私钥证书导入导出（与桌面 Seal 共用一张证书）。
 
 根因：免费 Team 同时最多 2 张开发证书。安装器与桌面 Seal 各自
 生成私钥、各自向 Apple 建证，就会占满名额；之后任一侧再建证
@@ -20,7 +20,6 @@ from typing import Any
 
 from . import accounts as accounts_mod
 
-FREE_CERT_LIMIT = 2  # 免费 Team 同时可持有的开发证书数
 MAX_P12_BYTES = 256 * 1024
 
 
@@ -69,7 +68,7 @@ def _check_pair(cert_der: bytes, key: Any) -> tuple[str, str, int]:
 
 
 def export_p12(vault: Any, email: str, password: str) -> bytes:
-    """本机证书+私钥 → 带口令 p12（给桌面 Seal 导入共用）。
+    """本机证书+私钥 → 带口令 p12（导出到文件 App）。
 
     本机只有私钥、还没拿到证书本体时如实报错：先在安装器里
     签名/续签一次，证书本体才会存进保险库。
@@ -78,7 +77,7 @@ def export_p12(vault: Any, email: str, password: str) -> bytes:
     if not email:
         raise CertShareError("没有选中的 Apple ID。")
     if not password:
-        raise CertShareError("请给导出的 p12 设置口令，桌面 Seal 导入时要输同一个。")
+        raise CertShareError("请给导出的 p12 设置口令，导入时要输同一个。")
     cert_der = vault.get(accounts_mod.cert_entry(email))
     raw_key = vault.get(accounts_mod.key_entry(email))
     if not cert_der or not raw_key:

@@ -322,6 +322,10 @@ class PageInitTest(unittest.TestCase):
             "正在向 Apple 服务器查询 App ID 记录",
             "查不到 Apple 服务器记录", "已同步 Apple 服务器记录",
             "Apple 服务器上暂无 App ID 记录",
+            # p12 私钥证书导入导出（App 签名页）
+            "p12 私钥证书", "导入 p12", "导出 p12",
+            "import_certificate", "export_certificate",
+            "cert-p12-input", "保存到文件 App",
             # 我的页不叠加边距缩窄，与应用页同 20 边距全宽
             "--pad-x:20px;",
             "#view-me { padding-left:0; padding-right:0; }",

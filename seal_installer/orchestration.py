@@ -1033,6 +1033,66 @@ class VendorCore:
                     "error": "查不到 Apple 服务器记录："
                              + _redact_text(str(exc))}
 
+    def import_certificate(self, config: Any, vault: Any, email: str,
+                           data: bytes, password: str) -> dict:
+        """导入 p12 私钥证书，与桌面 Seal 共用一张证书。
+
+        先校验文件本身（口令/配对/未过期），再用已保存会话查
+        门户：证书必须在该账号 Team 列表里（同序列号且本体
+        一致）才落保险库。查不到说明是别的账号的或已被撤销，
+        如实报错、旧私钥原样保留，不冒充共用成功。
+        """
+        from . import certshare
+
+        email = accounts_mod.normalize_email(email)
+        if not email:
+            return {"ok": False, "error": "没有选中的 Apple ID。"}
+        try:
+            cert_der, key, serial, name, expires = \
+                certshare.open_import_p12(data, password)
+        except certshare.CertShareError as exc:
+            return {"ok": False, "error": str(exc)}
+        ctx = Context(config=config, callbacks=Callbacks(), vault=vault,
+                      mode="login", target_email=email)
+        ctx.email = email
+        ctx.accounts = accounts_mod.AccountRegistry(vault)
+        if ctx.accounts.get(email) is None:
+            return {"ok": False, "error": "这个账号不在列表里，先添加 Apple ID。"}
+        try:
+            with self._guard(ctx):
+                if not self._resume_session(ctx):
+                    return {"ok": False,
+                            "error": "登录已失效，请先重新验证 Apple ID 再导入证书。"}
+                from .vendor.baristore.apple import portal as portal_mod
+
+                portal = portal_mod.Portal(ctx.gs, ctx.account)
+                team = self._select_team(ctx, portal)
+                # 只认本体完全一致：序列号相同不算同一张证书
+                listed = next(
+                    (entry for entry in portal.certificates(team.id)
+                     if entry.get("certContent") == cert_der), None)
+                if listed is None:
+                    return {"ok": False, "error":
+                            "Apple 服务器上查不到这张证书：它属于别的 "
+                            "Apple ID，或已被撤销。请在桌面 Seal 里"
+                            "重新导出当前证书再导入。"}
+                certshare.adopt_imported(
+                    vault, email, cert_der, key, serial, name, expires)
+                ctx.accounts.reload()  # adopt 已写登记，旧缓存不能盖回去
+                self._registry(ctx).update_meta(
+                    email, team_id=str(getattr(team, "id", "") or ""),
+                    team_name=str(getattr(team, "name", "") or ""))
+                _log("cert import: %s adopted shared certificate …%s"
+                     % (email, serial[-6:]))
+                return {"ok": True, "cert_name": name,
+                        "cert_expires": expires}
+        except StepError as exc:
+            return {"ok": False, "error": _redact_text(str(exc))}
+        except Exception as exc:
+            _log("cert import failed: %s" % _redact_text(str(exc)))
+            return {"ok": False,
+                    "error": "导入证书失败：" + _redact_text(str(exc))}
+
     @staticmethod
     def _cert_name_expires(cert_der: bytes) -> tuple[str, int]:
         """证书本体 → (CN 名字, 到期 epoch)；解析不到 ("", 0)。"""

@@ -653,6 +653,20 @@
   .portal-note { font-size:14px; color:var(--muted);
     margin-top:8px; line-height:1.45; }
   .portal-note.bad { color:var(--bad); }
+  /* p12 私钥证书卡：导入/导出与桌面 Seal 共用一张证书 */
+  .cert-p12-input { width:100%; box-sizing:border-box; margin-top:14px;
+    padding:13px 16px; border:1px solid var(--line); border-radius:16px;
+    background:transparent; color:var(--text);
+    font-size:16px; font-family:inherit; outline:none; }
+  .cert-p12-input:focus { border-color:var(--accent); }
+  .cert-p12-btns { display:flex; gap:12px; margin-top:14px; }
+  .cert-p12-btns button { flex:1; padding:13px 8px; border-radius:16px;
+    border:1px solid var(--accent); background:transparent;
+    color:var(--accent); font-size:16px; font-weight:600;
+    font-family:inherit; cursor:pointer; white-space:nowrap;
+    transition:transform .16s ease-out, opacity .16s ease-out; }
+  .cert-p12-btns button:active { transform:scale(.985); }
+  .cert-p12-btns button:disabled { opacity:.38; }
   .chev-updown { color:var(--faint); font-size:13px; margin-left:6px; }
   /* 设备页四段进度 + 字段卡 */
   .hero-card { position:relative; }
@@ -4733,6 +4747,101 @@ function renderCert(state) {
       "已同步 Apple 服务器记录。"));
   }
   stack.appendChild(quota);
+
+  /* p12 私钥证书：导入桌面 Seal 导出的 p12 共用一张证书，
+     或导出本机证书 p12 到文件 App。口令两边输同一个；
+     导入后端校验口令/私钥配对/未过期并向 Apple 门户核对。 */
+  const p12Card = el("div", "quota-card");
+  const p12Head = el("div", "quota-head");
+  p12Head.appendChild(el("span", "quota-title", "p12 私钥证书"));
+  p12Card.appendChild(p12Head);
+  p12Card.appendChild(el("div", "quota-note",
+    "导入 p12 后用这张证书签名；导出本机证书 p12 " +
+    "保存到文件 App。"));
+  const p12Password = document.createElement("input");
+  p12Password.type = "password";
+  p12Password.className = "cert-p12-input";
+  p12Password.placeholder = "p12 口令（导入输导出时的，导出自设）";
+  p12Password.autocomplete = "off";
+  p12Password.autocapitalize = "none";
+  p12Password.value = renderCert.p12Password || "";
+  p12Password.addEventListener("input", () => {
+    renderCert.p12Password = p12Password.value;
+  });
+  p12Card.appendChild(p12Password);
+  const p12Btns = el("div", "cert-p12-btns");
+  const importBtn = el("button", "", "导入 p12");
+  importBtn.type = "button";
+  const exportBtn = el("button", "", "导出 p12");
+  exportBtn.type = "button";
+  const p12File = document.createElement("input");
+  p12File.type = "file";
+  p12File.accept = ".p12,application/x-pkcs12";
+  p12File.className = "hidden";
+  importBtn.addEventListener("click", () => p12File.click());
+  p12File.addEventListener("change", async () => {
+    const file = p12File.files && p12File.files[0];
+    p12File.value = "";
+    if (!file) return;
+    if (file.size > 256 * 1024) {
+      errorAlert("无法导入证书", "p12 文件超过 256 KB。");
+      return;
+    }
+    const dataUrl = await new Promise((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ""));
+      reader.onerror = () => resolve("");
+      reader.readAsDataURL(file);
+    });
+    const base64 = dataUrl.split(",")[1] || "";
+    if (!base64) {
+      errorAlert("无法导入证书", "p12 文件读不出来。");
+      return;
+    }
+    importBtn.disabled = true;
+    exportBtn.disabled = true;
+    toast("正在导入证书…");
+    const result = await action({action: "import_certificate",
+      email: current.email, password: p12Password.value,
+      p12_base64: base64});
+    importBtn.disabled = false;
+    exportBtn.disabled = false;
+    if (result.status === 200) {
+      renderCert.p12Password = "";
+      showAlert({title: "证书已导入",
+        message: "安装器之后用这张证书签名。",
+        buttons: [{label: "知道了", role: "default"}]});
+    }
+  });
+  exportBtn.addEventListener("click", () => {
+    if (!p12Password.value) {
+      errorAlert("无法导出证书",
+        "先给 p12 设置一个口令，导入时输同一个。");
+      return;
+    }
+    showAlert({title: "导出证书 p12？",
+      message: "文件含签名私钥（口令保护），只给自己导入使用，勿发给他人。",
+      buttons: [{label: "取消", role: "cancel"},
+        {label: "保存到文件 App", role: "default",
+         onClick: () => exportP12Cert()}]});
+  });
+  async function exportP12Cert() {
+    exportBtn.disabled = true;
+    const result = await action({action: "export_certificate",
+      email: current.email, password: p12Password.value});
+    exportBtn.disabled = false;
+    if (result.status === 200) {
+      showAlert({title: "已保存证书文件",
+        message: (result.data && result.data.saved) ||
+          "已保存到文件 App。",
+        buttons: [{label: "知道了", role: "default"}]});
+    }
+  }
+  p12Btns.appendChild(importBtn);
+  p12Btns.appendChild(exportBtn);
+  p12Card.appendChild(p12Btns);
+  p12Card.appendChild(p12File);
+  stack.appendChild(p12Card);
 
   /* 已签名 App 卡：每项应用名/App ID(TeamID.BundleID)/
      Bundle ID/有效期至；扩展单独项「名 · 扩展」，
