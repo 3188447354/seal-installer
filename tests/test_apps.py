@@ -446,6 +446,9 @@ class DrawerSnapshotTest(unittest.TestCase):
             "移除 IPA？", "删除记录？", "confirmDeleteApp",
             "删除后将从待安装列表中移除",
             "删除后将从已安装列表中移除，不会卸载手机上的应用。",
+            # 长按触摸兜底：a-Shell WebView pointercancel 不杀菜单
+            'node.addEventListener("touchstart"',
+            'event.pointerType === "touch") return;  /* 触摸走 touch 路 */',
             # 导出/错误系统弹窗、失败重试、子页导航方向
             "导出设备配对凭据？", "errorAlert", "无法导出配对文件",
             "无法上传 IPA", "retryButton", "sub-back-enter", "sub-exit",
@@ -668,6 +671,65 @@ class InstalledProofTest(unittest.TestCase):
             {"com.example.demo.ABC1234567": "WRONG00000"})
         self.assertEqual(
             registry.get(record.id).portal_app_id, "APPID99999")
+
+
+class DeleteAppTest(unittest.TestCase):
+    """移除 IPA：运行中只拦正在跑的那个；Seal 删除不复活。"""
+
+    def test_delete_other_app_while_running(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = SimpleNamespace(state_dir=Path(tmp))
+            service = AppService(config, FakeVault())
+            src = make_ipa(Path(tmp) / "demo.ipa")
+            status, data = service.accept_upload(src)
+            self.assertEqual(status, 200)
+            app_id = data["app"]["id"]
+            server = GuideServer(
+                lambda *a, **k: None, "install",
+                log_provider=lambda: [], app_service=service)
+            # 别的任务在跑：待安装照常移除
+            self.assertTrue(server.bridge.begin("install", "other-app"))
+            status, _ = server.handle_action({
+                "action": "delete_app", "app_id": app_id,
+                "which": "pending"})
+            self.assertEqual(status, 200)
+            self.assertEqual(service.registry.snapshot()["pending"], [])
+            # 正在跑的那个不许删
+            src2 = make_ipa(Path(tmp) / "demo2.ipa")
+            status, data = service.accept_upload(src2)
+            self.assertEqual(status, 200)
+            app_id2 = data["app"]["id"]
+            server.bridge.running_app_id = app_id2
+            status, data = server.handle_action({
+                "action": "delete_app", "app_id": app_id2,
+                "which": "pending"})
+            self.assertEqual(status, 409)
+            self.assertEqual(
+                len(service.registry.snapshot()["pending"]), 1)
+
+    def test_deleted_installed_seal_not_resurrected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            registry = AppRegistry(Path(tmp))
+            installed_at = int(time.time()) - 3600
+            record = registry.ensure_seal_official(
+                version="1.1.9", installed_at=installed_at,
+                signed_id="com.mjorb.seal.ABC1234567")
+            self.assertIsNotNone(record)
+            self.assertTrue(registry.delete(record.id, "installed"))
+            self.assertEqual(registry.snapshot()["installed"], [])
+            # 下次启动保险库旧记录同步：不复活
+            reopened = AppRegistry(Path(tmp))
+            self.assertIsNone(reopened.ensure_seal_official(
+                version="1.1.9", installed_at=installed_at,
+                signed_id="com.mjorb.seal.ABC1234567"))
+            self.assertEqual(reopened.snapshot()["installed"], [])
+            # 更新的真安装重新登记
+            newer = reopened.ensure_seal_official(
+                version="1.2.0", installed_at=installed_at + 7200,
+                signed_id="com.mjorb.seal.ABC1234567")
+            self.assertIsNotNone(newer)
+            self.assertEqual(
+                len(reopened.snapshot()["installed"]), 1)
 
 
 if __name__ == "__main__":

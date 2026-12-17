@@ -1141,8 +1141,12 @@ class GuideServer:
                 which = payload.get("which")
                 if which not in ("pending", "installed"):
                     return 400, {"ok": False, "error": "删除类型无效"}
-                if self.bridge.phase == "running":
-                    return 409, {"ok": False, "error": "运行中不能删除"}
+                if self.bridge.phase == "running" and \
+                        self.bridge.running_app_id == app_id:
+                    # 只拦正在签名/续签的那个应用；其他应用运行中
+                    # 也可移除，不许一个任务卡住全部删除。
+                    return 409, {"ok": False,
+                                 "error": "这个应用正在签名或续签，完成后再删除"}
                 if not self.app_service.delete(app_id, which):
                     return 409, {"ok": False, "error": "这个记录删不掉"}
                 return 200, {"ok": True}

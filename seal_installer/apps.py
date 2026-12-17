@@ -502,6 +502,10 @@ class AppRegistry:
         self._store = StateStore(self.state_dir / "apps.json")
         self._lock = threading.Lock()
         self._records: dict[str, AppRecord] = {}
+        # 已安装 Seal 记录被用户删除的墓碑（删除时刻的
+        # installed_at）：保险库旧安装记录同步不许复活它，
+        # 只有更新的真安装才重新登记。
+        self._seal_deleted_installed_at = 0
         self._details_attempted: set[str] = set()
         self._icon_attempted: set[str] = set()
         self._load()
@@ -512,6 +516,12 @@ class AppRegistry:
             data = self._store.load()
         except Exception:
             data = {}
+        if isinstance(data, dict):
+            try:
+                self._seal_deleted_installed_at = int(
+                    data.get("seal_deleted_installed_at") or 0)
+            except (TypeError, ValueError):
+                self._seal_deleted_installed_at = 0
         for item in data.get("apps", []) if isinstance(data, dict) else []:
             if not isinstance(item, dict) or not item.get("id"):
                 continue
@@ -540,9 +550,11 @@ class AppRegistry:
                 pass
 
     def _save_locked(self) -> None:
-        self._store.save(
-            {"apps": [asdict(r) for r in self._records.values()]}
-        )
+        self._store.save({
+            "apps": [asdict(r) for r in self._records.values()],
+            "seal_deleted_installed_at":
+                self._seal_deleted_installed_at,
+        })
 
     def records(self) -> list[AppRecord]:
         with self._lock:
@@ -570,6 +582,10 @@ class AppRegistry:
         """
         with self._lock:
             record = self._records.get(SEAL_APP_ID)
+            if record is None and installed_at and \
+                    installed_at <= self._seal_deleted_installed_at:
+                # 用户删过这条已安装记录，旧保险库记录不复活
+                return None
             if record is None and not (installed_at and signed_id):
                 return None
             if record is None:
@@ -801,6 +817,10 @@ class AppRegistry:
                     self._drop_icon_locked(record)
                     del self._records[app_id]
             elif which == "installed":
+                if record.is_seal and record.installed_at:
+                    self._seal_deleted_installed_at = max(
+                        self._seal_deleted_installed_at,
+                        record.installed_at)
                 record.installed_at = 0
                 record.expires = 0
                 record.installed_version = ""
