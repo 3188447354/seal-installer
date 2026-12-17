@@ -530,6 +530,13 @@ class PageInitTest(unittest.TestCase):
             'if (kind === "install" || kind === "refresh") '
             'return "standard";',
             "--sub-h",
+            # 点配对手势内自动开画中画 + iOS WebKit 旧接口 + 真实状态
+            'fadeInCard($("pair-card"));\n  drawPipCanvas("------", 1);'
+            '\n  startPip();',
+            'video.webkitSetPresentationMode("picture-in-picture")',
+            '$("pip-video").addEventListener("click", startPip);',
+            '"enterpictureinpicture"',
+            '"画中画已开启"',
         ]:
             self.assertIn(marker, html)
 

@@ -3409,6 +3409,7 @@ function buildDrawerSkeleton() {
       } else if (drawerKind === "pair") {
         const paired = !!(lastState && accountOf(lastState).paired);
         openTaskDrawer("pair");
+        startPip();
         action({action: "pair_only", force: paired});
       }
     });
@@ -3987,10 +3988,18 @@ async function startPip() {
       if (document.pictureInPictureElement !== video) {
         await video.requestPictureInPicture();
       }
-      $("pip-note").textContent = "";
+    } else if (video.webkitSetPresentationMode &&
+        video.webkitSupportsPresentationMode &&
+        video.webkitSupportsPresentationMode("picture-in-picture")) {
+      /* iOS WebKit 旧接口：同样须在点击手势内调用 */
+      if (video.webkitPresentationMode !== "picture-in-picture") {
+        video.webkitSetPresentationMode("picture-in-picture");
+      }
     } else {
       $("pip-note").textContent = "不支持画中画，请保持 a-Shell 在前台。";
+      return;
     }
+    updatePipButton();
   } catch (e) {
     $("pip-note").textContent = "画中画未开启，请保持 a-Shell 在前台。";
   }
@@ -4011,7 +4020,27 @@ function stopPip() {
   }
 }
 
+function pipActive() {
+  const video = $("pip-video");
+  return document.pictureInPictureElement === video ||
+    video.webkitPresentationMode === "picture-in-picture";
+}
+function updatePipButton() {
+  const active = pipActive();
+  $("pip-button").textContent = active ? "画中画已开启" : "开启画中画";
+  if (active) $("pip-note").textContent =
+    "小窗已开，切到系统设置输入配对码，a-Shell 在后台保活。";
+}
 $("pip-button").addEventListener("click", startPip);
+/* 点预览视频本身也开小窗（手势内触发） */
+$("pip-video").addEventListener("click", startPip);
+$("pip-video").addEventListener("enterpictureinpicture", updatePipButton);
+$("pip-video").addEventListener("leavepictureinpicture", () => {
+  $("pip-button").textContent = "开启画中画";
+  $("pip-note").textContent = "";
+});
+$("pip-video").addEventListener("webkitpresentationmodechanged",
+  updatePipButton);
 
 /* 提问卡/配对码出现淡入、消失淡出 */
 function fadeOutCard(card) {
@@ -4993,6 +5022,12 @@ $("me-cert-row").addEventListener("click", () => {
 function startPairing() {
   const paired = !!(lastState && accountOf(lastState).paired);
   openTaskDrawer("pair");
+  /* 点配对的手势内直接开画中画小窗：系统要求用户手势，
+     配对码还没出来先开窗，码到后小窗自动更新。
+     开不了（如 a-Shell 限制）不阻塞配对，抽屉里可再点开启。 */
+  fadeInCard($("pair-card"));
+  drawPipCanvas("------", 1);
+  startPip();
   action({action: "pair_only", force: paired});
 }
 $("pair-button").addEventListener("click", startPairing);
