@@ -113,12 +113,27 @@ global.history = {replaceState(a, b, url) {
 }};
 global.navigator = {};
 global.setInterval = () => 0;
-global.fetch = async (path) => ({
-  status: 200,
-  json: async () => path.includes("bootstrap")
-    ? {session: "s", csrf: "c"}
-    : path.includes("log") ? {lines: []} : {state: snapshot},
-});
+let stateCalls = 0;
+global.__stateCalls = () => stateCalls;
+if (snapshot.__oldSession) {
+  window.sessionStorage.setItem("seal-session",
+    JSON.stringify({session: "old-token", csrf: "old-csrf"}));
+}
+global.fetch = async (path) => {
+  if (path.includes("/api/state")) {
+    stateCalls += 1;
+    if (snapshot.__scenario === "401-recover" && stateCalls === 1) {
+      return {status: 401,
+              json: async () => ({error: "会话已断开"})};
+    }
+  }
+  return {
+    status: 200,
+    json: async () => path.includes("bootstrap")
+      ? {session: "new-token", csrf: "new-csrf"}
+      : path.includes("log") ? {lines: []} : {state: snapshot},
+  };
+};
 
 eval(js);
 
@@ -130,6 +145,10 @@ eval(js);
     listRows: byId["list-installed"].children.length,
     listTitle: byId["tab-installed"].className,
   };
+  out.stateCalls = global.__stateCalls();
+  out.sysAlertOpen = document.getElementById("sys-alert")._classes.has("open");
+  out.unlockOpen = document.getElementById("unlock-alert")._classes.has("open");
+  out.savedSession = window.sessionStorage.getItem("seal-session") || "";
   out.initialMeShown =
     !document.getElementById("view-me")._classes.has("hidden");
   out.initialPendingSel = byId["tab-pending"].className;
@@ -164,6 +183,13 @@ eval(js);
     (node.children || []).forEach(walk);
   })(byId["cert-stack"]);
   out.certText = texts.join("|");
+  const rowTexts = [];
+  (function walkRow(node) {
+    if (!node) return;
+    if (node.textContent) rowTexts.push(String(node.textContent));
+    (node.children || []).forEach(walkRow);
+  })(byId["list-installed"]);
+  out.installedRowText = rowTexts.join("|");
   console.log(JSON.stringify(out));
 })().catch((e) => { console.error("HARNESS FAIL", e); process.exit(1); });
 """
@@ -383,6 +409,32 @@ class PageInitTest(unittest.TestCase):
         for glyph in ("›", "✓", "···", "⇅", "ⓘ", "◉", "↻"):
             self.assertNotIn(glyph, page)
 
+    def test_old_token_401_recovers_without_dead_end_alert(self):
+        # 旧令牌进入：首个 /api/state 401，页面自动重换会话重试，
+        # 不弹「会话已失效」死路、不弹口令框，数据照常渲染
+        snap = dict(OLD_SNAPSHOT, __scenario="401-recover",
+                    __oldSession=True)
+        out = self.run_page(snap)
+        self.assertGreaterEqual(out["stateCalls"], 2)
+        self.assertFalse(out["sysAlertOpen"])
+        self.assertFalse(out["unlockOpen"])
+        self.assertIn("new-token", out["savedSession"])
+        self.assertEqual(out["countInstalled"], "1")
+
+    def test_session_recovery_markers(self):
+        page = (ROOT / "seal_installer" / "page.html").read_text(
+            encoding="utf-8")
+        for marker in (
+            "recoverSession", "/api/unlock", "remembered: true",
+            'id="unlock-alert"', 'id="unlock-passphrase"',
+            "输入保险库口令", "不用重新运行 seal",
+            "seal-session", "saveSession",
+        ):
+            self.assertIn(marker, page)
+        # 死路文案不许回来
+        self.assertNotIn("会话已失效", page)
+        self.assertNotIn("请重新运行 seal install", page)
+
     def test_restores_view_and_tab_from_server(self):
         # 切后台重载、本地存储全丢时，首个快照 ui_view/ui_tab
         # 把页面恢复到原页面原页签，不默认回已安装
@@ -422,6 +474,23 @@ class PageInitTest(unittest.TestCase):
         self.assertIn("com.example.other", out["certText"])
         self.assertIn("CT8QZ7352B.com.example.other",
                       out["certText"])
+
+    def test_installed_row_shows_real_expiry_date_centered(self):
+        # 已安装行右侧：上「x天」下真实到期日期（profile 到期
+        # 时间戳），空行不占位保证上下居中
+        import copy
+        import time
+        snap = copy.deepcopy(OLD_SNAPSHOT)
+        expires = int(time.time()) + 6 * 86400 + 3600
+        snap["apps"]["installed"][0]["expires"] = expires
+        out = self.run_page(snap)
+        lt = time.localtime(expires)
+        self.assertIn("7天", out["installedRowText"])
+        self.assertIn(f"{lt.tm_mon}月{lt.tm_mday}日到期",
+                      out["installedRowText"])
+        html = (ROOT / "seal_installer" / "page.html").read_text()
+        self.assertIn(".app-right > div:empty { display:none; }", html)
+        self.assertIn("justify-content:center", html)
 
     def test_broken_snapshot_does_not_kill_page(self):
         out = self.run_page(BROKEN_SNAPSHOT)

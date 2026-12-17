@@ -139,9 +139,86 @@ class GuideServerTests(unittest.TestCase):
             headers={"X-Seal-Request": "1"},
         )
         self.assertEqual(status, 200)
-        # 重换会话后旧会话失效
-        status, _h, _b = client.request("GET", "/api/catalog")
+        # 重换/轮换后旧会话仍可用：多页并存，不许互相踢掉
+        # （旧页面拿旧令牌进入不该报会话失效）
+        status, _h, _b = client.request("GET", "/api/state")
+        self.assertEqual(status, 200)
+        status, _data = client.action({"action": "cancel"})
+        self.assertEqual(status, 200)
+
+    def test_expired_session_rebuilds_with_bootstrap_code(self):
+        # 切后台超时：旧令牌 401 后页面用引导码自动重建，不成死路
+        server, client = self.make_server(lambda mode, cb, cancelled: {})
+        client.bootstrap(server.url)
+        for record in server._sessions.values():
+            record["expires"] = 0
+        status, _h, _b = client.request("GET", "/api/state")
         self.assertEqual(status, 401)
+        client.bootstrap(server.url)  # 页面 recoverSession 同路径
+        status, _h, _b = client.request("GET", "/api/state")
+        self.assertEqual(status, 200)
+
+    def test_restart_recovery_remembered_passphrase_silent(self):
+        # 服务重启后旧页面：旧引导码失效，记住口令开着静默恢复
+        server, client = self.make_server(lambda mode, cb, cancelled: {})
+        client.bootstrap(server.url)
+        old_url, port = server.url, server.port
+        server.stop()
+        self.servers.remove(server)
+        restarted = GuideServer(
+            lambda mode, cb, cancelled: {}, "install",
+            log_provider=lambda: [], port=port,
+            unlock_verifier=lambda passphrase: passphrase is None,
+        ).start()
+        self.servers.append(restarted)
+        self.assertEqual(restarted.port, port)  # 固定端口旧页面找得到
+        stale = Client(port)
+        stale.session = client.session
+        status, _h, _b = stale.request("GET", "/api/state")
+        self.assertEqual(status, 401)
+        status, _h, _b = stale.request(
+            "POST", "/api/bootstrap",
+            body={"code": urlsplit(old_url).query.split("=", 1)[1]},
+            headers={"X-Seal-Request": "1"})
+        self.assertEqual(status, 403)
+        status, _h, payload = stale.request(
+            "POST", "/api/unlock", body={"remembered": True},
+            headers={"X-Seal-Request": "1"})
+        self.assertEqual(status, 200)
+        data = json.loads(payload)
+        stale.session, stale.csrf = data["session"], data["csrf"]
+        status, _h, _b = stale.request("GET", "/api/state")
+        self.assertEqual(status, 200)
+
+    def test_restart_recovery_passphrase_prompt(self):
+        # 记住口令关着：静默恢复失败，输对口令在原页恢复；错口令拒绝
+        server = GuideServer(
+            lambda mode, cb, cancelled: {}, "install",
+            log_provider=lambda: [],
+            unlock_verifier=lambda passphrase: passphrase == "correct-pass",
+        ).start()
+        self.servers.append(server)
+        client = Client(server.port)
+        status, _h, payload = client.request(
+            "POST", "/api/unlock", body={"remembered": True},
+            headers={"X-Seal-Request": "1"})
+        self.assertEqual(status, 403)
+        self.assertIn("请输入保险库口令", payload.decode())
+        status, _h, payload = client.request(
+            "POST", "/api/unlock", body={"passphrase": "wrong-pass"},
+            headers={"X-Seal-Request": "1"})
+        self.assertEqual(status, 403)
+        self.assertIn("口令不对", payload.decode())
+        status, _h, payload = client.request(
+            "POST", "/api/unlock", body={"passphrase": "correct-pass"},
+            headers={"X-Seal-Request": "1"})
+        self.assertEqual(status, 200)
+        data = json.loads(payload)
+        client.session, client.csrf = data["session"], data["csrf"]
+        status, _h, _b = client.request("GET", "/api/state")
+        self.assertEqual(status, 200)
+        status, _data = client.action({"action": "cancel"})
+        self.assertEqual(status, 200)
 
     def test_csrf_origin_host_and_action_whitelist(self):
         server, client = self.make_server(lambda mode, cb, cancelled: {})

@@ -5,6 +5,10 @@
   HttpOnly/SameSite 会话后引导码立即失效，秘密不长期留在 URL。
 - 会话、CSRF token、引导码在内存里只存 SHA-256 摘要，
   比较用 hmac.compare_digest；进程退出全部失效，不持久化。
+- 会话失效（切后台超时、令牌轮换、服务重启后旧页面）不许成死路：
+  页面先用引导码自动重换会话；引导码也失效时，记住口令开着就
+  静默恢复，关着就在原页面弹保险库口令框，输对发新会话继续。
+  口令只在恢复时经本机回环提交校验，不落盘、不进日志。
 - 状态变更请求必须带 CSRF token 与自定义头，并校验 Host/Origin；
   动作白名单只有 start / answer / cancel / quit。
 - 快照只给页面必需字段，文本统一脱敏；账号邮箱、设备 UDID、
@@ -57,6 +61,10 @@ ALLOWED_ACTIONS = frozenset({
 RUN_MODES = ("install", "refresh", "pair", "login", "check")
 UI_VIEWS = ("apps", "me", "device", "account", "cert", "addaccount")
 COOKIE_NAME = "seal_session"
+# 固定端口：服务重启（自更新/重跑 seal）后旧页面还能找到新服务，
+# 靠自动重换会话/口令恢复接着用，不用换新页面。被占时退随机端口。
+DEFAULT_PORT = 18765
+SESSION_INVALID = "会话已断开，输入保险库口令即可继续，不用重新运行 seal"
 
 _STEP_TITLES = {step.step_id: step.title for step in INSTALL_STEPS}
 _STEP_FIXES = {
@@ -613,6 +621,7 @@ class GuideServer:
         port: int = 0,
         app_service: Any = None,
         update_checker: Callable[[], Any] | None = None,
+        unlock_verifier: Callable[[str | None], bool] | None = None,
     ):
         if mode not in ("install", "refresh"):
             raise ValueError(f"未知模式：{mode}")
@@ -634,11 +643,15 @@ class GuideServer:
         self._bootstrap_digest = _digest(self._bootstrap_code)
         self._bootstrap_expires = time.monotonic() + SESSION_ABSOLUTE_TTL
         self._bootstrap_failures = 0
-        self._session_digest: bytes | None = None
-        self._csrf_digest: bytes | None = None
-        self._csrf_token = ""
-        self._session_expires = 0.0
-        self._session_deadline = 0.0
+        # 多会话并存：重换/轮换不踢掉其他页面（旧页面、切后台重载页），
+        # 每会话自带 CSRF 摘要与过期时间，过期才清。
+        self._sessions: dict[bytes, dict[str, Any]] = {}
+        self._csrf_token = ""  # 最近发放的 CSRF，仅供页面 meta 占位
+        # 口令恢复：verifier(passphrase) 校验手输口令，
+        # verifier(None) 用记住的口令静默恢复（没记住返回 False）。
+        self.unlock_verifier = unlock_verifier
+        self._unlock_failures = 0
+        self._unlock_locked_until = 0.0
         self._lock = threading.Lock()
         self._shutdown = threading.Event()
         self._httpd: _Listener | None = None
@@ -665,7 +678,23 @@ class GuideServer:
     def start(self) -> "GuideServer":
         if self._thread is not None:
             return self
-        self._bind()
+        try:
+            self._bind()
+        except OSError:
+            if not self._requested_port:
+                raise
+            # 固定端口被占：先等旧服务退出（重启竞态），
+            # 还占着才退随机端口，新页面照常开。
+            for _ in range(20):
+                time.sleep(0.1)
+                try:
+                    self._bind()
+                    break
+                except OSError:
+                    continue
+            else:
+                self._requested_port = 0
+                self._bind()
         self._thread = threading.Thread(
             target=self._serve_loop, name="seal-guide-server", daemon=True
         )
@@ -702,8 +731,7 @@ class GuideServer:
                 pass
         # 会话与引导码随进程/服务器结束失效。
         with self._lock:
-            self._session_digest = None
-            self._csrf_digest = None
+            self._sessions.clear()
             self._csrf_token = ""
             self._bootstrap_digest = None
 
@@ -757,8 +785,33 @@ class GuideServer:
 
     # ---------- 会话 ----------
 
-    def _exchange_bootstrap(self, code: str) -> str | None:
-        """一次性引导码换会话 cookie 值；失败/过期/重放返回 None。"""
+    def _issue_session(self) -> tuple[str, str]:
+        """发一对新会话/CSRF（调用方持锁）。旧会话不失效，多页并存。"""
+        session = secrets.token_urlsafe(32)
+        csrf = secrets.token_urlsafe(32)
+        now = time.monotonic()
+        # 顺手清过期会话，防 dict 无界长。
+        for digest in [
+            d for d, rec in self._sessions.items()
+            if now > rec["expires"] or now > rec["deadline"]
+        ]:
+            del self._sessions[digest]
+        self._sessions[_digest(session)] = {
+            "expires": now + SESSION_TTL,
+            "deadline": now + SESSION_ABSOLUTE_TTL,
+            "csrf_digest": _digest(csrf),
+        }
+        self._csrf_token = csrf
+        return session, csrf
+
+    def _exchange_bootstrap(
+        self, code: str
+    ) -> tuple[str, str] | None:
+        """引导码换会话；失败/过期返回 None。
+
+        引导码在本次运行内可重复换：切后台重载、会话超时、令牌
+        被轮换后，页面靠它自动重建会话，不许报「会话已失效」死路。
+        """
         with self._lock:
             if (
                 self._bootstrap_digest is None
@@ -771,38 +824,72 @@ class GuideServer:
                 if self._bootstrap_failures >= 10:
                     self._bootstrap_digest = None
                 return None
-            # 内置浏览器切后台会重载页面丢会话，引导码在本次运行内可重复换会话。
-            session = secrets.token_urlsafe(32)
-            self._session_digest = _digest(session)
-            self._csrf_token = secrets.token_urlsafe(32)
-            self._csrf_digest = _digest(self._csrf_token)
-            now = time.monotonic()
-            self._session_expires = now + SESSION_TTL
-            self._session_deadline = now + SESSION_ABSOLUTE_TTL
-            return session
+            return self._issue_session()
+
+    def _unlock_session(
+        self, passphrase: str | None
+    ) -> tuple[str, str] | None:
+        """口令恢复会话：引导码失效（服务重启后旧页面）时用。
+
+        passphrase 为 None 表示用记住的口令静默恢复；没记住或
+        口令不对返回 None，页面再弹口令框。手输错口令限速，
+        防本机其他脚本拿这个接口猜口令。
+        """
+        if self.unlock_verifier is None:
+            return None
+        with self._lock:
+            if time.monotonic() < self._unlock_locked_until:
+                return None
+        try:
+            ok = bool(self.unlock_verifier(passphrase))
+        except Exception:
+            ok = False
+        with self._lock:
+            if not ok:
+                if passphrase is not None:
+                    self._unlock_failures += 1
+                    if self._unlock_failures >= 5:
+                        self._unlock_failures = 0
+                        self._unlock_locked_until = (
+                            time.monotonic() + 60)
+                return None
+            self._unlock_failures = 0
+            return self._issue_session()
+
+    def _session_record(
+        self, cookie_header: str | None, header_value: str | None
+    ) -> dict[str, Any] | None:
+        """按令牌找会话记录（调用方持锁）；过期清掉并返回 None。"""
+        # a-Shell 内置浏览器不存 cookie，会话改走自定义头；cookie 仅作兼容。
+        value = header_value or _cookie_value(cookie_header, COOKIE_NAME)
+        if not value:
+            return None
+        digest = _digest(value)
+        record = self._sessions.get(digest)
+        if record is None:
+            return None
+        now = time.monotonic()
+        if now > record["expires"] or now > record["deadline"]:
+            del self._sessions[digest]
+            return None
+        record["expires"] = min(now + SESSION_TTL, record["deadline"])
+        return record
 
     def _check_session(
         self, cookie_header: str | None, header_value: str | None = None
     ) -> bool:
-        # a-Shell 内置浏览器不存 cookie，会话改走自定义头；cookie 仅作兼容。
-        value = header_value or _cookie_value(cookie_header, COOKIE_NAME)
         with self._lock:
-            if not _matches(value, self._session_digest):
-                return False
-            now = time.monotonic()
-            if now > self._session_expires or now > self._session_deadline:
-                self._session_digest = None
-                self._csrf_digest = None
-                self._csrf_token = ""
-                return False
-            self._session_expires = min(
-                now + SESSION_TTL, self._session_deadline
-            )
-            return True
+            return self._session_record(cookie_header, header_value) is not None
 
-    def _check_csrf(self, token: str | None) -> bool:
+    def _check_csrf(
+        self, token: str | None,
+        cookie_header: str | None = None,
+        header_value: str | None = None,
+    ) -> bool:
         with self._lock:
-            return _matches(token, self._csrf_digest)
+            record = self._session_record(cookie_header, header_value)
+            return record is not None and _matches(
+                token, record["csrf_digest"])
 
     def _page_html(self) -> tuple[str, str]:
         # 自更新换了磁盘文件：重读模板，刷新即新版页面。
@@ -1247,10 +1334,11 @@ def _make_handler(guide: GuideServer) -> type[BaseHTTPRequestHandler]:
                 if not code or "/" in code:
                     self._error(403, "引导码无效")
                     return
-                session = guide._exchange_bootstrap(code)
-                if session is None:
+                issued = guide._exchange_bootstrap(code)
+                if issued is None:
                     self._error(403, "引导码无效或已过期")
                     return
+                session, _csrf = issued
                 cookie = (
                     f"{COOKIE_NAME}={session}; HttpOnly; SameSite=Strict; "
                     f"Path=/; Max-Age={SESSION_ABSOLUTE_TTL}"
@@ -1266,7 +1354,7 @@ def _make_handler(guide: GuideServer) -> type[BaseHTTPRequestHandler]:
                            "text/html; charset=utf-8", nonce=nonce)
                 return
             if not self._session_ok():
-                self._error(401, "会话无效，请重新运行 seal install")
+                self._error(401, SESSION_INVALID)
                 return
             if path == "/api/state":
                 self._json(200, {"ok": True, "state": guide.bridge.snapshot()})
@@ -1286,36 +1374,46 @@ def _make_handler(guide: GuideServer) -> type[BaseHTTPRequestHandler]:
                 self._error(403, "Host 不允许")
                 return
             path = urlsplit(self.path).path
-            if path == "/api/bootstrap":
+            if path in ("/api/bootstrap", "/api/unlock"):
+                # 会话建立/恢复：引导码自动重换，或口令恢复
+                # （remembered=true 用记住的口令静默恢复）。
                 if not self._origin_ok():
                     self._error(403, "Origin 不允许")
                     return
                 if self.headers.get("X-Seal-Request") != "1":
                     self._error(403, "缺少自定义请求头")
                     return
-                try:
-                    length = int(self.headers.get("Content-Length") or "")
-                except ValueError:
-                    self._error(400, "Content-Length 无效")
+                payload = self._read_json_body()
+                if payload is None:
                     return
-                if length < 0 or length > MAX_BODY:
-                    self._error(413, "请求过大")
-                    return
-                raw = self.rfile.read(length) if length else b""
-                try:
-                    payload = json.loads(raw.decode("utf-8") or "{}")
-                except (ValueError, UnicodeDecodeError):
-                    self._error(400, "JSON 无效")
-                    return
-                code = payload.get("code") if isinstance(payload, dict) else None
-                session = guide._exchange_bootstrap(code) if code else None
-                if session is None:
-                    self._error(403, "引导码无效或已过期")
-                    return
+                if path == "/api/bootstrap":
+                    code = payload.get("code")
+                    issued = (
+                        guide._exchange_bootstrap(code)
+                        if isinstance(code, str) and code else None)
+                    if issued is None:
+                        self._error(403, "引导码无效或已过期")
+                        return
+                else:
+                    if payload.get("remembered") is True:
+                        issued = guide._unlock_session(None)
+                        if issued is None:
+                            self._error(
+                                403, "没有记住的口令，请输入保险库口令")
+                            return
+                    else:
+                        passphrase = payload.get("passphrase")
+                        issued = (
+                            guide._unlock_session(passphrase)
+                            if isinstance(passphrase, str) and passphrase
+                            else None)
+                        if issued is None:
+                            self._error(
+                                403, "口令不对，检查后再输一次")
+                            return
+                session, csrf = issued
                 self._json(200, {
-                    "ok": True,
-                    "session": session,
-                    "csrf": guide._csrf_token,
+                    "ok": True, "session": session, "csrf": csrf,
                 })
                 return
             if path == "/api/upload":
@@ -1331,7 +1429,7 @@ def _make_handler(guide: GuideServer) -> type[BaseHTTPRequestHandler]:
                 self._error(404, "不存在")
                 return
             if not self._session_ok():
-                self._error(401, "会话无效，请重新运行 seal install")
+                self._error(401, SESSION_INVALID)
                 return
             if not self._origin_ok():
                 self._error(403, "Origin 不允许")
@@ -1339,7 +1437,9 @@ def _make_handler(guide: GuideServer) -> type[BaseHTTPRequestHandler]:
             if self.headers.get("X-Seal-Request") != "1":
                 self._error(403, "缺少自定义请求头")
                 return
-            if not guide._check_csrf(self.headers.get("X-Seal-CSRF")):
+            if not guide._check_csrf(self.headers.get("X-Seal-CSRF"),
+                              self.headers.get("Cookie"),
+                              self.headers.get("X-Seal-Session")):
                 self._error(403, "CSRF 校验失败")
                 return
             content_type = (self.headers.get("Content-Type") or "").split(";")[0]
@@ -1369,7 +1469,7 @@ def _make_handler(guide: GuideServer) -> type[BaseHTTPRequestHandler]:
         def _post_auth_ok(self) -> bool:
             """状态变更 POST 的统一校验：会话/Origin/自定义头/CSRF。"""
             if not self._session_ok():
-                self._error(401, "会话无效，请重新运行 seal install")
+                self._error(401, SESSION_INVALID)
                 return False
             if not self._origin_ok():
                 self._error(403, "Origin 不允许")
@@ -1377,7 +1477,9 @@ def _make_handler(guide: GuideServer) -> type[BaseHTTPRequestHandler]:
             if self.headers.get("X-Seal-Request") != "1":
                 self._error(403, "缺少自定义请求头")
                 return False
-            if not guide._check_csrf(self.headers.get("X-Seal-CSRF")):
+            if not guide._check_csrf(self.headers.get("X-Seal-CSRF"),
+                              self.headers.get("Cookie"),
+                              self.headers.get("X-Seal-Session")):
                 self._error(403, "CSRF 校验失败")
                 return False
             return True
@@ -1454,7 +1556,7 @@ def _make_handler(guide: GuideServer) -> type[BaseHTTPRequestHandler]:
                            {"Connection": "close"})
 
             if not self._session_ok():
-                reject(401, "会话无效，请重新运行 seal install")
+                reject(401, SESSION_INVALID)
                 return
             if not self._origin_ok():
                 reject(403, "Origin 不允许")
@@ -1462,7 +1564,9 @@ def _make_handler(guide: GuideServer) -> type[BaseHTTPRequestHandler]:
             if self.headers.get("X-Seal-Request") != "1":
                 reject(403, "缺少自定义请求头")
                 return
-            if not guide._check_csrf(self.headers.get("X-Seal-CSRF")):
+            if not guide._check_csrf(self.headers.get("X-Seal-CSRF"),
+                              self.headers.get("Cookie"),
+                              self.headers.get("X-Seal-Session")):
                 reject(403, "CSRF 校验失败")
                 return
             if guide.bridge.phase == "running":
@@ -1512,7 +1616,7 @@ def _make_handler(guide: GuideServer) -> type[BaseHTTPRequestHandler]:
                 reject(400, "应用列表未就绪")
                 return
             if not self._session_ok():
-                reject(401, "会话无效，请重新运行 seal install")
+                reject(401, SESSION_INVALID)
                 return
             if not self._origin_ok():
                 reject(403, "Origin 不允许")
@@ -1520,7 +1624,9 @@ def _make_handler(guide: GuideServer) -> type[BaseHTTPRequestHandler]:
             if self.headers.get("X-Seal-Request") != "1":
                 reject(403, "缺少自定义请求头")
                 return
-            if not guide._check_csrf(self.headers.get("X-Seal-CSRF")):
+            if not guide._check_csrf(self.headers.get("X-Seal-CSRF"),
+                              self.headers.get("Cookie"),
+                              self.headers.get("X-Seal-Session")):
                 reject(403, "CSRF 校验失败")
                 return
             if guide.bridge.phase == "running":
@@ -1586,19 +1692,22 @@ def serve(
     opener: Callable[[str], bool] | None = None,
     log_provider: LogProvider | None = None,
     log_clearer: Callable[[], bool] | None = None,
-    port: int = 0,
+    port: int = DEFAULT_PORT,
     app_service: Any = None,
     update_checker: Callable[[], Any] | None = None,
+    unlock_verifier: Callable[[str | None], bool] | None = None,
 ) -> int:
     """启动页面并阻塞到用户点退出/完成；返回进程退出码语义。
 
     0 = 安装完成，1 = 失败，130 = 取消。打开页面失败时打印
     一次性地址让用户手动打开（地址只出现在这一次终端输出里）。
+    固定端口让服务重启后的旧页面能找到新服务并自动恢复会话。
     """
     guide = GuideServer(
         runner, mode, log_provider=log_provider, log_clearer=log_clearer,
         port=port,
         app_service=app_service, update_checker=update_checker,
+        unlock_verifier=unlock_verifier,
     )
     guide.start()
     try:
@@ -2458,12 +2567,12 @@ def install_page(
     core: Any = None,
     open_browser: bool = True,
     opener: Callable[[str], bool] | None = None,
-    port: int = 0,
+    port: int = DEFAULT_PORT,
 ) -> int:
     """真实入口：应用列表页 + 编排层 Installer 作 runner。
 
-    cli 接线时调用本函数即可；保险库解锁仍由 cli 负责，
-    页面不接触保险库口令。
+    保险库首次解锁由 cli 负责；会话断开且引导码失效时，
+    页面在原页弹口令框恢复（记住口令开着则静默恢复）。
     """
     from .orchestration import Installer
 
@@ -2489,6 +2598,27 @@ def install_page(
             int(getattr(config, "min_manifest_sequence", 0) or 0),
         )
 
+    def unlock_verifier(passphrase: str | None) -> bool:
+        """会话恢复校验：None=用记住的口令，其余为页面手输口令。"""
+        from . import remember
+        from .vault import Vault
+
+        candidate = passphrase
+        if candidate is None:
+            if state_dir is None:
+                return False
+            candidate = remember.load(Path(state_dir))
+            if not candidate:
+                return False
+        current = getattr(vault, "passphrase", None)
+        if current and hmac.compare_digest(candidate, current):
+            return True
+        try:
+            Vault.unlock(Path(vault.path), candidate)
+        except Exception:
+            return False
+        return True
+
     return serve(
         runner,
         mode,
@@ -2499,4 +2629,5 @@ def install_page(
         port=port,
         app_service=app_service,
         update_checker=update_checker,
+        unlock_verifier=unlock_verifier,
     )
