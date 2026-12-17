@@ -68,8 +68,8 @@ SESSION_INVALID = "会话已断开，输入保险库口令即可继续，不用�
 
 _STEP_TITLES = {step.step_id: step.title for step in INSTALL_STEPS}
 _STEP_FIXES = {
-    "doctor": "打开 Wi-Fi 与回环 VPN 后重试。",
-    "pair": "确认开发者模式、Wi-Fi 与回环 VPN 后重试；iOS 27 以下导入配对文件。",
+    "doctor": "开启回环隧道并确认网络可用后重试。",
+    "pair": "确认开发者模式与回环 VPN 后重试；首次配对需 Wi-Fi，iOS 27 以下导入配对文件。",
     "login": "确认账号密码后重试，不要反复试密码。",
     "download": "检查网络后重试。",
     "portal": "按提示处理证书或 App ID 名额。",
@@ -1857,12 +1857,11 @@ class AppService:
                         "removed %d records, versions %s"
                         % (len(ids), len(removed), versions))
             except Exception as exc:
-                # 4G 无 Wi-Fi/隧道未连：明确状态给页面，版本
+                # 设备连接未通（隧道/服务）：明确状态给页面，版本
                 # 保持登记值并标注未核对；不误删，轮询再试。
                 self._reconcile_state = {
                     "status": "unreachable", "at": int(_t.time()),
-                    "message": "未连接 Wi-Fi 或回环隧道，"
-                               "已安装版本未核对"}
+                    "message": "设备连接未通，已安装版本未核对"}
                 self._reconcile_log(
                     "reconcile failed: %s: %s"
                     % (type(exc).__name__, exc))

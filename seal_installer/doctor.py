@@ -1,7 +1,8 @@
 """seal doctor：安装前环境检查。
 
-检查宿主、Python、cryptography、存储、Wi-Fi、回环 VPN 和
-RemotePairing 端口。每项给出状态和修复办法，不让用户猜。
+检查宿主、Python、cryptography、存储、回环 VPN、网络
+（Wi-Fi 或蜂窝任一可用）和 RemotePairing 端口。签名续签
+准入以回环隧道通 + 网络可达为准，不单独要求 Wi-Fi。
 """
 
 from __future__ import annotations
@@ -104,23 +105,27 @@ def parse_ifconfig(text: str) -> dict[str, str]:
     return result
 
 
-def check_wifi() -> CheckResult:
-    # 用 vendor netinfo 的解析（a-Shell ifconfig 格式有坑，Wi-Fi 不一定在 en0）。
-    try:
-        from .vendor.baristore.pairing import netinfo
-
-        info = netinfo.discover()
-    except Exception:
-        info = {}
-    wifi = info.get("wifi") if isinstance(info, dict) else None
+def check_network(state: dict | None = None) -> CheckResult:
+    """网络准入：Wi-Fi 或蜂窝任一可用即可（签名要连 Apple 服务器，
+    设备连接走回环隧道）；两者都明确未连才 fail，测不到 warn
+    不阻断、不误报。Wi-Fi 未连但蜂窝可用是正常状态。"""
+    if state is None:
+        state = network_state()
+    wifi, cellular = state.get("wifi"), state.get("cellular")
+    if wifi and cellular:
+        return CheckResult("网络", "ok", "Wi-Fi 已连接，蜂窝数据可用")
     if wifi:
-        return CheckResult("Wi-Fi", "ok", f"{wifi.get('iface', '')} {wifi.get('addr', '')}".strip())
-    return CheckResult(
-        "Wi-Fi",
-        "fail",
-        "没有检测到 Wi-Fi 接口地址",
-        "连接 Wi-Fi 后重试；蜂窝网络下设备服务不可达",
-    )
+        return CheckResult("网络", "ok", "Wi-Fi 已连接")
+    if cellular:
+        return CheckResult("网络", "ok", "蜂窝数据可用（Wi-Fi 未连接）")
+    if wifi is False and cellular is False:
+        return CheckResult(
+            "网络",
+            "fail",
+            "Wi-Fi 与蜂窝数据均未连接",
+            "连接 Wi-Fi 或开启蜂窝数据后重试",
+        )
+    return CheckResult("网络", "warn", "未检测到网络状态")
 
 def probe_loopback_udp(timeout: float = 1.5) -> bool:
     """回环探测：给 10.7.0.1 的自身端口发 UDP，只有回环 VPN 能送回来。"""
@@ -160,8 +165,12 @@ def probe_loopback_tcp(timeout: float = 1.5) -> bool:
         listener.close()
 
 
-def check_loopback() -> CheckResult:
-    if probe_loopback_udp() or probe_loopback_tcp():
+def check_loopback(state: dict | None = None) -> CheckResult:
+    looped = (
+        state.get("loopback") if state is not None
+        else probe_loopback_udp() or probe_loopback_tcp()
+    )
+    if looped:
         return CheckResult("回环 VPN", "ok", f"{LOOPBACK_HOST} 回环通")
     return CheckResult(
         "回环 VPN",
@@ -241,9 +250,11 @@ def run_doctor(offline: bool = False) -> list[CheckResult]:
     if offline:
         results.append(CheckResult("网络检查", "info", "已跳过（--offline）"))
         return results
-    results.append(check_wifi())
-    results.append(check_loopback())
-    results.append(check_remote_pairing_port())
+    state = network_state()
+    results.append(check_loopback(state))
+    results.append(check_network(state))
+    if state.get("loopback"):
+        results.append(check_remote_pairing_port())
     return results
 
 
@@ -270,7 +281,8 @@ _SUMMARY = {
     "Python": "运行环境版本过低，请更新 a-Shell mini 后重试。",
     "cryptography": "运行环境缺少签名组件，请更新 a-Shell mini 后重试。",
     "存储": "存储空间不足或不可写，请清理空间后重试。",
-    "Wi-Fi": "未连接 Wi-Fi，请连接 Wi-Fi 后重试。",
+    "Wi-Fi": "未检测到可用网络，请连接 Wi-Fi 或开启蜂窝数据后重试。",
+    "网络": "未检测到可用网络，请连接 Wi-Fi 或开启蜂窝数据后重试。",
     "回环 VPN": "回环隧道未连接，请开启回环工具后重试。",
     "设备配对服务": "设备配对服务未响应，请重启 iPhone 后重试。",
 }
@@ -279,12 +291,14 @@ _SUMMARY = {
 def summary_sentence(results: list[CheckResult]) -> str | None:
     """首个未通过项的一句原因+下一步；全过返回 None。
 
-    fail 优先于 warn；同级按检查顺序（Wi-Fi 在回环之前，
-    先报更靠前的前提）。
+    fail 优先于 warn；同级按检查顺序（回环在网络之前）。
+    网络 warn（测不到）与配对服务 info 不算失败、不报红。
     """
     for status in ("fail", "warn"):
         for result in results:
-            if result.status == status:
+            if result.status == status and not (
+                status == "warn" and result.name in ("网络", "设备配对服务")
+            ):
                 return _SUMMARY.get(
                     result.name, "设备连接未通过，请检查后重试。")
     return None

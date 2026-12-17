@@ -4256,8 +4256,17 @@ function renderDevice(state) {
     (paired ? " ok" : importOnly ? " warn" : ""));
   setText($("device-status"),
     paired ? "已配对" : importOnly ? "待配对" : "准备配对");
+  /* 准入=回环隧道通+网络可达（Wi-Fi 或蜂窝任一）；Wi-Fi 未连
+     但蜂窝可用不误报阻断。 */
+  const device0 = state.device || {};
+  const netOk = device0.wifi === true || device0.cellular === true;
+  const netDown = device0.wifi === false && device0.cellular === false;
   setText($("device-status-note"), paired
-    ? "可启动 Wi-Fi 签名与续签"
+    ? (device0.loopback === true && netOk ? "可签名与续签"
+      : device0.loopback === true && netDown
+        ? "回环隧道已连接，未检测到可用网络"
+      : device0.loopback === false ? "开启回环隧道后可签名与续签"
+      : "正在检测回环隧道与网络…")
     : importOnly ? "准备一份这台 iPhone 的配对文件。"
     : "在这台 iPhone 上完成系统确认。");
   /* 配对流程卡只在未配对时出现（wd showsPairingSetup） */
@@ -4315,23 +4324,32 @@ function renderDevice(state) {
   fields.classList.toggle("hidden", !showFields);
   if (showFields) {
     const stages = ["开发者模式", "设备配对", "回环隧道", "完成"];
-    const progSig = stages.join("/");
+    const loopDone = device.loopback === true;
+    const allDone = loopDone && netOk;
+    const progSig = stages.join("/") + "|" + loopDone + "|" + allDone;
     if (prog.dataset.sig !== progSig) {
       prog.dataset.sig = progSig;
       prog.replaceChildren();
       stages.forEach((name, i) => {
         const cell = el("div");
         cell.appendChild(el("div",
-          "capsule " + (i < 3 ? "done" : "current")));
+          "capsule " + (i < 2 || (i === 2 && loopDone) || (i === 3 && allDone)
+            ? "done" : "current")));
         cell.appendChild(el("div", "step-label", name));
         prog.appendChild(cell);
       });
     }
     const stateText = (v, yes, no) =>
       v === true ? [yes, "ok"] : v === false ? [no, "bad"] : ["—", ""];
+    /* Wi-Fi/蜂窝行显示真实状态：单项未连但另一项可用只是中性
+       「未连接」，不报红「不可用」；两者都未连才报不可用。 */
+    const netText = (v, yes) =>
+      v === true ? [yes, "ok"]
+      : v === false ? (netDown ? ["不可用", "bad"] : ["未连接", ""])
+      : ["—", ""];
     const loop = stateText(device.loopback, "已连接", "未连接");
-    const wifi = stateText(device.wifi, "可用", "不可用");
-    const cell = stateText(device.cellular, "可用", "不可用");
+    const wifi = netText(device.wifi, "已连接");
+    const cell = netText(device.cellular, "可用");
     const fieldSig = JSON.stringify([loop, wifi, cell, device.udid]);
     if (fields.dataset.sig !== fieldSig) {
       fields.dataset.sig = fieldSig;

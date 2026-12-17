@@ -7,11 +7,10 @@ reflects every packet (Clash, Surge, Loon, Shadowrocket, Quantumult X) or a
 `loopback-address` that reflects TCP alone (sing-box and mihomo: Karing,
 Clash Mi).
 
-a-Shell can run `ifconfig` whenever it likes, so Wi-Fi is read at every
-check (rootshell could only note it at the start; Open Minis could not read
-it at all): on mobile data the loopback VPN carries the connection but the
-device's services refuse it, so installing and refreshing need Wi-Fi, and
-that is said at once, before any port is knocked on."""
+Admission is the loopback tunnel plus a reachable network (Wi-Fi or
+cellular, checked by the installer doctor): not being on Wi-Fi alone
+never blocks signing/refreshing up front. The device connection itself
+is attempted through the tunnel and its real answer decides."""
 
 import errno
 import json
@@ -39,7 +38,7 @@ NO_WIFI = "Not on Wi-Fi. Join Wi-Fi and try again."
 NO_WIFI_JIT = "Not on Wi-Fi. Join Wi-Fi or turn on Airplane Mode, then try again."
 OFF_WIFI = "Off Wi-Fi the device did not accept the connection. Join Wi-Fi and try again."
 NO_VPN = "The loopback VPN is not connected. Connect it and try again."
-NO_ROUTE = "No connection to the device. Join Wi-Fi and connect the loopback VPN."
+NO_ROUTE = "No connection to the device. Connect the loopback VPN and try again."
 NO_ANSWER = "The device stopped answering. Turn the loopback VPN off and on, then try again."
 NOT_FOUND = "The device's pairing service does not answer. Restart the device, then try again."
 MOVED = "The device's pairing service moved. Try again."
@@ -197,19 +196,13 @@ def looped(wait):
 
 
 def route(airplane=False):
-    """None when Wi-Fi and a loopback VPN are there, else which one is
-    missing (NO_WIFI, NO_VPN). The loopback comes back on mobile data too,
-    so Wi-Fi is asked first (`ifconfig`: netinfo.wifi_joined), and at once:
-    the device's lockdown takes no new connection when mobile data is its
-    only network (1.4.0-alpha.1 tried it there; the owner had it taken out,
-    a Shortcut's answer must come at once). With `airplane` (JIT), Airplane
-    Mode will do as well, as StikDebug says ("Wi-Fi or Airplane Mode"): no
-    Wi-Fi address and no mobile data either."""
+    """None when a loopback VPN hands back what is sent to 10.7.0.1,
+    else NO_VPN. Wi-Fi is not required here: on cellular the tunnel is
+    still attempted and the device's real answer decides (the doctor
+    separately requires Wi-Fi or cellular for reaching Apple).
+    `airplane` is kept for signature compatibility."""
     if override_endpoint():
         return None
-    if netinfo.wifi_joined() is False and not (airplane and netinfo.cellular_up() is False):
-        log("device: not on Wi-Fi (no en interface has an IPv4 address)%s" % (", and mobile data is on" if airplane else ""))
-        return NO_WIFI_JIT if airplane else NO_WIFI
     # Asked again for VPN_WAIT seconds: back in the foreground the first try
     # can go nowhere while the VPN comes back (the owner's log, 1.1.0), and a
     # Shortcut's Set VPN asks for the connection and goes on at once.
@@ -371,11 +364,10 @@ class _Search:
             log("device: port %d refused" % port)
             tried.append(port)
         if netinfo.wifi_joined() is False:
-            # In Airplane Mode (JIT) mDNSResponder cannot be asked (its question
-            # goes to the Wi-Fi address) and the ports are not searched: the port
-            # the device had is the one it has, unless it was restarted.
-            log("device: not on Wi-Fi; the device refused on %s" % ", ".join(map(str, tried)))
-            raise NoRoute(OFF_WIFI)
+            # No Wi-Fi (e.g. cellular): mDNS cannot be asked (its question
+            # goes to the Wi-Fi address), but the dynamic ports can still
+            # be swept through the loopback tunnel itself.
+            log("device: not on Wi-Fi; sweeping dynamic ports via loopback (refused on %s)" % ", ".join(map(str, tried)))
         for port in advertised_ports():
             if port not in tried and knock(LOOPBACK, port, 5) == ANSWERED:
                 log("device: the pairing service answers on %d (mDNS)" % port)

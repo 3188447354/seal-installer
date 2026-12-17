@@ -87,3 +87,21 @@ class AnisetteTrustTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RouteAdmissionTests(unittest.TestCase):
+    def test_route_allows_cellular_when_tunnel_up(self):
+        # 蜂窝可用、Wi-Fi 未连：route 只看回环隧道，不预拦
+        from seal_installer.vendor.baristore.device import session
+        from seal_installer.vendor.baristore.pairing import netinfo
+
+        with mock.patch.object(netinfo, "wifi_joined", return_value=False), \
+                mock.patch.object(session, "looped", return_value=True), \
+                mock.patch.object(
+                    session, "override_endpoint", return_value=None):
+            self.assertIsNone(session.route())
+        with mock.patch.object(session, "looped", return_value=False), \
+                mock.patch.object(
+                    session, "override_endpoint", return_value=None), \
+                mock.patch.object(session, "VPN_WAIT", 0):
+            self.assertEqual(session.route(), session.NO_VPN)

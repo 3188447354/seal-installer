@@ -2191,19 +2191,19 @@ class VendorCore:
 
 
 def _route_message(error: str) -> str:
-    """连接失败分清原因：回环没开 / 没 Wi-Fi / 设备服务没响应。"""
+    """连接失败分清原因：回环没开 / 设备服务没响应。不把蜂窝误报成没 Wi-Fi。"""
     text = str(error)
     lowered = text.lower()
     if "loopback vpn is not connected" in lowered or "connect the loopback" in lowered:
         return "回环没开：打开 Clash Mi 回环配置或 LocalDevVPN 后重试。"
     if "no connection to the device" in lowered:
-        return "连不上这台设备：确认 Wi-Fi 已连、回环 VPN 已打开，再重试。"
+        return "连不上这台设备：确认回环 VPN 已打开，再重试。"
     if "pairing service does not answer" in lowered:
         return "设备配对服务没响应：重启这台设备后再试。"
     if "stopped answering" in lowered:
         return "设备没响应了：把回环 VPN 关掉再打开，然后重试。"
     if "wi-fi" in lowered or "wifi" in lowered:
-        return "没有连 Wi-Fi，连接后重试。"
+        return "设备服务未接受连接：确认回环 VPN 已打开，再重试。"
     if "vpn" in lowered or "loopback" in lowered:
         return "回环没开：打开 Clash Mi 回环配置或 LocalDevVPN 后重试。"
     return _redact_text(text)

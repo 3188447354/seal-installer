@@ -380,6 +380,10 @@ class PageInitTest(unittest.TestCase):
         self.assertNotIn("window.scrollTo", page)
         # 日志不再内联展开、复制行合并进抽屉
         self.assertNotIn('id="copy-log-row"', page)
+        # 设备页：隧道通+蜂窝可用不误报 Wi-Fi 阻断
+        self.assertIn("可签名与续签", page)
+        self.assertNotIn("可启动 Wi-Fi 签名与续签", page)
+        self.assertIn('netText(device.wifi, "已连接")', page)
         # 应用列表无刷新按钮，只下拉刷新
         self.assertNotIn('id="refresh-list"', page)
         self.assertNotIn(".refresh-list", page)

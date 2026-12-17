@@ -472,7 +472,7 @@ class WebEntryTest(unittest.TestCase):
             # wd PairingSettingsView：hero 状态卡文案
             "准备配对", "在这台 iPhone 上完成系统确认。",
             "待配对", "准备一份这台 iPhone 的配对文件。",
-            "已配对", "可启动 Wi-Fi 签名与续签",
+            "已配对", "可签名与续签",
             # 流程卡标题/进度/指南原文
             "在 iPhone 上配对", "使用电脑配对",
             "首次配对请连接 Wi‑Fi 并开启回环工具。",
