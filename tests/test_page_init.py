@@ -265,14 +265,14 @@ class PageInitTest(unittest.TestCase):
         # 账号详情按客户端已签名 App 页：名额卡+应用名/App ID/
         # Bundle ID/有效期至
         self.assertIn("App ID 名额", out["certText"])
-        self.assertIn("个可新建", out["certText"])
-        self.assertIn("已有 App ID 仍可继续签名。", out["certText"])
+        self.assertIn("Apple 未提供", out["certText"])
+        self.assertIn("免费自签每台设备限装 3 个应用", out["certText"])
         self.assertIn("Seal", out["certText"])
         self.assertIn("App ID", out["certText"])
         self.assertIn("Bundle ID", out["certText"])
         self.assertIn("com.mjorb.seal.CT8QZ7352B", out["certText"])
         self.assertIn("有效期至", out["certText"])
-        self.assertNotIn("暂无已安装应用", out["certText"])
+        self.assertNotIn("暂无签名应用", out["certText"])
 
     def test_subdrawer_fixed_page_and_adaptation_markers(self):
         page = (ROOT / "seal_installer" / "page.html").read_text(
@@ -319,9 +319,11 @@ class PageInitTest(unittest.TestCase):
             "应用列表刷新只走下拉刷新", "refresh_list",
             # App 签名页真查 Apple 服务器记录并合并显示
             "refresh_portal_apps", "portal_apps", "portalOnly",
-            "正在向 Apple 服务器查询 App ID 记录",
-            "查不到 Apple 服务器记录", "已同步 Apple 服务器记录",
-            "Apple 服务器上暂无 App ID 记录",
+            "刷新失败，当前为上次结果。轻点重试",
+            "同步失败", "重新同步", "暂无签名应用",
+            "这个 Apple ID 还没有签名过任何应用。",
+            "skel-bar", "cert-fail-card", "refreshCertPortal",
+            "nav-refresh-spin", "Apple 未提供",
             # p12 私钥证书导入导出（App 签名页）
             "p12 私钥证书", "导入 p12", "导出 p12",
             "import_certificate", "export_certificate",
@@ -349,10 +351,11 @@ class PageInitTest(unittest.TestCase):
             "certAccountEmail", "certReturnView",
             # 账号详情已签名 App 复刻：名额卡、应用名/App ID/
             # Bundle ID/有效期至、扩展单独项、空状态
-            "App ID 名额", "个可新建", "已有 App ID 仍可继续签名。",
-            "暂无已安装应用", "cert-apps-empty", "signed-apps-card",
+            "App ID 名额", "个可签",
+            "免费自签每台设备限装 3 个应用，每个账号 7 天限签名 10 个 App ID",
+            "暂无签名应用", "cert-apps-empty", "signed-apps-card",
             "String(a.signing_email).toLowerCase() === ownerEmail",
-            'signedField("有效期至", expiry)',
+            'signedField("有效期至",',
             'displayName + " · 扩展"',
             "pickSignAccount",
             # 应用行高透气 92（上下间距20）、图标无黑边
@@ -367,9 +370,9 @@ class PageInitTest(unittest.TestCase):
             "parts.some((p) => p.includes(value)",
             # 账号详情应用行：应用名/App ID/Bundle ID/有效期，
             # 应用名单行省略不拉长
-            'teamId + "." + bundleId',
-            'signedField("Bundle ID", item.bundle)',
-            ".signed-app .ca-name { font-size:17px; font-weight:700;",
+            'teamId + "." + item.appBundle',
+            'signedField("Bundle ID",',
+            ".signed-app .ca-name { font-size:12px; font-weight:600;",
             ".app-name-text { overflow:hidden; text-overflow:ellipsis;",
             # 键盘根治二期：文档不滚动、main 独立滚动
             "html, body { height:var(--stable-height); overflow:hidden;",
@@ -501,7 +504,8 @@ class PageInitTest(unittest.TestCase):
                 {"id": "A2", "identifier": "com.example.other",
                  "name": "OtherApp", "expires": 1893456000}]}}
         out = self.run_page(snap)
-        self.assertIn("已同步 Apple 服务器记录", out["certText"])
+        self.assertIn("8 个可签", out["certText"])
+        self.assertNotIn("已同步 Apple 服务器记录", out["certText"])
         self.assertIn("OtherApp", out["certText"])
         self.assertIn("com.example.other", out["certText"])
         self.assertIn("CT8QZ7352B.com.example.other",

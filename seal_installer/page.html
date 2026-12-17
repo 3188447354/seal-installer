@@ -1835,6 +1835,91 @@
   /* 验证码格/输入：wd min44-48 圆角10 */
   .code-box { border-radius:10px; transition:border-color .18s ease-out; }
   /* 成功/失败终态轻反馈文案层级已对齐 stage-title/tip */
+
+  /* 签名证书页对齐 wd AppleAccountDetailView（已签名 App）：
+     页边距20、卡间距14；名额卡 padding16 圆角16 hairline.58/.8、
+     标题 subheadline medium、计数 subheadline semibold accent、
+     说明 footnote 单行缩字；列表 prominent 圆角24 横距16、
+     行 spacing7 上下14、名称 caption semibold、明细 caption
+     次要色 spacing12、Bundle mono 中间省略、到期≤1天 danger；
+     骨架 SealSkeleton 灰块.20 扫光1.9s；失败卡 headline danger
+     + subheadline + borderedProminent；空态 ContentUnavailable。
+     MJ 保留：标题 App 签名、只名额卡+已签名卡+p12卡。 */
+  .cert-stack { gap:14px; margin-top:0; }
+  .quota-card { border-radius:16px; padding:16px;
+    border:.8px solid var(--line); }
+  .quota-head { align-items:center; gap:8px; }
+  .quota-title { font-size:15px; font-weight:500; }
+  .quota-count { font-size:15px; font-weight:600; }
+  .quota-count.unknown { color:var(--muted); font-weight:400; }
+  .quota-note { font-size:13px; margin-top:6px; line-height:1.4; }
+  .quota-explain { white-space:nowrap; overflow:hidden; }
+  .portal-retry { appearance:none; border:none; background:none;
+    padding:0; margin-top:6px; font-family:inherit; font-size:13px;
+    color:var(--accent); cursor:pointer; text-align:left;
+    transition:opacity .16s ease-out; }
+  .portal-retry:active { opacity:.55; }
+  .signed-apps-card { border-radius:24px; padding:0 16px;
+    border:.8px solid var(--line); }
+  .signed-app { padding:14px 0; display:flex;
+    flex-direction:column; gap:7px; }
+  .signed-app .ca-name { font-size:12px; font-weight:600; }
+  .signed-field { gap:12px; margin-top:0; font-size:12px;
+    align-items:baseline; }
+  .signed-field .sf-key { width:auto; }
+  .signed-field .sf-val.mono {
+    font-family:ui-monospace,"SF Mono",Menlo,monospace; }
+  .signed-field .sf-val.danger { color:var(--bad); }
+  .cert-apps-empty { padding:36px 16px; }
+  .cert-apps-empty .cae-icon { color:var(--muted); line-height:0;
+    display:grid; place-items:center; }
+  .cert-apps-empty .cae-title { margin-top:14px; font-size:20px;
+    font-weight:600; color:var(--text); }
+  .cert-apps-empty .cae-desc { margin-top:6px; font-size:15px;
+    color:var(--muted); white-space:nowrap; overflow:hidden;
+    text-overflow:ellipsis; }
+  .cert-fail-card { background:var(--card);
+    border:.8px solid var(--line); border-radius:24px;
+    padding:18px; overflow:hidden; }
+  .cert-fail-title { font-size:17px; font-weight:600;
+    color:var(--bad); white-space:nowrap; overflow:hidden;
+    text-overflow:ellipsis; }
+  .cert-fail-msg { margin-top:10px; font-size:15px;
+    color:var(--muted); white-space:nowrap; overflow:hidden;
+    text-overflow:ellipsis; }
+  .cert-fail-btn { margin-top:10px; appearance:none; border:none;
+    background:var(--accent); color:#fff; font-family:inherit;
+    font-size:15px; font-weight:600; padding:8px 14px;
+    border-radius:10px; cursor:pointer;
+    transition:transform .16s ease-out, opacity .16s ease-out; }
+  .cert-fail-btn:active { transform:scale(.985); opacity:.85; }
+  .skel-bar { border-radius:99px; position:relative; overflow:hidden;
+    background:rgba(142,142,147,.20); flex:none; }
+  .skel-bar::after { content:""; position:absolute; inset:0;
+    background:linear-gradient(90deg,transparent,
+      rgba(255,255,255,.60),transparent);
+    animation:skeleton-sweep 1.9s linear infinite; }
+  @media (prefers-color-scheme: dark) {
+    .skel-bar::after { background:linear-gradient(90deg,transparent,
+      rgba(255,255,255,.24),transparent); } }
+  .skel-head { display:flex; align-items:center; }
+  .skel-head .skel-bar:last-child { margin-left:auto; }
+  .skel-row { padding:12px 0; display:flex;
+    flex-direction:column; gap:7px; }
+  .skel-row + .skel-row { border-top:1px solid var(--line); }
+  .skel-detail { display:flex; gap:12px; }
+  /* p12 卡同名额卡版式；按钮 wd outline headline 高54 圆角14 */
+  .cert-p12-input { margin-top:12px; padding:12px 14px;
+    border-radius:12px; font-size:16px;
+    transition:border-color .18s ease-out; }
+  .cert-p12-btns { gap:12px; margin-top:12px; }
+  .cert-p12-btns button { min-height:54px; padding:8px;
+    border-radius:14px; font-size:17px; font-weight:600; }
+  .cert-p12-btns button:active { opacity:.82; }
+  /* 导航刷新钮同步中转圈（wd ProgressView 占位） */
+  .nav-refresh-spin { animation:spin 1s linear infinite; }
+  @media (prefers-reduced-motion: reduce) {
+    .skel-bar::after, .nav-refresh-spin { animation:none !important; } }
 </style>
 </head>
 <body>
@@ -1976,7 +2061,6 @@
 
   <!-- 签名证书（截图复刻：Apple ID 页签 + 账号卡 + 证书卡） -->
   <section id="view-cert" class="hidden">
-    <div class="cert-tabs"><div>Apple ID</div></div>
     <div class="cert-stack" id="cert-stack"></div>
   </section>
 </main>
@@ -2328,6 +2412,7 @@ function unlockPage(token) {
   setPageScrollTop(lockedScrollY);
 }
 
+const REFRESH_ICON = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 3v4h-4"/></svg>';
 const PLUS_ICON = '<svg class="plus-icon" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
 const CHEVRON_LEFT = '<svg class="chev-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15.75 4.5-7.5 7.5 7.5 7.5"/></svg>';
 const CHEVRON_RIGHT = '<svg class="chev-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8.25 4.5 7.5 7.5-7.5 7.5"/></svg>';
@@ -4744,6 +4829,12 @@ function metaRow(key, val, cls) {
   row.appendChild(v);
   return row;
 }
+function refreshCertPortal() {
+  /* wd 工具栏刷新：强制真查 Apple 服务器记录 */
+  renderCert.portalAskedAt = {};
+  renderCert.sig = "";
+  if (lastState) renderCert(lastState);
+}
 function renderCert(state) {
   const account = accountOf(state);
   const accounts = asArray(account.accounts);
@@ -4772,6 +4863,14 @@ function renderCert(state) {
               email: current.email}).catch(() => {});
     }
   }
+  if (view === "cert") {
+    const navRight = $("nav-right");
+    const checking = !portal || portal.status === "checking";
+    navRight.disabled = checking;
+    const icon = navRight.querySelector
+      ? navRight.querySelector("svg") : null;
+    if (icon) icon.classList.toggle("nav-refresh-spin", checking);
+  }
   const sig = JSON.stringify([current,
     installed.map((a) => [a.id, a.name, a.custom_name,
       a.installed_version, a.version, a.expires, a.signed_id,
@@ -4783,29 +4882,61 @@ function renderCert(state) {
   if (renderCert.sig === sig) return;
   renderCert.sig = sig;
   stack.replaceChildren();
-  /* 账号详情只留名额卡+已签名 App 卡（MJ：上方签名证书信息移除） */
-  /* App ID 名额卡（客户端「已签名 App」页）：可新建数取
-     门户真实 can_sign，查不到显示 — 不显示假数 */
+  /* 账号详情只留名额卡+已签名 App 卡（MJ：上方签名证书信息移除），
+     版式文案对齐 wd AppleAccountDetailView */
+  const portalChecking = !portal || portal.status === "checking";
+  const firstLoad = portalChecking && !installed.length;
+  const retryPortal = () => {
+    if (renderCert.portalAskedAt) {
+      delete renderCert.portalAskedAt[ownerEmail];
+    }
+    renderCert.sig = "";
+    if (lastState) renderCert(lastState);
+  };
+  const quotaExplain = () => {
+    const note = el("div", "quota-note quota-explain",
+      "免费自签每台设备限装 3 个应用，每个账号 7 天限签名 10 个 App ID");
+    /* wd footnote 单行 minimumScaleFactor .3：量宽缩字不折行 */
+    (window.requestAnimationFrame || ((fn) => fn()))(() => {
+      if (!note.clientWidth) return;
+      let size = 13;
+      note.style.fontSize = size + "px";
+      while (note.scrollWidth > note.clientWidth && size > 9) {
+        size -= .5;
+        note.style.fontSize = size + "px";
+      }
+    });
+    return note;
+  };
   const quota = el("div", "quota-card");
-  const quotaHead = el("div", "quota-head");
-  quotaHead.appendChild(el("span", "quota-title", "App ID 名额"));
-  quotaHead.appendChild(el("span", "quota-count",
-    (typeof current.can_sign === "number" ? current.can_sign : "—") +
-    " 个可新建"));
-  quota.appendChild(quotaHead);
-  quota.appendChild(el("div", "quota-note",
-    "已有 App ID 仍可继续签名。"));
-  if (!portal || portal.status === "checking") {
-    quota.appendChild(el("div", "portal-note",
-      "正在向 Apple 服务器查询 App ID 记录…"));
-  } else if (portal.status === "error") {
-    quota.appendChild(el("div", "portal-note bad",
-      "查不到 Apple 服务器记录：" +
-      (portal.error || "请稍后重新打开本页。") +
-      "下面是本地登记。"));
-  } else if (portal.status === "ok") {
-    quota.appendChild(el("div", "portal-note",
-      "已同步 Apple 服务器记录。"));
+  if (firstLoad) {
+    /* wd 加载骨架：名额卡灰块 96×16/84×16 + 说明原文 */
+    const head = el("div", "skel-head");
+    const b1 = el("div", "skel-bar");
+    b1.style.width = "96px"; b1.style.height = "16px";
+    const b2 = el("div", "skel-bar");
+    b2.style.width = "84px"; b2.style.height = "16px";
+    head.appendChild(b1); head.appendChild(b2);
+    quota.appendChild(head);
+    quota.appendChild(quotaExplain());
+  } else {
+    const quotaHead = el("div", "quota-head");
+    quotaHead.appendChild(el("span", "quota-title", "App ID 名额"));
+    const canSign = typeof current.can_sign === "number" &&
+      current.can_sign >= 0;
+    quotaHead.appendChild(el("span",
+      "quota-count" + (canSign ? "" : " unknown"),
+      canSign ? current.can_sign + " 个可签" : "Apple 未提供"));
+    quota.appendChild(quotaHead);
+    quota.appendChild(quotaExplain());
+    if (portal && portal.status === "error" && installed.length) {
+      /* wd 有缓存时刷新失败：footnote accent 轻点重试 */
+      const retry = el("button", "portal-retry",
+        "刷新失败，当前为上次结果。轻点重试");
+      retry.type = "button";
+      retry.addEventListener("click", retryPortal);
+      quota.appendChild(retry);
+    }
   }
   stack.appendChild(quota);
 
@@ -4904,10 +5035,9 @@ function renderCert(state) {
   p12Card.appendChild(p12File);
   stack.appendChild(p12Card);
 
-  /* 已签名 App 卡：每项应用名/App ID(TeamID.BundleID)/
-     Bundle ID/有效期至；扩展单独项「名 · 扩展」，
-     App ID 与主应用相同、Bundle ID 为扩展签名 ID */
-  const appsCard = el("div", "signed-apps-card");
+  /* 已签名 App 卡（wd AppleAccountLoadedAppListView）：每项
+     应用名/App ID/Bundle ID/有效期至，扩展单独项；
+     按到期升序、名称次序（wd makeAppItems 排序） */
   const teamId = current.team_id ||
     (portal && portal.team_id) || "";
   const portalIds = (portal && portal.status === "ok")
@@ -4930,26 +5060,12 @@ function renderCert(state) {
   });
   const portalOnly = portalIds.filter(
     (a) => a && a.identifier && !localBundles.has(a.identifier));
-  if (!installed.length && !portalOnly.length) {
-    appsCard.appendChild(el("div", "cert-apps-empty",
-      portal && portal.status === "ok"
-        ? "Apple 服务器上暂无 App ID 记录"
-        : "暂无已安装应用"));
-  }
-  const signedField = (key, value) => {
-    const row = el("div", "signed-field");
-    row.appendChild(el("span", "sf-key", key));
-    const val = el("span", "sf-val", value);
-    val.title = value;
-    row.appendChild(val);
-    return row;
-  };
+  const signedItems = [];
   installed.forEach((app) => {
-    const displayName = app.custom_name || app.name || "—";
+    const displayName = app.custom_name || app.name || "App 名称未记录";
     const bundleId = app.signed_id || app.bundle_id || "";
-    const appId = teamId && bundleId ? teamId + "." + bundleId : "—";
-    const expiry = app.expires ? fmtExpiry(app.expires) : "—";
-    const items = [{name: displayName, bundle: bundleId || "—"}];
+    signedItems.push({name: displayName, bundle: bundleId,
+      appBundle: bundleId, expires: app.expires || 0});
     asArray(app.extensions).forEach((ext) => {
       const original = String((ext && ext.bundle_id) || "");
       let suffix = "";
@@ -4958,37 +5074,109 @@ function renderCert(state) {
       } else if (original) {
         suffix = original.split(".").pop();
       }
-      items.push({
+      signedItems.push({
         name: displayName + " · 扩展",
-        bundle: bundleId && suffix ? bundleId + "." + suffix : "—",
+        bundle: bundleId && suffix ? bundleId + "." + suffix : "",
+        appBundle: bundleId, expires: app.expires || 0,
       });
-    });
-    items.forEach((item) => {
-      const box = el("div", "signed-app");
-      const nameNode = el("div", "ca-name", item.name);
-      nameNode.title = item.name;
-      box.appendChild(nameNode);
-      box.appendChild(signedField("App ID", appId));
-      box.appendChild(signedField("Bundle ID", item.bundle));
-      box.appendChild(signedField("有效期至", expiry));
-      appsCard.appendChild(box);
     });
   });
   /* 服务器有、本地没登记的记录也显示（应用名取门户名） */
   portalOnly.forEach((entry) => {
-    const box = el("div", "signed-app portal-only");
-    const nameNode = el("div", "ca-name",
-      entry.name || entry.identifier);
-    nameNode.title = entry.name || entry.identifier;
-    box.appendChild(nameNode);
-    box.appendChild(signedField("App ID",
-      teamId ? teamId + "." + entry.identifier : "—"));
-    box.appendChild(signedField("Bundle ID", entry.identifier));
-    box.appendChild(signedField("有效期至",
-      entry.expires ? fmtExpiry(entry.expires) : "—"));
-    appsCard.appendChild(box);
+    signedItems.push({name: entry.name || "App 名称未记录",
+      bundle: entry.identifier, appBundle: entry.identifier,
+      expires: entry.expires || 0});
   });
-  stack.appendChild(appsCard);
+  signedItems.sort((a, b) => {
+    if (!!a.expires !== !!b.expires) return a.expires ? -1 : 1;
+    if (a.expires !== b.expires) return a.expires - b.expires;
+    return a.name.localeCompare(b.name, "zh-Hans-CN",
+      {numeric: true});
+  });
+  const signedField = (key, value, cls) => {
+    const row = el("div", "signed-field");
+    row.appendChild(el("span", "sf-key", key));
+    /* Bundle ID wd truncationMode .middle */
+    let shown = value;
+    if (cls && cls.includes("mono") && value.length > 36) {
+      shown = value.slice(0, 20) + "…" + value.slice(-15);
+    }
+    const val = el("span", "sf-val" + (cls ? " " + cls : ""), shown);
+    val.title = value;
+    row.appendChild(val);
+    return row;
+  };
+  if (firstLoad) {
+    /* wd 列表骨架：3 行 × 名称灰块150×13 + 3 条明细灰块 */
+    const appsCard = el("div", "signed-apps-card");
+    for (let i = 0; i < 3; i++) {
+      const row = el("div", "skel-row");
+      const name = el("div", "skel-bar");
+      name.style.width = "150px"; name.style.height = "13px";
+      row.appendChild(name);
+      [[48, 170], [64, 140], [56, 110]].forEach(([lw, vw]) => {
+        const line = el("div", "skel-detail");
+        const l = el("div", "skel-bar");
+        l.style.width = lw + "px"; l.style.height = "12px";
+        const v = el("div", "skel-bar");
+        v.style.width = vw + "px"; v.style.height = "12px";
+        line.appendChild(l); line.appendChild(v);
+        row.appendChild(line);
+      });
+      appsCard.appendChild(row);
+    }
+    stack.appendChild(appsCard);
+  } else if (portal && portal.status === "error" &&
+             !signedItems.length) {
+    /* wd 同步失败卡：headline danger + subheadline + 重新同步 */
+    const fail = el("div", "cert-fail-card");
+    fail.appendChild(el("div", "cert-fail-title", "同步失败"));
+    const msg = el("div", "cert-fail-msg",
+      portal.error || "查不到 Apple 服务器记录，请稍后重试。");
+    msg.title = msg.textContent;
+    fail.appendChild(msg);
+    const btn = el("button", "cert-fail-btn", "重新同步");
+    btn.type = "button";
+    btn.addEventListener("click", retryPortal);
+    fail.appendChild(btn);
+    stack.appendChild(fail);
+  } else {
+    const appsCard = el("div", "signed-apps-card");
+    if (!signedItems.length) {
+      /* wd ContentUnavailableView：app.dashed + 暂无签名应用 */
+      const empty = el("div", "cert-apps-empty");
+      const icon = el("div", "cae-icon");
+      icon.innerHTML = '<svg width="44" height="44" viewBox="0 0 24 24" ' +
+        'fill="none" stroke="currentColor" stroke-width="1.4" ' +
+        'stroke-dasharray="3.2 2.6" stroke-linecap="round" ' +
+        'aria-hidden="true"><rect x="3.5" y="3.5" width="17" ' +
+        'height="17" rx="4.5"/></svg>';
+      empty.appendChild(icon);
+      empty.appendChild(el("div", "cae-title", "暂无签名应用"));
+      empty.appendChild(el("div", "cae-desc",
+        "这个 Apple ID 还没有签名过任何应用。"));
+      appsCard.appendChild(empty);
+    }
+    signedItems.forEach((item) => {
+      const box = el("div", "signed-app");
+      const nameNode = el("div", "ca-name", item.name);
+      nameNode.title = item.name;
+      box.appendChild(nameNode);
+      box.appendChild(signedField("App ID",
+        teamId && item.appBundle
+          ? teamId + "." + item.appBundle : "未记录"));
+      box.appendChild(signedField("Bundle ID",
+        item.bundle || "未记录", "mono"));
+      /* 到期 ≤1 天（含已过期）danger，wd shouldHighlightExpiration */
+      const danger = item.expires &&
+        item.expires * 1000 - Date.now() <= 86400000;
+      box.appendChild(signedField("有效期至",
+        item.expires ? fmtExpiry(item.expires) : "Apple 未提供",
+        danger ? "danger" : ""));
+      appsCard.appendChild(box);
+    });
+    stack.appendChild(appsCard);
+  }
 }
 function renderAccount(state) {
   const account = accountOf(state);
@@ -5344,6 +5532,14 @@ function setView(next) {
         right.className = "nav-right";
         right.setAttribute("aria-label", "添加 ID");
         right.onclick = () => openAddAccount(false);
+      }
+      if (view === "cert") {
+        /* wd AppleAccountRefreshToolbar：arrow.clockwise，
+           同步中 ProgressView 且禁用 */
+        right.innerHTML = REFRESH_ICON;
+        right.className = "nav-right";
+        right.setAttribute("aria-label", "重新同步");
+        right.onclick = () => refreshCertPortal();
       }
     }
   }
