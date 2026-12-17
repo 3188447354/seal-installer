@@ -56,7 +56,7 @@ ALLOWED_ACTIONS = frozenset({
     "pair_only", "login_only", "check_connection",
     "select_account", "delete_account", "set_tab", "set_ui",
     "set_remember_passphrase", "refresh_list", "clear_log",
-    "refresh_portal_apps", "export_certificate", "import_certificate",
+    "refresh_portal_apps",
 })
 RUN_MODES = ("install", "refresh", "pair", "login", "check")
 UI_VIEWS = ("apps", "me", "device", "account", "cert", "addaccount")
@@ -1078,34 +1078,6 @@ class GuideServer:
                 return 500, {"ok": False,
                              "error": "清空日志失败，请重试。"}
             return 200, {"ok": True}
-        if action in ("export_certificate", "import_certificate"):
-            if self.app_service is None:
-                return 400, {"ok": False, "error": "账号列表未就绪"}
-            if self.bridge.phase == "running":
-                return 409, {"ok": False,
-                             "error": "正在签名或续签，完成后再导入导出证书"}
-            email = payload.get("email")
-            password = payload.get("password")
-            if not isinstance(email, str) or not email.strip() \
-                    or len(email) > 254:
-                return 400, {"ok": False, "error": "缺少账号"}
-            if not isinstance(password, str) or len(password) > 512:
-                return 400, {"ok": False, "error": "p12 口令无效"}
-            if action == "export_certificate":
-                return self.app_service.export_certificate(
-                    email.strip(), password)
-            raw = payload.get("p12_base64")
-            if not isinstance(raw, str) or not raw \
-                    or len(raw) > 400 * 1024:
-                return 400, {"ok": False, "error": "p12 文件无效"}
-            import base64
-
-            try:
-                data = base64.b64decode(raw.encode("ascii"), validate=True)
-            except (ValueError, UnicodeEncodeError):
-                return 400, {"ok": False, "error": "p12 文件无效"}
-            return self.app_service.import_certificate(
-                email.strip(), data, password)
         if action == "refresh_list":
             if self.app_service is None:
                 return 400, {"ok": False, "error": "应用列表未就绪"}
@@ -2538,46 +2510,6 @@ class AppService:
         )
         if getattr(app, "source", "") == "seal":
             self._sync_seal_record()
-
-    def export_certificate(self, email: str,
-                           password: str) -> tuple[int, dict]:
-        """导出本机证书 p12 到文件 App 可见目录，给桌面 Seal
-        导入共用一张证书。口令用户自设，不落盘不进日志。"""
-        from . import certshare
-        from .vendor.baristore import state as vendor_state
-
-        try:
-            raw = certshare.export_p12(self.vault, email, password)
-        except certshare.CertShareError as exc:
-            return 400, {"ok": False, "error": str(exc)}
-        folder = Path(self.config.state_dir).parent / "Seal"
-        try:
-            folder.mkdir(parents=True, exist_ok=True)
-            vendor_state.write_private(
-                str(folder / "SealCertificate.p12"), raw)
-        except OSError:
-            return 500, {"ok": False, "error": "证书文件没有保存成功，请重试。"}
-        return 200, {"ok": True, "saved":
-                     "文件 App → 我的 iPhone → a-Shell → Seal → "
-                     "SealCertificate.p12"}
-
-    def import_certificate(self, email: str, data: bytes,
-                           password: str) -> tuple[int, dict]:
-        """导入桌面 Seal 导出的 p12：编排层查门户核对属于该
-        账号才落库，之后两边共用一张证书不再互抢。"""
-        if getattr(self, "cert_import_probe", None) is not None:
-            result = self.cert_import_probe(email, data, password)
-        else:
-            from .orchestration import VendorCore
-
-            result = VendorCore().import_certificate(
-                self.config, self.vault, email, data, password)
-        if not isinstance(result, dict) or not result.get("ok"):
-            error = (result.get("error") if isinstance(result, dict)
-                     else "") or "导入证书失败。"
-            return 400, {"ok": False, "error": str(error)}
-        self.accounts.reload()
-        return 200, {"ok": True}
 
     def export_pairing(self) -> bytes | None:
         """导出配对文件（含私钥）；调用方必须先二次确认+警告。

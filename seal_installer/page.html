@@ -653,17 +653,6 @@
   .portal-note { font-size:14px; color:var(--muted);
     margin-top:8px; line-height:1.45; }
   .portal-note.bad { color:var(--bad); }
-  /* 证书共用卡：与桌面 Seal 共用一张 p12，不互抢名额 */
-  .cert-share-input { width:100%; box-sizing:border-box; margin-top:14px;
-    padding:13px 16px; border:1px solid var(--line); border-radius:16px;
-    background:var(--surface, transparent); color:var(--text);
-    font-size:16px; font-family:inherit; outline:none; }
-  .cert-share-btns { display:flex; gap:12px; margin-top:14px; }
-  .cert-share-btns button { flex:1; padding:13px 8px; border-radius:16px;
-    border:1px solid var(--accent); background:transparent;
-    color:var(--accent); font-size:16px; font-weight:600;
-    font-family:inherit; cursor:pointer; white-space:nowrap; }
-  .cert-share-btns button:disabled { opacity:.45; }
   .chev-updown { color:var(--faint); font-size:13px; margin-left:6px; }
   /* 设备页四段进度 + 字段卡 */
   .hero-card { position:relative; }
@@ -4490,92 +4479,6 @@ function renderCert(state) {
       "已同步 Apple 服务器记录。"));
   }
   stack.appendChild(quota);
-
-  /* 证书共用：免费账号最多 2 张证书，安装器与桌面 Seal 各建
-     一张会占满互抢。导入 Seal 导出的 p12 后两边共用一张；
-     也可导出本机 p12 给 Seal 导入。口令两边输同一个。 */
-  const share = el("div", "quota-card");
-  const shareHead = el("div", "quota-head");
-  shareHead.appendChild(el("span", "quota-title", "与 Seal 共用证书"));
-  share.appendChild(shareHead);
-  share.appendChild(el("div", "quota-note",
-    "免费账号最多 2 张证书。导入桌面 Seal 导出的 p12，" +
-    "两边共用一张，不再互抢；或导出本机证书给 Seal 导入。"));
-  const sharePassword = document.createElement("input");
-  sharePassword.type = "password";
-  sharePassword.className = "cert-share-input";
-  sharePassword.placeholder = "p12 口令（导入输导出时的，导出自设）";
-  sharePassword.autocomplete = "off";
-  sharePassword.value = renderCert.sharePassword || "";
-  sharePassword.addEventListener("input", () => {
-    renderCert.sharePassword = sharePassword.value;
-  });
-  share.appendChild(sharePassword);
-  const shareBtns = el("div", "cert-share-btns");
-  const importBtn = el("button", "", "导入 Seal 证书");
-  importBtn.type = "button";
-  const exportBtn = el("button", "", "导出本机证书");
-  exportBtn.type = "button";
-  const shareFile = document.createElement("input");
-  shareFile.type = "file";
-  shareFile.accept = ".p12,application/x-pkcs12";
-  shareFile.className = "hidden";
-  importBtn.addEventListener("click", () => shareFile.click());
-  shareFile.addEventListener("change", async () => {
-    const file = shareFile.files && shareFile.files[0];
-    shareFile.value = "";
-    if (!file) return;
-    if (file.size > 256 * 1024) {
-      errorAlert("无法导入证书", "p12 文件超过 256 KB。");
-      return;
-    }
-    const dataUrl = await new Promise((resolve) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result || ""));
-      reader.onerror = () => resolve("");
-      reader.readAsDataURL(file);
-    });
-    const base64 = dataUrl.split(",")[1] || "";
-    if (!base64) {
-      errorAlert("无法导入证书", "p12 文件读不出来。");
-      return;
-    }
-    toast("正在导入证书…");
-    const result = await action({action: "import_certificate",
-      email: current.email, password: sharePassword.value,
-      p12_base64: base64});
-    if (result.status === 200) {
-      renderCert.sharePassword = "";
-      showAlert({title: "已与 Seal 共用证书",
-        message: "安装器之后用这张证书签名，不再新建、不抢名额。",
-        buttons: [{label: "知道了", role: "default"}]});
-    }
-  });
-  exportBtn.addEventListener("click", () => {
-    if (!sharePassword.value) {
-      errorAlert("无法导出证书", "先给 p12 设置一个口令，Seal 导入时输同一个。");
-      return;
-    }
-    showAlert({title: "导出证书 p12？",
-      message: "文件含签名私钥（口令保护），只给桌面 Seal 导入共用，勿发给他人。",
-      buttons: [{label: "取消", role: "cancel"},
-        {label: "保存到文件 App", role: "default",
-         onClick: () => exportShareCert()}]});
-  });
-  async function exportShareCert() {
-    const result = await action({action: "export_certificate",
-      email: current.email, password: sharePassword.value});
-    if (result.status === 200) {
-      showAlert({title: "已保存证书文件",
-        message: (result.data && result.data.saved) || "已保存到文件 App。",
-        buttons: [{label: "知道了", role: "default"}]});
-    }
-  }
-  shareBtns.appendChild(importBtn);
-  shareBtns.appendChild(exportBtn);
-  share.appendChild(shareBtns);
-  share.appendChild(shareFile);
-  stack.appendChild(share);
 
   /* 已签名 App 卡：每项应用名/App ID(TeamID.BundleID)/
      Bundle ID/有效期至；扩展单独项「名 · 扩展」，

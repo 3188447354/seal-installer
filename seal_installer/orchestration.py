@@ -1033,66 +1033,6 @@ class VendorCore:
                     "error": "查不到 Apple 服务器记录："
                              + _redact_text(str(exc))}
 
-    def import_certificate(self, config: Any, vault: Any, email: str,
-                           data: bytes, password: str) -> dict:
-        """导入桌面 Seal 导出的 p12，与 Seal 共用一张证书。
-
-        先校验文件本身（口令/配对/未过期），再用已保存会话查
-        门户：证书必须在该账号 Team 列表里（同序列号且本体
-        一致）才落保险库。查不到说明是别的账号的或已被撤销，
-        如实报错、旧私钥原样保留，不冒充共用成功。
-        """
-        from . import certshare
-
-        email = accounts_mod.normalize_email(email)
-        if not email:
-            return {"ok": False, "error": "没有选中的 Apple ID。"}
-        try:
-            cert_der, key, serial, name, expires = \
-                certshare.open_import_p12(data, password)
-        except certshare.CertShareError as exc:
-            return {"ok": False, "error": str(exc)}
-        ctx = Context(config=config, callbacks=Callbacks(), vault=vault,
-                      mode="login", target_email=email)
-        ctx.email = email
-        ctx.accounts = accounts_mod.AccountRegistry(vault)
-        if ctx.accounts.get(email) is None:
-            return {"ok": False, "error": "这个账号不在列表里，先添加 Apple ID。"}
-        try:
-            with self._guard(ctx):
-                if not self._resume_session(ctx):
-                    return {"ok": False,
-                            "error": "登录已失效，请先重新验证 Apple ID 再导入证书。"}
-                from .vendor.baristore.apple import portal as portal_mod
-
-                portal = portal_mod.Portal(ctx.gs, ctx.account)
-                team = self._select_team(ctx, portal)
-                # 只认本体完全一致：序列号相同不算同一张证书
-                listed = next(
-                    (entry for entry in portal.certificates(team.id)
-                     if entry.get("certContent") == cert_der), None)
-                if listed is None:
-                    return {"ok": False, "error":
-                            "Apple 服务器上查不到这张证书：它属于别的 "
-                            "Apple ID，或已被撤销。请在桌面 Seal 里"
-                            "重新导出当前证书再导入。"}
-                certshare.adopt_imported(
-                    vault, email, cert_der, key, serial, name, expires)
-                ctx.accounts.reload()  # adopt 已写登记，旧缓存不能盖回去
-                self._registry(ctx).update_meta(
-                    email, team_id=str(getattr(team, "id", "") or ""),
-                    team_name=str(getattr(team, "name", "") or ""))
-                _log("cert import: %s adopted shared certificate …%s"
-                     % (email, serial[-6:]))
-                return {"ok": True, "cert_name": name,
-                        "cert_expires": expires}
-        except StepError as exc:
-            return {"ok": False, "error": _redact_text(str(exc))}
-        except Exception as exc:
-            _log("cert import failed: %s" % _redact_text(str(exc)))
-            return {"ok": False,
-                    "error": "导入证书失败：" + _redact_text(str(exc))}
-
     @staticmethod
     def _cert_name_expires(cert_der: bytes) -> tuple[str, int]:
         """证书本体 → (CN 名字, 到期 epoch)；解析不到 ("", 0)。"""
@@ -1825,73 +1765,40 @@ class VendorCore:
         ctx.vault.set(entry, crypto.rsa_to_der(key))
         return key
 
-    def _certificate(self, ctx: Context, portal: Any, team_id: str,
-                     confirmed_create: bool = False) -> Any:
-        """复用本机私钥对应的证书；没有才新建，但新建前先防抢证书。
-
-        免费 Team 最多 2 张开发证书。门户已有别的未过期证书
-        （多半是桌面 Seal 的）、本机私钥又对不上时，直接新建
-        就占满名额，之后任一侧再建证只能撤销另一侧的。先问
-        用户：取消去导入 Seal 的 p12 共用一张（推荐），或明知
-        占名额仍新建。绝不静默新建、绝不自动撤销。
-        """
-        from .certshare import FREE_CERT_LIMIT
+    def _certificate(self, ctx: Context, portal: Any, team_id: str) -> Any:
+        """复用保险库私钥对应的证书；没有才新建；满额时问用户撤销哪张。"""
         from .vendor.baristore import crypto, der
         from .vendor.baristore.apple import portal as portal_mod
 
         key = self._signing_key(ctx)
         modulus = crypto.rsa_public_pkcs1(key)
+
+        def find_existing() -> Any | None:
+            for entry in portal.certificates(team_id):
+                content = entry.get("certContent")
+                if not isinstance(content, bytes):
+                    continue
+                try:
+                    info = der.cert_info(content)
+                except ValueError:
+                    continue
+                if info.not_after and info.not_after < time.time():
+                    continue
+                if portal_mod.spki_matches(info.spki, modulus):
+                    return portal_mod.DevCert.listed(entry, content, key)
+            return None
+
         try:
-            entries = portal.certificates(team_id)
-        except portal_mod.PortalError as exc:
-            raise StepError(
-                "portal", f"获取签名证书失败：{_redact_text(str(exc))}"
-            ) from exc
-        others: list[dict] = []
-        for entry in entries:
-            content = entry.get("certContent")
-            if not isinstance(content, bytes):
-                continue
-            try:
-                info = der.cert_info(content)
-            except ValueError:
-                continue
-            if info.not_after and info.not_after < time.time():
-                continue
-            if portal_mod.spki_matches(info.spki, modulus):
-                return portal_mod.DevCert.listed(entry, content, key)
-            others.append(entry)
-        free = getattr(ctx.team, "free", True)
-        if others and free and not confirmed_create:
-            names = "、".join(
-                str(e.get("machineName") or e.get("name") or "未命名")
-                for e in others)
-            if len(others) >= FREE_CERT_LIMIT:
-                self._ask_revoke_certificate(ctx, portal, team_id, others)
-                return self._certificate(
-                    ctx, portal, team_id, confirmed_create=True)
-            pick = ctx.callbacks.ask_choice(
-                "检测到已有签名证书",
-                f"这个 Apple ID 已有 {len(others)} 张证书（{names}），"
-                "多半是桌面 Seal 在用的。免费账号最多 "
-                f"{FREE_CERT_LIMIT} 张，安装器再新建一张就占满，"
-                "之后两边会互抢、撤销对方的证书，被撤销证书签的 "
-                "App 会打不开。推荐取消后到「App 签名」页导入 "
-                "Seal 导出的 p12，两边共用一张。",
-                ["取消，去导入 Seal 的证书（共用一张）",
-                 "仍新建一张（占满名额）"],
-            )
-            if pick != "仍新建一张（占满名额）":
-                raise CancelledError("portal")
-        machine_id = str(uuid.uuid4()).upper()
-        try:
+            cert = find_existing()
+            if cert is not None:
+                return cert
+            machine_id = str(uuid.uuid4()).upper()
             submitted = portal.call(
                 "submitDevelopmentCSR",
                 team_id,
                 {
                     "csrContent": portal_mod.build_csr(key),
-                    # 名字与桌面 Seal 的「Seal」区分，撤销时认得出是谁的
-                    "machineName": "Seal Installer",
+                    "machineName": portal_mod.MACHINE_NAME,
                     "machineId": machine_id,
                 },
             )
@@ -1901,8 +1808,7 @@ class VendorCore:
                     "portal", f"获取签名证书失败：{_redact_text(str(exc))}"
                 ) from exc
             self._ask_revoke_certificate(ctx, portal, team_id)
-            return self._certificate(
-                ctx, portal, team_id, confirmed_create=True)
+            return self._certificate(ctx, portal, team_id)
         request = submitted.get("certRequest") if isinstance(submitted, dict) else {}
         request_id = ""
         if isinstance(request, dict) and isinstance(request.get("certRequestId"), str):
@@ -1925,13 +1831,10 @@ class VendorCore:
             "portal", "Apple 已签发证书但列表里还没出现，过一分钟重试。"
         )
 
-    def _ask_revoke_certificate(self, ctx: Context, portal: Any,
-                                team_id: str,
-                                entries: list | None = None) -> None:
+    def _ask_revoke_certificate(self, ctx: Context, portal: Any, team_id: str) -> None:
         from .vendor.baristore import der
 
-        if entries is None:
-            entries = portal.certificates(team_id)
+        entries = portal.certificates(team_id)
         labels: list[str] = []
         serials: list[str] = []
         for entry in entries:
@@ -1948,17 +1851,12 @@ class VendorCore:
                         )
                 except ValueError:
                     pass
-            owner = ("安装器的" if name == "Seal Installer"
-                     else "桌面 Seal 的" if name == "Seal" else "")
-            labels.append(
-                f"撤销{owner}证书 {name}{expires}（…{serial[-6:]}）")
+            labels.append(f"撤销 {name}{expires}（…{serial[-6:]}）")
             serials.append(serial)
         pick = ctx.callbacks.ask_choice(
             "证书名额已满",
-            "免费账号最多 2 张证书。撤销一张才能新建，被撤销证书"
-            "签的 App 会停止打开。也可以取消后到「App 签名」页"
-            "导入 Seal 导出的 p12，两边共用一张，不用撤销任何一张。",
-            ["取消，去导入 Seal 的证书（共用一张）"] + labels,
+            "撤销一张才能继续；被撤销证书签的 App 会停止打开。",
+            labels + ["取消"],
         )
         if pick not in labels:
             raise CancelledError("portal")
