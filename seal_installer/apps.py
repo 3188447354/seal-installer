@@ -23,6 +23,7 @@ import zipfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from .assetcar import MAX_CAR_BYTES, convert_cgbi_png, extract_car_icon
 from .identity import CANONICAL_BUNDLE_ID
 from .state import StateStore
 
@@ -142,33 +143,57 @@ MEMORY_LIMIT_ENTITLEMENT = (
 
 
 def _icon_data_uri(data: bytes) -> str:
-    if not data or len(data) > MAX_ICON_BYTES:
+    if not data:
         return ""
     if data.startswith(b"\x89PNG\r\n\x1a\n"):
         if b"CgBI" in data[:64]:
-            return ""  # Apple 私有压缩 PNG，浏览器显示不了
+            # Apple 私有 CgBI PNG 浏览器显示不了，先转标准 PNG
+            converted = convert_cgbi_png(data)
+            if not converted:
+                return ""
+            data = converted
         mime = "image/png"
     elif data.startswith(b"\xff\xd8\xff"):
         mime = "image/jpeg"
     else:
         return ""
+    if len(data) > MAX_ICON_BYTES:
+        return ""
     return f"data:{mime};base64," + base64.b64encode(data).decode("ascii")
+
+
+def _png_width(data: bytes) -> int:
+    if len(data) >= 24 and data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return int.from_bytes(data[16:20], "big")
+    return 0
 
 
 def _extract_icon(reader: zipfile.ZipFile, app_dir: str, info: dict) -> str:
     names = set(reader.namelist())
     candidates: list[str] = []
-    icons = info.get("CFBundleIcons")
-    primary = icons.get("CFBundlePrimaryIcon") if isinstance(icons, dict) else None
-    files = primary.get("CFBundleIconFiles") if isinstance(primary, dict) else None
-    if isinstance(files, list):
-        for base in files:
-            if not isinstance(base, str):
-                continue
-            for suffix in ("@3x.png", "@2x.png", ".png", "@3x.jpg", "@2x.jpg", ".jpg"):
-                candidate = f"{app_dir}/{base}{suffix}"
-                if candidate in names:
-                    candidates.append(candidate)
+    icon_name = ""
+    for key in ("CFBundleIcons", "CFBundleIcons~ipad"):
+        icons = info.get(key)
+        primary = (
+            icons.get("CFBundlePrimaryIcon")
+            if isinstance(icons, dict) else None
+        )
+        if not isinstance(primary, dict):
+            continue
+        if not icon_name:
+            value = primary.get("CFBundleIconName")
+            if isinstance(value, str):
+                icon_name = value.strip()
+        files = primary.get("CFBundleIconFiles")
+        if isinstance(files, list):
+            for base in files:
+                if not isinstance(base, str):
+                    continue
+                for suffix in ("@3x.png", "@2x.png", ".png",
+                               "@3x.jpg", "@2x.jpg", ".jpg"):
+                    candidate = f"{app_dir}/{base}{suffix}"
+                    if candidate in names and candidate not in candidates:
+                        candidates.append(candidate)
     if not candidates:
         prefix = app_dir + "/"
         for name in names:
@@ -177,22 +202,69 @@ def _extract_icon(reader: zipfile.ZipFile, app_dir: str, info: dict) -> str:
                 leaf.lower().endswith((".png", ".jpg", ".jpeg"))
             ):
                 candidates.append(name)
-    best = ""
-    best_size = -1
+    # 散装图标优先（CgBI 在 _icon_data_uri 里转标准 PNG）；
+    # 尺寸偏好 120~256，其次更大、再其次更小。
+    scored: list[tuple[tuple, bytes]] = []
     for candidate in candidates:
         try:
             entry = reader.getinfo(candidate)
         except KeyError:
             continue
-        if entry.file_size > MAX_ICON_BYTES or entry.file_size <= best_size:
+        if entry.file_size > 4 * 1024 * 1024:
             continue
         try:
-            uri = _icon_data_uri(reader.read(candidate))
+            data = reader.read(candidate)
         except Exception:
             continue
+        width = _png_width(data)
+        if 120 <= width <= 256:
+            rank = (0, width)
+        elif width > 256:
+            rank = (1, width)
+        else:
+            rank = (2, -width)
+        scored.append((rank, data))
+    scored.sort(key=lambda item: item[0])
+    for _rank, data in scored:
+        uri = _icon_data_uri(data)
         if uri:
-            best, best_size = uri, entry.file_size
-    return best
+            return uri
+    # 散装没有/读不出：图标只在 Assets.car 里，提取主图标。
+    car_name = f"{app_dir}/Assets.car"
+    if car_name in names:
+        try:
+            entry = reader.getinfo(car_name)
+            if entry.file_size <= MAX_CAR_BYTES:
+                png = extract_car_icon(reader.read(car_name), icon_name)
+                if png:
+                    return _icon_data_uri(png)
+        except Exception:
+            pass
+    return ""
+
+
+def inspect_package_icon(path: Path) -> str:
+    """已导入 IPA 补图标：解析本地包主图标，失败返回空串。"""
+    try:
+        reader = zipfile.ZipFile(str(path))
+    except (zipfile.BadZipFile, OSError, ValueError):
+        return ""
+    with reader:
+        for name in reader.namelist():
+            if (
+                name.startswith("Payload/")
+                and name.endswith(".app/Info.plist")
+                and name.count("/") == 2
+            ):
+                try:
+                    info = plistlib.loads(reader.read(name))
+                except Exception:
+                    return ""
+                if not isinstance(info, dict):
+                    return ""
+                return _extract_icon(
+                    reader, name[: -len("/Info.plist")], info)
+    return ""
 
 
 def _main_entitlements(
@@ -431,6 +503,7 @@ class AppRegistry:
         self._lock = threading.Lock()
         self._records: dict[str, AppRecord] = {}
         self._details_attempted: set[str] = set()
+        self._icon_attempted: set[str] = set()
         self._load()
 
     def _load(self) -> None:
@@ -850,27 +923,45 @@ class AppRegistry:
                 self._save_locked()
 
     def _backfill_details(self) -> None:
-        """旧登记（详情字段出现前上传的包）首次快照时解析本地 IPA
-        回填；解析失败本进程内不重试，known 保持 False 如实标注。"""
+        """旧登记首次快照时解析本地 IPA 回填包详情与图标（图标
+        只在 Assets.car/CgBI 时旧版提取不到，登记里是空的）；
+        解析失败本进程内不重试，known 保持 False 如实标注。"""
         for record in self.records():
-            if record.is_seal or record.extensions_known:
+            if record.is_seal:
                 continue
-            if record.id in self._details_attempted:
+            need_details = (
+                not record.extensions_known
+                and record.id not in self._details_attempted
+            )
+            need_icon = (
+                not record.icon
+                and record.id not in self._icon_attempted
+            )
+            if not need_details and not need_icon:
                 continue
             path = self.ipa_path(record)
             if path is None:
                 continue
-            self._details_attempted.add(record.id)
-            details = inspect_package_details(path)
-            if details is None:
-                continue
-            self.update_details(
-                record.id,
-                extensions=details["extensions"],
-                plugins=details["plugins"],
-                memory_limit=details["memory_limit"],
-                memory_known=True,
-            )
+            if need_details:
+                self._details_attempted.add(record.id)
+                details = inspect_package_details(path)
+                if details is not None:
+                    self.update_details(
+                        record.id,
+                        extensions=details["extensions"],
+                        plugins=details["plugins"],
+                        memory_limit=details["memory_limit"],
+                        memory_known=True,
+                    )
+            if need_icon:
+                self._icon_attempted.add(record.id)
+                icon = inspect_package_icon(path)
+                if icon:
+                    with self._lock:
+                        current = self._records.get(record.id)
+                        if current is not None and not current.icon:
+                            current.icon = icon
+                            self._save_locked()
 
     def snapshot(self) -> dict:
         self._backfill_details()
