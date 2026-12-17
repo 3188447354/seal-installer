@@ -1686,7 +1686,7 @@ class VendorCore:
                 raise StepError(
                     "portal",
                     "描述文件刷新不成功，且没有安装包可完整重装。"
-                    + ("配置发布清单后运行 seal install。" if ctx.is_seal else "请重新上传安装包。"),
+                    + ("配置发布清单后运行 mjorb install。" if ctx.is_seal else "请重新上传安装包。"),
                     retryable=False,
                 )
 
@@ -2294,7 +2294,7 @@ class VendorCore:
                 raise StepError(
                     "handoff",
                     f"把交接包放进 Seal 失败：{_redact_text(str(exc))}。"
-                    "Seal 已安装，重新运行 seal refresh 可重试交接。",
+                    "Seal 已安装，重新运行 mjorb refresh 可重试交接。",
                 ) from exc
             finally:
                 afc.close()
@@ -2377,11 +2377,11 @@ def _install_message(error: str) -> str:
     if "maximum" in lowered or "app id" in lowered:
         return "安装失败：免费账号名额或 App ID 已满。删掉不用的自签 App 后重试。"
     if "profile" in lowered or "provision" in lowered:
-        return f"安装失败：描述文件被设备拒绝（{_redact_text(text)}）。重新运行 seal install。"
+        return f"安装失败：描述文件被设备拒绝（{_redact_text(text)}）。重新运行 mjorb install。"
     if "trust" in lowered or "developer" in lowered:
         return (
             "安装失败：需要在设置 → 通用 → VPN 与设备管理里信任你的 Apple ID，"
-            "然后重新运行 seal install。"
+            "然后重新运行 mjorb install。"
         )
     return f"安装失败：{_redact_text(text)}"
 

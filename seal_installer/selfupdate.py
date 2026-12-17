@@ -1,8 +1,8 @@
-"""安装器自更新：只输 seal 查新版，签名清单校验后自动更新。
+"""安装器自更新：只输 mjorb（旧名 seal 兼容）查新版，签名清单校验后自动更新。
 
 信任链与首次 curl 安装一致：清单必须经 Ed25519 发布密钥签名
 （序号防回滚、未过期），安装包 SHA-256 必须与清单一致，
-解包只收 seal_installer/ 与 bin/seal，拒绝路径穿越与链接。
+解包只收 seal_installer/ 与 bin/mjorb、bin/seal，拒绝路径穿越与链接。
 无网/校验失败/已是最新都返回状态，调用方用当前版继续打开，
 绝不阻塞使用。
 """
@@ -78,7 +78,7 @@ def fetch_installer_info(manifest_urls, public_key: bytes | None,
 
 
 def _safe_members(archive: tarfile.TarFile) -> dict[str, tarfile.TarInfo]:
-    """只收 <root>/seal_installer/** 与 <root>/bin/seal 普通文件。"""
+    """只收 <root>/seal_installer/** 与 <root>/bin/{mjorb,seal} 普通文件。"""
     members: dict[str, tarfile.TarInfo] = {}
     names = archive.getnames()
     if len(names) > _MAX_MEMBERS:
@@ -89,7 +89,7 @@ def _safe_members(archive: tarfile.TarFile) -> dict[str, tarfile.TarInfo]:
         if name.startswith("/") or ".." in parts or len(parts) < 2:
             continue
         rel = "/".join(parts[1:])  # 去掉 seal-installer-<version> 根
-        if rel == "bin/seal" or rel.startswith("seal_installer/"):
+        if rel in ("bin/mjorb", "bin/seal") or rel.startswith("seal_installer/"):
             if member.isdir():
                 continue
             if not member.isfile() or member.issym() or member.islnk():
@@ -140,14 +140,20 @@ def _swap_in(staging: Path, app_dir: Path, bin_path: Path | None) -> None:
             os.replace(backup, live_pkg)
         raise
     shutil.rmtree(backup, ignore_errors=True)
-    new_bin = staging / "bin" / "seal"
-    if bin_path is not None and new_bin.is_file():
+    # mjorb 与旧名 seal 两个启动器一起换；包里只有一个时复制给两个名字，
+    # 老用户自更新后也能直接输 mjorb。
+    launchers = [staging / "bin" / name for name in ("mjorb", "seal")]
+    launchers = [item for item in launchers if item.is_file()]
+    if bin_path is not None and launchers:
         try:
             bin_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = bin_path.with_name(".seal.new")
-            shutil.copyfile(new_bin, tmp)
-            os.chmod(tmp, 0o755)
-            os.replace(tmp, bin_path)
+            for index, name in enumerate(("mjorb", "seal")):
+                source = launchers[min(index, len(launchers) - 1)]
+                dest = bin_path.parent / name
+                tmp = bin_path.parent / f".{name}.new"
+                shutil.copyfile(source, tmp)
+                os.chmod(tmp, 0o755)
+                os.replace(tmp, dest)
         except OSError:
             pass  # 命令启动器更新失败不回滚程序包
 
@@ -194,7 +200,7 @@ def check_and_update(manifest_urls, public_key: bytes | None,
             if f'"{version}"' not in init_text:
                 raise ValueError("安装包版本与清单不一致")
             if bin_path is None and app_dir is None:
-                candidate = Path.home() / "Documents" / "bin" / "seal"
+                candidate = Path.home() / "Documents" / "bin" / "mjorb"
                 bin_path = candidate if candidate.parent.is_dir() else None
             _swap_in(staging, target, bin_path)
         finally:

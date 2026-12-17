@@ -1,7 +1,8 @@
 #!/bin/sh
 # Seal 命令行安装器安装行（在 a-Shell / a-Shell mini 里运行）：
 #   curl -fsSL <安装地址>/install.sh | sh
-# 把程序包放到 ~/Documents/.seal/app，seal 命令放到 ~/Documents/bin/seal。
+# 把程序包放到 ~/Documents/.seal/app，mjorb 命令（旧名 seal 兼容）
+# 放到 ~/Documents/bin/。
 #
 # a-Shell 注意：sh 无 -c 时是 dash，管道脚本照常运行；不要用 cd
 # （终端会停在那个目录），不要用 exit（可能关掉 a-Shell 窗口），
@@ -82,8 +83,9 @@ else
     [ -d "$APP" ] && mv "$APP" "$APP.old"
     mkdir -p "$APP" &&
       cp -R "$SRC/seal_installer" "$APP/seal_installer" &&
+      cp "$SRC/bin/mjorb" "$DOCS/bin/mjorb" &&
       cp "$SRC/bin/seal" "$DOCS/bin/seal" &&
-      chmod 755 "$DOCS/bin/seal" || ok=0
+      chmod 755 "$DOCS/bin/mjorb" "$DOCS/bin/seal" || ok=0
     if [ "$ok" = 1 ]; then
       rm -rf "$APP.old"
     else
@@ -94,7 +96,7 @@ else
 
   rm -rf "$WORK"
   if [ "$ok" = 1 ]; then
-    python3 "$DOCS/bin/seal" version
-    echo "安装完成。输入 seal install 并按回车，开始安装 Seal。"
+    python3 "$DOCS/bin/mjorb" version
+    echo "安装完成。输入 mjorb 并按回车，打开安装器。"
   fi
 fi

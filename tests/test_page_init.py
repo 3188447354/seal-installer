@@ -467,13 +467,13 @@ class PageInitTest(unittest.TestCase):
         for marker in (
             "recoverSession", "/api/unlock", "remembered: true",
             'id="unlock-alert"', 'id="unlock-passphrase"',
-            "输入保险库口令", "不用重新运行 seal",
+            "输入保险库口令", "不用重新运行 mjorb",
             "seal-session", "saveSession",
         ):
             self.assertIn(marker, page)
         # 死路文案不许回来
         self.assertNotIn("会话已失效", page)
-        self.assertNotIn("请重新运行 seal install", page)
+        self.assertNotIn("请重新运行 mjorb install", page)
 
     def test_restores_view_and_tab_from_server(self):
         # 切后台重载、本地存储全丢时，首个快照 ui_view/ui_tab

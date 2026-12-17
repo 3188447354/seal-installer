@@ -69,7 +69,11 @@ class BuildReleaseTests(unittest.TestCase):
                 config = tar.extractfile(
                     "seal-installer-0.1.0/seal_installer/config.py"
                 ).read().decode()
-            self.assertIn("seal-installer-0.1.0/bin/seal", names)
+            self.assertIn("seal-installer-0.1.0/bin/mjorb", names)
+            self.assertIn("seal-installer-0.1.0/bin/seal", names)  # 旧名兼容
+            self.assertIn('cp "$SRC/bin/mjorb" "$DOCS/bin/mjorb"', install_sh)
+            self.assertIn('cp "$SRC/bin/seal" "$DOCS/bin/seal"', install_sh)
+            self.assertIn("输入 mjorb 并按回车", install_sh)
             self.assertIn("cdn.example.com", config)
             self.assertNotIn("RELEASE_PUBLIC_KEY_B64: str | None = None", config)
             # 私钥不进产物

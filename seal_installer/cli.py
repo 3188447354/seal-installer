@@ -1,10 +1,11 @@
-"""seal 命令入口。"""
+"""mjorb 命令入口（旧名 seal 兼容，同一启动器）。"""
 
 from __future__ import annotations
 
 import argparse
 import base64
 import getpass
+import shutil
 import os
 import signal
 import sys
@@ -40,7 +41,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     if any(result.status == "warn" for result in results):
         print("\n没有硬失败，但有警告项，正式安装前请确认。")
         return 0
-    print("\n环境就绪，可以运行 seal install。")
+    print("\n环境就绪，可以运行 mjorb install。")
     return 0
 
 
@@ -92,11 +93,11 @@ def _open_vault(state_dir: Path) -> Vault | None:
                 print("已取消。")
                 return None
             return Vault.unlock(vault_path, passphrase)
-        print("首次运行：设置保险库口令（至少 8 位，输入会显示在屏幕上）。"
+        print("首次运行：设置保险库口令（至少 1 位，输入会显示在屏幕上）。"
               "配对记录、登录会话和签名私钥都加密存在里面，忘了口令只能重新配对登录。")
         passphrase = _read_secret("设置保险库口令：")
-        if len(passphrase) < 8:
-            print("口令至少 8 位，已取消。")
+        if len(passphrase) < 1:
+            print("口令至少 1 位，已取消。")
             return None
         again = _read_secret("再输入一次：")
         if passphrase != again:
@@ -242,7 +243,7 @@ def _run_installer(mode: str, use_page: bool | None = None) -> int:
             else "7 天后"
         )
         print(f"\nSeal {result.version} 已安装并打开，可用到 {until}。")
-        print("过期后回到 a-Shell mini 运行 seal refresh 救援。")
+        print("过期后回到 a-Shell mini 运行 mjorb refresh 救援。")
     return 0
 
 
@@ -269,7 +270,7 @@ def _cmd_log(args: argparse.Namespace) -> int:
             for line in lines[-args.lines:]:
                 print(line)
             return 0
-    print("还没有日志。运行 seal install 后会生成。")
+    print("还没有日志。运行 mjorb install 后会生成。")
     return 0
 
 
@@ -296,12 +297,40 @@ def _self_update() -> bool:
     return False
 
 
+def ensure_command_aliases(bin_dir: Path | None = None) -> None:
+    """补齐 mjorb/seal 两个启动器（老用户只有 seal 时自动补 mjorb）。
+
+    旧版自更新只换 seal 启动器、不会装 mjorb；新代码首次运行在这里
+    把已有启动器复制一份给缺失的名字。只在 a-Shell 安装布局
+    （~/Documents/bin 里已有任一启动器）时动作，失败不阻塞使用。
+    """
+    target_dir = bin_dir if bin_dir is not None else Path.home() / "Documents" / "bin"
+    existing = [target_dir / name for name in ("mjorb", "seal")
+                if (target_dir / name).is_file()]
+    if not existing:
+        return
+    for name in ("mjorb", "seal"):
+        dest = target_dir / name
+        if dest.is_file():
+            continue
+        try:
+            tmp = target_dir / f".{name}.new"
+            shutil.copyfile(existing[0], tmp)
+            os.chmod(tmp, 0o755)
+            os.replace(tmp, dest)
+        except OSError:
+            pass
+
+
 def _restart_after_update() -> None:
     """更新后以新代码重启并打开页面；exec 失败则当前版继续。"""
     os.environ["SEAL_SKIP_UPDATE"] = "1"
-    launcher = Path.home() / "Documents" / "bin" / "seal"
+    ensure_command_aliases()
+    bin_dir = Path.home() / "Documents" / "bin"
+    launcher = next((bin_dir / name for name in ("mjorb", "seal")
+                     if (bin_dir / name).is_file()), None)
     argv = [sys.executable, str(launcher), "install"] \
-        if launcher.is_file() else [sys.executable, "-m", "seal_installer.cli", "install"]
+        if launcher is not None else [sys.executable, "-m", "seal_installer.cli", "install"]
     try:
         sys.stdout.flush()
         os.execv(sys.executable, argv)
@@ -319,20 +348,20 @@ def _cmd_update(_args: argparse.Namespace) -> int:
 
 
 def _cmd_open(_args: argparse.Namespace) -> int:
-    """只输 seal：查新版 → 有新版更新后打开；否则当前版打开。"""
+    """只输 mjorb：查新版 → 有新版更新后打开；否则当前版打开。"""
     if _self_update():
         _restart_after_update()
     return _run_installer("install")
 
 
 def _cmd_version(_args: argparse.Namespace) -> int:
-    print(f"seal installer {__version__}")
+    print(f"mjorb installer {__version__}")
     return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="seal", description="Seal 命令行安装器：签名安装你上传的应用"
+        prog="mjorb", description="Seal 命令行安装器：签名安装你上传的应用"
     )
     sub = parser.add_subparsers(dest="command")
 
@@ -367,6 +396,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    ensure_command_aliases()
     parser = build_parser()
     args = parser.parse_args(argv)
     if not hasattr(args, "func"):

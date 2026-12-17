@@ -91,8 +91,8 @@ class Vault:
     def create(cls, path: Path, passphrase: str) -> "Vault":
         if path.exists():
             raise VaultError("保险库已存在，拒绝覆盖")
-        if len(passphrase) < 8:
-            raise VaultError("保险库口令至少 8 位")
+        if len(passphrase) < 1:
+            raise VaultError("保险库口令至少 1 位")
         salt = secrets.token_bytes(_SALT_BYTES)
         wrap_key = _derive_key(passphrase, salt, PBKDF2_ITERATIONS)
         data_key = secrets.token_bytes(_KEY_BYTES)

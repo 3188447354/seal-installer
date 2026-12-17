@@ -15,6 +15,22 @@ except ImportError:
 
 @unittest.skipUnless(HAS_CRYPTO, "需要 cryptography")
 class VaultTests(unittest.TestCase):
+    def test_one_character_passphrase_and_empty_rejected(self):
+        from seal_installer.vault import Vault, VaultError
+
+        with tempfile.TemporaryDirectory() as tmp:
+            empty_path = Path(tmp) / "empty-vault.json"
+            with self.assertRaisesRegex(VaultError, "至少 1 位"):
+                Vault.create(empty_path, "")
+            self.assertFalse(empty_path.exists())
+
+            path = Path(tmp) / "vault.json"
+            vault = Vault.create(path, "1")
+            vault.set("apple-session", b"secret-session-bytes")
+            vault.lock()
+            reopened = Vault.unlock(path, "1")
+            self.assertEqual(reopened.get("apple-session"), b"secret-session-bytes")
+
     def test_roundtrip_wrong_passphrase_and_lock(self):
         from seal_installer.vault import Vault, VaultError
 

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""seal 命令启动器：定位安装目录并进入 CLI。
+"""mjorb 命令启动器（旧名 seal 兼容）：定位安装目录并进入 CLI。
 
-在 a-Shell 里本文件位于 ~/Documents/bin/seal，程序包位于
-~/Documents/.seal/app/seal_installer。开发时直接在仓库里运行，
-程序包就在上一级目录。
+在 a-Shell 里本文件位于 ~/Documents/bin/mjorb（旧名 seal 同内容），
+程序包位于 ~/Documents/.seal/app/seal_installer。开发时直接在仓库里
+运行，程序包就在上一级目录。
 """
 
 import os
@@ -14,7 +14,7 @@ from pathlib import Path
 def _find_package_parent() -> Path:
     here = Path(__file__).resolve()
     candidates = [
-        here.parent.parent,  # 仓库布局：bin/seal + seal_installer/
+        here.parent.parent,  # 仓库布局：bin/mjorb + seal_installer/
         Path.home() / "Documents" / ".seal" / "app",  # a-Shell 安装布局
         Path.home() / ".seal" / "app",
     ]

@@ -33,7 +33,8 @@ def _tarball(version="9.9.9", extra=None):
         f"seal-installer-{version}/seal_installer/__init__.py":
             f'__version__ = "{version}"\n',
         f"seal-installer-{version}/seal_installer/page.html": "<html>new</html>",
-        f"seal-installer-{version}/bin/seal": "#!/usr/bin/env python3\n",
+        f"seal-installer-{version}/bin/mjorb": "#!/usr/bin/env python3\n# mjorb\n",
+        f"seal-installer-{version}/bin/seal": "#!/usr/bin/env python3\n# seal\n",
     }
     files.update(extra or {})
     with tarfile.open(fileobj=buf, mode="w:gz") as tar:
@@ -105,6 +106,10 @@ class SelfUpdateTest(unittest.TestCase):
             (self.app / "seal_installer" / "page.html").read_text(),
             "<html>new</html>")
         self.assertTrue(self.bin.is_file())
+        mjorb = self.bin.parent / "mjorb"
+        self.assertTrue(mjorb.is_file())
+        self.assertIn("# mjorb", mjorb.read_text())
+        self.assertIn("# seal", self.bin.read_text())
 
     def test_current_version_no_download(self):
         result = self._run(version="0.1.28")
@@ -296,3 +301,28 @@ class SnapshotVersionTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CommandAliasTest(unittest.TestCase):
+    def test_old_seal_only_gets_mjorb(self):
+        from seal_installer.cli import ensure_command_aliases
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir = Path(tmp) / "bin"
+            bin_dir.mkdir()
+            (bin_dir / "seal").write_text("#!/usr/bin/env python3\n")
+            ensure_command_aliases(bin_dir)
+            mjorb = bin_dir / "mjorb"
+            self.assertTrue(mjorb.is_file())
+            self.assertEqual(mjorb.read_text(), (bin_dir / "seal").read_text())
+            self.assertEqual(oct(mjorb.stat().st_mode & 0o777), "0o755")
+
+    def test_no_launcher_noop_and_prog_is_mjorb(self):
+        from seal_installer.cli import build_parser, ensure_command_aliases
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir = Path(tmp) / "bin"
+            bin_dir.mkdir()
+            ensure_command_aliases(bin_dir)
+            self.assertEqual(list(bin_dir.iterdir()), [])
+        self.assertEqual(build_parser().prog, "mjorb")

@@ -1,4 +1,4 @@
-"""seal doctor：安装前环境检查。
+"""mjorb doctor：安装前环境检查。
 
 检查宿主、Python、cryptography、存储、Wi-Fi、回环 VPN
 和 RemotePairing 端口。签名续签必须 Wi-Fi 和回环隧道
@@ -40,7 +40,7 @@ def check_host() -> CheckResult:
         "宿主",
         "warn",
         f"当前不在 a-Shell 里（TERM_PROGRAM={term or '未设置'}）",
-        "正式安装请在 a-Shell mini 里运行 seal install",
+        "正式安装请在 a-Shell mini 里运行 mjorb install",
     )
 
 

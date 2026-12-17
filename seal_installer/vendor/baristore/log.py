@@ -1,6 +1,6 @@
 """One log for everything: timestamped lines in ~/.seal/installer.log
 (its newest part only, see `trim`), and the last lines in memory for the
-page and `seal log`."""
+page and `mjorb log`."""
 
 import collections
 import os

@@ -12,8 +12,8 @@ Seal 过期打不开时，回到 a-Shell mini 用同一条命令救援。
 ## 用户流程
 
 1. App Store 安装 a-Shell mini 和 Clash Mi，导入回环配置并连接。
-2. 在 a-Shell mini 执行安装行，得到 `seal` 命令。
-3. 输入 `seal install`。
+2. 在 a-Shell mini 执行安装行，得到 `mjorb` 命令（旧名 `seal` 兼容）。
+3. 输入 `mjorb`（先自更新，再打开安装器页面）。
 4. 按引导完成：环境检查 → 设备配对 → Apple ID 登录与双重认证 →
    下载 Seal IPA 并校验 → 签名 → 安装 → 状态交接 → 打开 Seal。
 
@@ -21,13 +21,14 @@ Seal 过期打不开时，回到 a-Shell mini 用同一条命令救援。
 
 | 命令 | 作用 |
 | --- | --- |
-| `seal install` | 安装或覆盖安装原生 Seal |
-| `seal refresh` | Seal 过期时重新签名安装 |
-| `seal doctor` | 检查宿主、Wi-Fi、回环、配对端口、存储 |
-| `seal log` | 查看/导出诊断日志 |
-| `seal update` | 更新安装器本身（签名校验后替换） |
-| `seal plan` | 打印安装步骤（调试用） |
-| `seal version` | 版本 |
+| `mjorb` | 自更新后打开安装器页面 |
+| `mjorb install` | 安装或覆盖安装原生 Seal |
+| `mjorb refresh` | Seal 过期时重新签名安装 |
+| `mjorb doctor` | 检查宿主、Wi-Fi、回环、配对端口、存储 |
+| `mjorb log` | 查看/导出诊断日志 |
+| `mjorb update` | 更新安装器本身（签名校验后替换） |
+| `mjorb plan` | 打印安装步骤（调试用） |
+| `mjorb version` | 版本 |
 
 ## 身份规则（必须与原生 Seal 对齐）
 
