@@ -324,8 +324,13 @@ class PageInitTest(unittest.TestCase):
             "这个 Apple ID 还没有签名过任何应用。",
             "skel-bar", "cert-fail-card", "refreshCertPortal",
             "nav-refresh-spin", "Apple 未提供",
-            # p12 私钥证书导入导出（App 签名页）
-            "p12 私钥证书", "导入 p12", "导出 p12",
+            # 签名证书页与账号详情分开（wd 两页）：证书页管证书
+            # 本身，p12 导入导出在证书页不在 App 签名页
+            "view-signcert", "renderSignCert", "签名证书",
+            "账号下的其他证书", "本机已安装 App", "本机私钥",
+            "当前没有本机可用证书", "首次签名时将自动创建。",
+            "请先添加并验证 Apple ID", "未选择 Apple ID",
+            "p12 私钥证书", "导入证书", "导出证书",
             "import_certificate", "export_certificate",
             "cert-p12-input", "保存到文件 App",
             # 我的页不叠加边距缩窄，与应用页同 20 边距全宽

@@ -178,7 +178,9 @@ class AccountRegistry:
         return used, max(FREE_APP_ID_LIMIT - used, 0)
 
     def public(self) -> list[dict]:
-        """给页面的账号列表：只有邮箱和状态，不下发会话/私钥/序列号。"""
+        """给页面的账号列表：邮箱/状态/证书序列号，不下发会话/私钥。
+
+        序列号是 wd 签名证书页明示字段（本机已认证页面），非凭据。"""
         current = self.current_email()
         result = []
         accounts = self.accounts()
@@ -212,6 +214,7 @@ class AccountRegistry:
                 or bool(self.vault.get(cert_entry(email))),
                 # 真实证书名/到期：登记记录或本机证书本体解析
                 "cert_name": cert_name,
+                "cert_serial": str(account.get("cert_serial") or ""),
                 "cert_expires": (
                     int(cert_expires)
                     if isinstance(cert_expires, int) and cert_expires > 0

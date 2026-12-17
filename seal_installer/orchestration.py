@@ -1018,6 +1018,28 @@ class VendorCore:
                     "expires": int(getattr(a, "expires", 0) or 0),
                 } for a in entries
                     if getattr(a, "identifier", "")]
+                # 签名证书页「账号下的其他证书」：同会话真查门户证书
+                # 列表（名/序列号/到期），查不到给空、不冒充。
+                certificates = []
+                try:
+                    for entry in portal.certificates(team.id):
+                        content = entry.get("certContent")
+                        name, expires = ("", 0)
+                        if isinstance(content, bytes):
+                            name, expires = self._cert_name_expires(content)
+                        serial = str(entry.get("serialNumber")
+                                     or entry.get("serialNum") or "")
+                        if not serial:
+                            continue
+                        certificates.append({
+                            "name": name or str(
+                                entry.get("machineName")
+                                or entry.get("name") or ""),
+                            "serial": serial,
+                            "expires": int(expires or 0),
+                        })
+                except Exception:
+                    certificates = []
                 # 名额与本地登记门户 ID 顺带对齐服务器真实值
                 try:
                     self._registry(ctx).update_meta(
@@ -1041,7 +1063,8 @@ class VendorCore:
                      % (email, len(app_ids)))
                 return {"ok": True,
                         "team_id": str(getattr(team, "id", "") or ""),
-                        "app_ids": app_ids}
+                        "app_ids": app_ids,
+                        "certificates": certificates}
         except StepError as exc:
             return {"ok": False, "error": _redact_text(str(exc))}
         except Exception as exc:

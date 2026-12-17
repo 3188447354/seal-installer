@@ -61,9 +61,9 @@ class RegistryTest(unittest.TestCase):
             [a["email"] for a in registry.public()],
             ["a@example.com", "b@example.com"])
         self.assertTrue(registry.public()[0]["current"])
-        # 快照不带会话/私钥/序列号
+        # 快照不带会话/私钥；序列号是签名证书页明示字段，要带
         for item in registry.public():
-            self.assertNotIn("cert_serial", item)
+            self.assertIn("cert_serial", item)
             self.assertNotIn("session", item)
         self.assertEqual(
             vault.get(accounts_mod.key_entry("a@example.com")), b"key-a")

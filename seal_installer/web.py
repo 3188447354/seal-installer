@@ -59,7 +59,8 @@ ALLOWED_ACTIONS = frozenset({
     "refresh_portal_apps", "export_certificate", "import_certificate",
 })
 RUN_MODES = ("install", "refresh", "pair", "login", "check")
-UI_VIEWS = ("apps", "me", "device", "account", "cert", "addaccount")
+UI_VIEWS = ("apps", "me", "device", "account", "cert",
+            "signcert", "addaccount")
 COOKIE_NAME = "seal_session"
 # 固定端口：服务重启（自更新/重跑 seal）后旧页面还能找到新服务，
 # 靠自动重换会话/口令恢复接着用，不用换新页面。被占时退随机端口。
@@ -1996,6 +1997,7 @@ class AppService:
                 "checked_at": now,
                 "team_id": str(prev.get("team_id") or ""),
                 "app_ids": list(prev.get("app_ids") or []),
+                "certificates": list(prev.get("certificates") or []),
                 "error": "",
             }
 
@@ -2020,6 +2022,11 @@ class AppService:
                                 a for a in result.get("app_ids") or []
                                 if isinstance(a, dict)
                                 and a.get("identifier")],
+                            "certificates": [
+                                c for c in
+                                result.get("certificates") or []
+                                if isinstance(c, dict)
+                                and c.get("serial")],
                             "error": "",
                         }
                     else:

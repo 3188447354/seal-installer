@@ -1844,7 +1844,7 @@
      次要色 spacing12、Bundle mono 中间省略、到期≤1天 danger；
      骨架 SealSkeleton 灰块.20 扫光1.9s；失败卡 headline danger
      + subheadline + borderedProminent；空态 ContentUnavailable。
-     MJ 保留：标题 App 签名、只名额卡+已签名卡+p12卡。 */
+     MJ 保留：标题 App 签名、只名额卡+已签名卡（p12 在签名证书页）。 */
   .cert-stack { gap:14px; margin-top:0; }
   .quota-card { border-radius:16px; padding:16px;
     border:.8px solid var(--line); }
@@ -1918,6 +1918,70 @@
   .cert-p12-btns button:active { opacity:.82; }
   /* 导航刷新钮同步中转圈（wd ProgressView 占位） */
   .nav-refresh-spin { animation:spin 1s linear infinite; }
+
+  /* 签名证书页（wd SigningCertificateSettingsView）：账号卡
+     prominent 横距16 纵距8、行纵距14/15；证书卡 prominent
+     padding18、名称 title3 semibold、序列号 caption mono 次要色、
+     明细行纵距12、已安装 caption semibold+36 图标。 */
+  .sc-card { background:var(--card); border:.8px solid var(--line);
+    border-radius:24px; padding:18px; }
+  .sc-account { padding:8px 16px; }
+  .sc-none { padding:16px 0; color:var(--muted); white-space:nowrap;
+    overflow:hidden; text-overflow:ellipsis; }
+  .sc-pick { appearance:none; border:none; background:none;
+    font-family:inherit; font-size:17px; color:var(--text);
+    display:flex; align-items:center; gap:8px; width:100%;
+    padding:14px 0; cursor:pointer; text-align:left;
+    transition:opacity .16s ease-out; }
+  .sc-pick:active { opacity:.55; }
+  .sc-pick-key { flex:none; white-space:nowrap; }
+  .sc-pick-val { margin-left:auto; color:var(--muted); min-width:0;
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .sc-updown { color:var(--muted); flex:none; display:grid;
+    place-items:center; }
+  .sc-divider { border-top:1px solid var(--line); }
+  .sc-row { display:flex; align-items:baseline; gap:12px;
+    padding:12px 0; font-size:17px; }
+  .sc-account .sc-row { padding:15px 0; }
+  .sc-key { color:var(--muted); flex:none; white-space:nowrap; }
+  .sc-account .sc-key { color:var(--text); }
+  .sc-val { margin-left:auto; text-align:right; min-width:0;
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .sc-account .sc-val { color:var(--muted); }
+  .sc-val.ok { color:var(--ok-bright); }
+  .sc-val.warn { color:var(--warn, #ff9f0a); }
+  .sc-val.danger { color:var(--bad); }
+  .sc-cert-name { font-size:20px; font-weight:600; padding:8px 0 4px;
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .sc-serial { font-family:ui-monospace,"SF Mono",Menlo,monospace;
+    font-size:12px; color:var(--muted); padding-bottom:12px;
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .sc-note { font-size:15px; color:var(--muted); padding:4px 0 8px;
+    line-height:1.45; }
+  .sc-apps-head { display:flex; align-items:baseline; gap:8px;
+    padding:12px 0 8px; font-size:12px; font-weight:600;
+    color:var(--muted); }
+  .sc-apps-count { margin-left:auto; font-weight:400; }
+  .sc-apps-empty { text-align:center; color:var(--muted);
+    font-size:15px; padding:12px 0; }
+  .sc-app { display:flex; align-items:center; gap:10px;
+    padding:5px 0; }
+  .sc-app-icon { width:36px !important; height:36px !important;
+    border-radius:9px; flex:none; font-size:16px; }
+  .sc-app-texts { min-width:0; }
+  .sc-app-name { font-size:15px; font-weight:500; white-space:nowrap;
+    overflow:hidden; text-overflow:ellipsis; }
+  .sc-app-bundle { font-family:ui-monospace,"SF Mono",Menlo,monospace;
+    font-size:11px; color:var(--muted); white-space:nowrap;
+    overflow:hidden; text-overflow:ellipsis; }
+  .sc-other-title { font-size:12px; font-weight:600;
+    color:var(--muted); padding-bottom:6px; }
+  .sc-other-name { font-size:17px; font-weight:600; padding:8px 0 4px;
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .sc-empty { text-align:center; padding:24px; }
+  .sc-empty-title { font-size:17px; font-weight:600; }
+  .sc-empty-desc { font-size:15px; color:var(--muted); margin-top:8px;
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   @media (prefers-reduced-motion: reduce) {
     .skel-bar::after, .nav-refresh-spin { animation:none !important; } }
 </style>
@@ -2059,9 +2123,15 @@
     <div class="verify-stack hidden" id="verify-stack"></div>
   </section>
 
-  <!-- 签名证书（截图复刻：Apple ID 页签 + 账号卡 + 证书卡） -->
+  <!-- 账号详情 App 签名（wd AppleAccountDetailView：名额卡+已签名卡） -->
   <section id="view-cert" class="hidden">
     <div class="cert-stack" id="cert-stack"></div>
+  </section>
+
+  <!-- 签名证书（wd SigningCertificateSettingsView Apple ID 页：
+       账号卡 + 本机证书卡 + 账号下的其他证书；与账号详情分开） -->
+  <section id="view-signcert" class="hidden">
+    <div class="cert-stack" id="signcert-stack"></div>
   </section>
 </main>
 
@@ -2177,11 +2247,13 @@ let view = "apps";          // apps / me / device / account / cert / addaccount
    同步写、重载同 URL 带回）+ sessionStorage + localStorage +
    服务端 ui-state（切后台用 keepalive 补发）。恢复优先级：
    URL > session/local > 服务端首个快照；用户切过后服务端不覆盖。 */
-const UI_VIEWS = ["apps", "me", "device", "account", "cert", "addaccount"];
+const UI_VIEWS = ["apps", "me", "device", "account", "cert",
+                  "signcert", "addaccount"];
 let tab = "installed";      // 首次默认已安装
 let uiTouched = false;      // 用户切过/本地恢复过，服务端旧值不覆盖
 let certAccountEmail = "";   // 账号详情看哪个账号（空=当前账号）
 let certReturnView = "me";   // 详情返回去向
+let signCertEmail = "";      // 签名证书页看哪个账号（空=当前账号）
 let restoredUi = null;       // 本地恢复的 {view, tab}，底部初始化时应用
 (function restoreUiLocal() {
   const pick = (obj) => {
@@ -4940,100 +5012,6 @@ function renderCert(state) {
   }
   stack.appendChild(quota);
 
-  /* p12 私钥证书：导入桌面 Seal 导出的 p12 共用一张证书，
-     或导出本机证书 p12 到文件 App。口令两边输同一个；
-     导入后端校验口令/私钥配对/未过期并向 Apple 门户核对。 */
-  const p12Card = el("div", "quota-card");
-  const p12Head = el("div", "quota-head");
-  p12Head.appendChild(el("span", "quota-title", "p12 私钥证书"));
-  p12Card.appendChild(p12Head);
-  p12Card.appendChild(el("div", "quota-note",
-    "导入 p12 后用这张证书签名；导出本机证书 p12 " +
-    "保存到文件 App。"));
-  const p12Password = document.createElement("input");
-  p12Password.type = "password";
-  p12Password.className = "cert-p12-input";
-  p12Password.placeholder = "p12 口令（导入输导出时的，导出自设）";
-  p12Password.autocomplete = "off";
-  p12Password.autocapitalize = "none";
-  p12Password.value = renderCert.p12Password || "";
-  p12Password.addEventListener("input", () => {
-    renderCert.p12Password = p12Password.value;
-  });
-  p12Card.appendChild(p12Password);
-  const p12Btns = el("div", "cert-p12-btns");
-  const importBtn = el("button", "", "导入 p12");
-  importBtn.type = "button";
-  const exportBtn = el("button", "", "导出 p12");
-  exportBtn.type = "button";
-  const p12File = document.createElement("input");
-  p12File.type = "file";
-  p12File.accept = ".p12,application/x-pkcs12";
-  p12File.className = "hidden";
-  importBtn.addEventListener("click", () => p12File.click());
-  p12File.addEventListener("change", async () => {
-    const file = p12File.files && p12File.files[0];
-    p12File.value = "";
-    if (!file) return;
-    if (file.size > 256 * 1024) {
-      errorAlert("无法导入证书", "p12 文件超过 256 KB。");
-      return;
-    }
-    const dataUrl = await new Promise((resolve) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result || ""));
-      reader.onerror = () => resolve("");
-      reader.readAsDataURL(file);
-    });
-    const base64 = dataUrl.split(",")[1] || "";
-    if (!base64) {
-      errorAlert("无法导入证书", "p12 文件读不出来。");
-      return;
-    }
-    importBtn.disabled = true;
-    exportBtn.disabled = true;
-    toast("正在导入证书…");
-    const result = await action({action: "import_certificate",
-      email: current.email, password: p12Password.value,
-      p12_base64: base64});
-    importBtn.disabled = false;
-    exportBtn.disabled = false;
-    if (result.status === 200) {
-      renderCert.p12Password = "";
-      showAlert({title: "证书已导入",
-        message: "安装器之后用这张证书签名。",
-        buttons: [{label: "知道了", role: "default"}]});
-    }
-  });
-  exportBtn.addEventListener("click", () => {
-    if (!p12Password.value) {
-      errorAlert("无法导出证书",
-        "先给 p12 设置一个口令，导入时输同一个。");
-      return;
-    }
-    showAlert({title: "导出证书 p12？",
-      message: "文件含签名私钥（口令保护），只给自己导入使用，勿发给他人。",
-      buttons: [{label: "取消", role: "cancel"},
-        {label: "保存到文件 App", role: "default",
-         onClick: () => exportP12Cert()}]});
-  });
-  async function exportP12Cert() {
-    exportBtn.disabled = true;
-    const result = await action({action: "export_certificate",
-      email: current.email, password: p12Password.value});
-    exportBtn.disabled = false;
-    if (result.status === 200) {
-      showAlert({title: "已保存证书文件",
-        message: (result.data && result.data.saved) ||
-          "已保存到文件 App。",
-        buttons: [{label: "知道了", role: "default"}]});
-    }
-  }
-  p12Btns.appendChild(importBtn);
-  p12Btns.appendChild(exportBtn);
-  p12Card.appendChild(p12Btns);
-  p12Card.appendChild(p12File);
-  stack.appendChild(p12Card);
 
   /* 已签名 App 卡（wd AppleAccountLoadedAppListView）：每项
      应用名/App ID/Bundle ID/有效期至，扩展单独项；
@@ -5178,6 +5156,284 @@ function renderCert(state) {
     stack.appendChild(appsCard);
   }
 }
+/* 签名证书页（wd SigningCertificateSettingsView Apple ID 页）：
+   与账号详情（App 签名：名额+已签名）是两页——本页管证书本身：
+   账号卡（Apple ID 选择+团队 ID）→ 本机证书卡（名称/序列号/
+   有效期至/本机私钥/本机已安装 App/p12 导入导出）→
+   账号下的其他证书（门户真查）。安装器无付费证书功能，
+   不做 wd 的付费证书页签（已有范围）。 */
+function renderSignCert(state) {
+  const account = accountOf(state);
+  const accounts = asArray(account.accounts);
+  const current = accounts.find((a) => a.email === signCertEmail) ||
+    accounts.find((a) => a.current) ||
+    accounts.find((a) => a.email === account.email) || accounts[0] || {};
+  const ownerEmail = String(current.email || "").toLowerCase();
+  const portal = (state.portal_apps &&
+    state.portal_apps[ownerEmail]) || null;
+  if (view === "signcert" && current.email) {
+    const lastAsk = renderCert.portalAskedAt || {};
+    if (!lastAsk[ownerEmail] ||
+        Date.now() - lastAsk[ownerEmail] > 30000) {
+      lastAsk[ownerEmail] = Date.now();
+      renderCert.portalAskedAt = lastAsk;
+      action({action: "refresh_portal_apps",
+              email: current.email}).catch(() => {});
+    }
+  }
+  const installed = appLists(state).installed.filter(
+    (a) => a && (a.signing_email
+      ? String(a.signing_email).toLowerCase() === ownerEmail
+      : accounts.length <= 1));
+  const sig = JSON.stringify([current, portal,
+    installed.map((a) => [a.id, a.name, a.custom_name,
+      a.signed_id, a.bundle_id, a.icon ? a.icon.length : 0]),
+    Math.floor(Date.now() / 86400000)]);
+  if (renderSignCert.sig === sig) return;
+  renderSignCert.sig = sig;
+  const stack = $("signcert-stack");
+  stack.replaceChildren();
+  const detailRow = (key, value, cls) => {
+    const row = el("div", "sc-row");
+    row.appendChild(el("span", "sc-key", key));
+    row.appendChild(el("span",
+      "sc-val" + (cls ? " " + cls : ""), value));
+    return row;
+  };
+  /* 账号卡（wd accountCard） */
+  const acctCard = el("div", "sc-card sc-account");
+  if (!accounts.length) {
+    acctCard.appendChild(el("div", "sc-none",
+      "请先添加并验证 Apple ID"));
+  } else {
+    const pick = el("button", "sc-pick");
+    pick.type = "button";
+    pick.appendChild(el("span", "sc-pick-key", "Apple ID"));
+    pick.appendChild(el("span", "sc-pick-val",
+      current.email || "请选择"));
+    const updown = el("span", "sc-updown");
+    updown.innerHTML = '<svg width="11" height="14" viewBox="0 0 11 14" ' +
+      'fill="none" stroke="currentColor" stroke-width="1.8" ' +
+      'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      '<path d="m2 5 3.5-3.5L9 5M2 9l3.5 3.5L9 9"/></svg>';
+    pick.appendChild(updown);
+    pick.addEventListener("click", () => {
+      const tier = accounts.length > 6 ? "tall"
+        : accounts.length > 3 ? "medium" : "compact";
+      openSubDrawer("account", "Apple ID", tier, (body, foot) => {
+        const card = el("div", "meta-card");
+        accounts.forEach((item) => {
+          card.appendChild(subOptionRow(item.email,
+            item.team_name || item.team_id || "",
+            item.email === current.email, () => {
+              closeSubDrawer();
+              signCertEmail = item.email;
+              renderSignCert.sig = "";
+              if (lastState) renderSignCert(lastState);
+              action({action: "select_account", email: item.email});
+            }));
+        });
+        body.appendChild(card);
+        subFootButtons(foot, "完成", () => closeSubDrawer(), "取消");
+      });
+    });
+    acctCard.appendChild(pick);
+    acctCard.appendChild(el("div", "sc-divider"));
+    acctCard.appendChild(detailRow("团队 ID",
+      current.team_id || "—"));
+  }
+  stack.appendChild(acctCard);
+  if (!current.email) {
+    const none = el("div", "sc-card sc-empty");
+    none.appendChild(el("div", "sc-empty-title", "未选择 Apple ID"));
+    none.appendChild(el("div", "sc-empty-desc",
+      "请先添加并验证 Apple ID。"));
+    stack.appendChild(none);
+    return;
+  }
+  /* 本机证书卡（wd unifiedCertificateCard 本机段） */
+  const certCard = el("div", "sc-card");
+  const hasCert = !!(current.cert_serial || current.cert_name ||
+    current.key_ready);
+  if (!hasCert) {
+    certCard.appendChild(el("div", "sc-cert-name",
+      "当前没有本机可用证书"));
+    certCard.appendChild(el("div", "sc-note",
+      "首次签名时将自动创建。"));
+  } else {
+    certCard.appendChild(el("div", "sc-cert-name",
+      current.cert_name || "本机证书"));
+    if (current.cert_serial) {
+      certCard.appendChild(el("div", "sc-serial",
+        "序列号 " + current.cert_serial));
+    }
+    certCard.appendChild(el("div", "sc-divider"));
+    const expired = current.cert_expires &&
+      current.cert_expires * 1000 <= Date.now();
+    certCard.appendChild(detailRow(
+      expired ? "证书已过期" : "证书有效期至",
+      current.cert_expires ? fmtExpiry(current.cert_expires)
+        : "无法确认",
+      expired ? "danger" : ""));
+    certCard.appendChild(el("div", "sc-divider"));
+    certCard.appendChild(detailRow("本机私钥",
+      current.key_ready ? "已保存" : "未保存",
+      current.key_ready ? "ok" : "warn"));
+    certCard.appendChild(el("div", "sc-divider"));
+    /* 本机已安装 App（wd installedAppsSection） */
+    const appsHead = el("div", "sc-apps-head");
+    appsHead.appendChild(el("span", "", "本机已安装 App"));
+    appsHead.appendChild(el("span", "sc-apps-count",
+      installed.length + " 个"));
+    certCard.appendChild(appsHead);
+    if (!installed.length) {
+      certCard.appendChild(el("div", "sc-apps-empty", "暂无"));
+    }
+    installed.forEach((app) => {
+      const row = el("div", "sc-app");
+      const icon = appIconNode(app);
+      icon.classList.add("sc-app-icon");
+      row.appendChild(icon);
+      const texts = el("div", "sc-app-texts");
+      texts.appendChild(el("div", "sc-app-name",
+        app.custom_name || app.name || "App 名称未记录"));
+      texts.appendChild(el("div", "sc-app-bundle",
+        app.signed_id || app.bundle_id || ""));
+      row.appendChild(texts);
+      certCard.appendChild(row);
+    });
+  }
+  stack.appendChild(certCard);
+  /* p12 私钥证书：导入桌面 Seal 导出的 p12 共用一张证书，
+     或导出本机证书 p12 到文件 App。口令两边输同一个；
+     导入后端校验口令/私钥配对/未过期并向 Apple 门户核对。 */
+  const p12Card = el("div", "quota-card");
+  const p12Head = el("div", "quota-head");
+  p12Head.appendChild(el("span", "quota-title", "p12 私钥证书"));
+  p12Card.appendChild(p12Head);
+  p12Card.appendChild(el("div", "quota-note",
+    "可从其他 Seal 导出此证书后导入；导出本机证书 " +
+    "p12 保存到文件 App。"));
+  const p12Password = document.createElement("input");
+  p12Password.type = "password";
+  p12Password.className = "cert-p12-input";
+  p12Password.placeholder = "p12 口令（导入输导出时的，导出自设）";
+  p12Password.autocomplete = "off";
+  p12Password.autocapitalize = "none";
+  p12Password.value = renderSignCert.p12Password || "";
+  p12Password.addEventListener("input", () => {
+    renderSignCert.p12Password = p12Password.value;
+  });
+  p12Card.appendChild(p12Password);
+  const p12Btns = el("div", "cert-p12-btns");
+  const importBtn = el("button", "", "导入证书");
+  importBtn.type = "button";
+  const exportBtn = el("button", "", "导出证书");
+  exportBtn.type = "button";
+  const p12File = document.createElement("input");
+  p12File.type = "file";
+  p12File.accept = ".p12,application/x-pkcs12";
+  p12File.className = "hidden";
+  importBtn.addEventListener("click", () => p12File.click());
+  p12File.addEventListener("change", async () => {
+    const file = p12File.files && p12File.files[0];
+    p12File.value = "";
+    if (!file) return;
+    if (file.size > 256 * 1024) {
+      errorAlert("无法导入证书", "p12 文件超过 256 KB。");
+      return;
+    }
+    const dataUrl = await new Promise((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ""));
+      reader.onerror = () => resolve("");
+      reader.readAsDataURL(file);
+    });
+    const base64 = dataUrl.split(",")[1] || "";
+    if (!base64) {
+      errorAlert("无法导入证书", "p12 文件读不出来。");
+      return;
+    }
+    importBtn.disabled = true;
+    exportBtn.disabled = true;
+    toast("正在导入证书…");
+    const result = await action({action: "import_certificate",
+      email: current.email, password: p12Password.value,
+      p12_base64: base64});
+    importBtn.disabled = false;
+    exportBtn.disabled = false;
+    if (result.status === 200) {
+      renderSignCert.p12Password = "";
+      showAlert({title: "证书已导入",
+        message: "安装器之后用这张证书签名。",
+        buttons: [{label: "知道了", role: "default"}]});
+    }
+  });
+  exportBtn.addEventListener("click", () => {
+    if (!p12Password.value) {
+      errorAlert("无法导出证书",
+        "先给 p12 设置一个口令，导入时输同一个。");
+      return;
+    }
+    showAlert({title: "导出证书 p12？",
+      message: "文件含签名私钥（口令保护），只给自己导入使用，勿发给他人。",
+      buttons: [{label: "取消", role: "cancel"},
+        {label: "保存到文件 App", role: "default",
+         onClick: () => exportP12Cert()}]});
+  });
+  async function exportP12Cert() {
+    exportBtn.disabled = true;
+    const result = await action({action: "export_certificate",
+      email: current.email, password: p12Password.value});
+    exportBtn.disabled = false;
+    if (result.status === 200) {
+      showAlert({title: "已保存证书文件",
+        message: (result.data && result.data.saved) ||
+          "已保存到文件 App。",
+        buttons: [{label: "知道了", role: "default"}]});
+    }
+  }
+  p12Btns.appendChild(importBtn);
+  p12Btns.appendChild(exportBtn);
+  p12Card.appendChild(p12Btns);
+  p12Card.appendChild(p12File);
+  stack.appendChild(p12Card);
+  /* 账号下的其他证书（wd remoteCertificateRow，门户真查；
+     查不到不显示，不拿本地冒充） */
+  const others = asArray(portal && portal.certificates).filter(
+    (c) => c && c.serial &&
+      String(c.serial).toLowerCase() !==
+        String(current.cert_serial || "").toLowerCase());
+  if (others.length) {
+    const otherCard = el("div", "sc-card");
+    otherCard.appendChild(el("div", "sc-other-title",
+      "账号下的其他证书"));
+    others.forEach((cert, index) => {
+      if (index > 0) {
+        otherCard.appendChild(el("div", "sc-divider"));
+      }
+      otherCard.appendChild(el("div", "sc-other-name",
+        cert.name || "证书"));
+      otherCard.appendChild(el("div", "sc-serial",
+        "序列号 " + cert.serial));
+      const expired = cert.expires &&
+        cert.expires * 1000 <= Date.now();
+      otherCard.appendChild(detailRow("有效期至",
+        expired ? "已过期"
+          : cert.expires ? fmtExpiry(cert.expires) : "待核对",
+        expired ? "danger" : ""));
+      otherCard.appendChild(el("div", "sc-divider"));
+      otherCard.appendChild(detailRow("本机私钥", "未保存", "warn"));
+      if (!expired && cert.expires &&
+          cert.expires * 1000 - Date.now() <= 7 * 86400000) {
+        otherCard.appendChild(el("div", "sc-note",
+          "剩余有效期不超过 7 天，无法用于本轮续签。"));
+      }
+    });
+    stack.appendChild(otherCard);
+  }
+}
+
 function renderAccount(state) {
   const account = accountOf(state);
   const list = $("account-list");
@@ -5276,7 +5532,8 @@ function render(state) {
   safeRender("我的", () => renderMe(state));
   safeRender("设备", () => renderDevice(state));
   safeRender("账号", () => renderAccount(state));
-  safeRender("证书", () => renderCert(state));
+  safeRender("App 签名", () => renderCert(state));
+  safeRender("签名证书", () => renderSignCert(state));
 
   /* 运行开始自动弹进度抽屉（续签全部逐个弹）；用户关过的不再弹，
      但提问/配对出现时必须弹回来，免得流程卡住没入口。 */
@@ -5452,7 +5709,8 @@ function openAddAccount(replacing, email) {
 const viewScroll = {};
 function setView(next) {
   if (next === view) return;
-  const subViews = ["device", "account", "addaccount", "cert"];
+  const subViews = ["device", "account", "addaccount", "cert",
+                    "signcert"];
   const goingBack = (subViews.includes(view) && next === "me") ||
     (view === "addaccount" && next === "account") ||
     (view === "cert" && next === "account");
@@ -5461,7 +5719,8 @@ function setView(next) {
   const views = {
     apps: $("view-apps"), me: $("view-me"),
     device: $("view-device"), account: $("view-account"),
-    addaccount: $("view-addaccount"), cert: $("view-cert")
+    addaccount: $("view-addaccount"), cert: $("view-cert"),
+    signcert: $("view-signcert")
   };
   viewScroll[view] = pageScrollTop();
   view = next;
@@ -5526,7 +5785,8 @@ function setView(next) {
         view === "cert" ? certReturnView : "me");
       setText($("nav-title"),
         view === "device" ? "设备"
-        : view === "cert" ? "App 签名" : "Apple ID 证书");
+        : view === "cert" ? "App 签名"
+        : view === "signcert" ? "签名证书" : "Apple ID 证书");
       if (view === "account") {
         right.innerHTML = PLUS_ICON;
         right.className = "nav-right";
@@ -5552,16 +5812,19 @@ function setView(next) {
     renderCert.sig = "";
     renderCert(lastState);
   }
+  if (view === "signcert" && lastState) {
+    renderSignCert.sig = "";
+    renderSignCert(lastState);
+  }
 }
 
 $("me-device-row").addEventListener("click", () => setView("device"));
 $("me-account-row").addEventListener("click", () => setView("account"));
 $("me-cert-row").addEventListener("click", () => {
-  certAccountEmail = "";
-  certReturnView = "me";
-  renderCert.sig = "";
-  if (lastState) renderCert(lastState);
-  setView("cert");
+  signCertEmail = "";
+  renderSignCert.sig = "";
+  if (lastState) renderSignCert(lastState);
+  setView("signcert");
 });
 function startPairing() {
   const paired = !!(lastState && accountOf(lastState).paired);
