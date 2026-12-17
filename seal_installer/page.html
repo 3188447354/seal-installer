@@ -1612,6 +1612,72 @@
   #log-drawer .drawer-foot { display:flex; flex-direction:row; gap:10px; }
   #log-drawer .drawer-foot .big { flex:1 1 0; width:auto; min-width:0; }
   #log-drawer #clear-log-button { color:var(--bad); border-color:var(--bad); }
+
+  /* ===== 全 UI 审查修复层 =====
+     冲突/不对齐/挤压/乱跳/乱出现统一收口（只追加，不改旧层数值） */
+  /* 字段行一律一行：长名称/Bundle/邮箱省略号，不折两行撑高抽屉 */
+  .meta-row { align-items:center; }
+  .meta-key { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .meta-val {
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+    overflow-wrap:normal; min-width:0;
+  }
+  .drawer-head .d-sub {
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+    overflow-wrap:normal;
+  }
+  .sub-list-main, .sub-list-sub {
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+    overflow-wrap:normal; min-width:0;
+  }
+  .sub-list-main > div {
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+  }
+  /* 账号分隔线与内容左缘对齐（旧 52px 缩进过深、与邮箱不对齐） */
+  .account-row + .account-row { margin-left:0; }
+  .account-row + .account-row > * { margin-left:0; }
+  /* toast 长文案不被压成窄胶囊：宽度随内容、圆角收敛 */
+  .toast {
+    width:max-content; max-width:min(88vw,520px);
+    border-radius:20px; line-height:1.45;
+  }
+  /* 取消钮出现时 toast 上移，不与取消钮重叠 */
+  body.cancel-visible .toast {
+    bottom:calc(156px + var(--safe-bottom) + var(--keyboard-inset));
+  }
+  /* 对账提示预留一行高度：出现/消失不推列表（乱跳） */
+  #reconcile-note { min-height:20px; margin:0 4px 8px; }
+  #reconcile-note.reserve-hidden { visibility:hidden; }
+  /* 门户同步状态行预留高度：查询中→已同步不撑卡 */
+  .portal-note { min-height:20px; }
+  /* 抽屉滚动区底部留白：末行不被脚部边线切半行 */
+  .drawer-scroll { padding-bottom:6px; scroll-padding-bottom:12px; }
+  /* 长按锚点不放大溢出卡片圆角 */
+  .ctx-anchor { transform:none; }
+  /* 系统弹窗：正文内滚、按钮永远可见不被长文案顶出屏 */
+  .sys-alert { display:flex; flex-direction:column; }
+  .sys-alert-text { overflow-y:auto; min-height:0; }
+  .sys-alert-btns { flex:none; }
+  /* 二级抽屉键盘上移钳制：高抽屉不越出顶部安全区 */
+  body.keyboard-open .subdrawer.keyboard-aware.open {
+    transform:translateY(calc(-1 * min(var(--keyboard-inset),
+      max(0px, calc(var(--stable-height) - var(--sub-h,420px)
+        - var(--safe-top) - 8px)))));
+  }
+  /* 下拉刷新指示：跟手出现，松手消失（无按钮） */
+  #pull-indicator {
+    position:fixed; left:50%; top:calc(10px + var(--safe-top));
+    z-index:18; transform:translate(-50%,-64px);
+    background:var(--glass-alert); color:var(--text);
+    border:.5px solid var(--glass-edge); border-radius:99px;
+    padding:8px 16px; font-size:14px; font-weight:500;
+    box-shadow:0 10px 28px rgba(0,0,0,.16);
+    backdrop-filter:blur(24px) saturate(180%);
+    -webkit-backdrop-filter:blur(24px) saturate(180%);
+    opacity:0; pointer-events:none;
+    transition:transform .25s var(--ease), opacity .2s var(--ease);
+  }
+  #pull-indicator.show { opacity:1; }
 </style>
 </head>
 <body>
@@ -1647,7 +1713,7 @@
             <h2>已安装应用</h2>
             <button class="pill reserve-hidden" id="refresh-all" type="button"><svg class="refresh-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 3v4h-4"/></svg><span>续签全部</span></button>
           </div>
-          <p class="group-note hidden" id="reconcile-note"></p>
+          <p class="group-note reserve-hidden" id="reconcile-note"></p>
           <div class="list" id="list-installed"></div>
         </div>
       </div>
@@ -1830,6 +1896,7 @@
   </div>
 </div>
 <div class="ctx-menu" id="ctx-menu" role="menu"></div>
+<div id="pull-indicator">下拉刷新</div>
 <div class="toast hidden" id="toast"></div>
 <div class="tabbar-wrap" id="tabbar-wrap"><div class="tabbar" id="tabbar">
   <span class="tab-capsule" id="tab-capsule"></span>
@@ -2163,7 +2230,9 @@ function presentNextAlert() {
       $("sys-scrim").classList.remove("open");
       sysAlertOpen = false;
       if (spec.onClick) spec.onClick();
-      setTimeout(presentNextAlert, 60);
+      /* onClick 里又弹了新弹窗时它已接管队列，
+         定时器不许再 present 把新弹窗顶掉/解锁 */
+      setTimeout(() => { if (!sysAlertOpen) presentNextAlert(); }, 60);
     });
     btns.appendChild(button);
   });
@@ -2872,8 +2941,8 @@ function renderAppPane(state, which, rows) {
 /* ---------- 抽屉 ---------- */
 
 function drawerTierFor(kind) {
-  if (kind === "sign" || kind === "install" || kind === "refresh" ||
-      kind === "login") return "tall";
+  if (kind === "sign" || kind === "login") return "tall";
+  if (kind === "install" || kind === "refresh") return "standard";
   if (kind === "pair") return "pair";
   if (kind === "check") return "compact";
   return "standard";  /* action */
@@ -2881,6 +2950,7 @@ function drawerTierFor(kind) {
 function setDrawerOpen(open) {
   drawerOpen = open;
   const drawer = $("drawer");
+  drawer.style.transform = "";  /* 拖拽关闭的内联位移不许带进重开 */
   if (drawer.dataset) drawer.dataset.tier = drawerTierFor(drawerKind);
   drawer.classList.toggle("pair-fit", drawerKind === "pair");
   drawer.classList.toggle("open", open);
@@ -2942,13 +3012,13 @@ function attachSheetDrag(sheet, scrim, isOpen, canDismiss, onClose) {
       sheet.style.transform = "translateY(" + dy + "px)";
       scrim.style.opacity = String(Math.max(0, 1 - dy / 320));
     });
-    const end = () => {
+    const end = (cancelled) => {
       if (!dragging) return;
       dragging = false;
       sheet.classList.remove("dragging");
       scrim.style.transition = "";
       const velocity = dy / Math.max(1, Date.now() - startT);
-      if (dy > 110 || (dy > 30 && velocity > 0.5)) {
+      if (!cancelled && (dy > 110 || (dy > 30 && velocity > 0.5))) {
         sheet.style.transform = "translateY(105%)";
         scrim.style.opacity = "";
         onClose();
@@ -2959,8 +3029,8 @@ function attachSheetDrag(sheet, scrim, isOpen, canDismiss, onClose) {
       }
       dy = 0;
     };
-    zone.addEventListener("pointerup", end);
-    zone.addEventListener("pointercancel", end);
+    zone.addEventListener("pointerup", () => end(false));
+    zone.addEventListener("pointercancel", () => end(true));
   });
 }
 function attachDrawerDrag() {
@@ -2979,6 +3049,7 @@ function attachDrawerDrag() {
 function setSubDrawerOpen(open, tier, keyboardAware) {
   subDrawerOpen = open;
   const sheet = $("subdrawer");
+  sheet.style.transform = "";
   if (sheet.dataset && tier) sheet.dataset.tier = tier;
   sheet.classList.toggle("keyboard-aware", !!keyboardAware);
   sheet.classList.toggle("open", open);
@@ -3010,6 +3081,11 @@ function openSubDrawer(kind, title, tier, build, keyboardAware) {
   if (scroll) scroll.scrollTop = 0;
   build(body, foot);
   setSubDrawerOpen(true, tier, keyboardAware);
+  /* 实测高度供键盘上移钳制：高抽屉不越顶部安全区 */
+  const sheet = $("subdrawer");
+  if (sheet.offsetHeight) {
+    sheet.style.setProperty("--sub-h", sheet.offsetHeight + "px");
+  }
 }
 function subFootButtons(foot, primaryLabel, onPrimary, cancelLabel) {
   const primary = el("button", "big", primaryLabel);
@@ -4209,11 +4285,15 @@ function renderQuestion(question) {
   }
 }
 
+function setCancelVisible(show) {
+  $("cancel-button").classList.toggle("hidden", !show);
+  document.body.classList.toggle("cancel-visible", show);
+}
 function renderReconcile(state) {
   const note = $("reconcile-note");
   const rec = state.reconcile || {};
   const show = rec.status === "unreachable" || rec.status === "no_pairing";
-  note.classList.toggle("hidden", !show);
+  note.classList.toggle("reserve-hidden", !show);
   if (show) setText(note, rec.message || "已安装版本未核对");
 }
 function renderMe(state) {
@@ -4727,8 +4807,7 @@ function render(state) {
     outcomeBaseline = state.phase === "running" ? oseq : oseq;
   }
   if (!sawRunning || outcomeInDrawer || oseq <= outcomeBaseline) {
-    $("cancel-button").classList.toggle(
-      "hidden", !(state.can_cancel && !drawerOpen));
+    setCancelVisible(!!(state.can_cancel && !drawerOpen));
     return;
   }
   if (!drawerShowsOutcome && state.phase === "failed" && state.error) {
@@ -4770,8 +4849,7 @@ function render(state) {
     }
   }
 
-  $("cancel-button").classList.toggle(
-    "hidden", !(state.can_cancel && !drawerOpen));
+  setCancelVisible(!!(state.can_cancel && !drawerOpen));
 }
 
 let logDrawerOpen = false;
@@ -5133,11 +5211,18 @@ $("tab-installed").addEventListener("click", () => setTab("installed"));
       $("tab-installed").className = installedCls;
     }
   }
-  function finish(id, x) {
+  function finish(id, x, cancelled) {
     if (activeId === null || id !== activeId) return;
     const wasX = lock === "x";
     activeId = null; lock = "";
     if (!wasX) return;
+    if (cancelled) {
+      /* 系统取消手势：回弹原页签，不许误切页 */
+      pagerDragging = false;
+      pagerMetrics().track.classList.remove("dragging");
+      syncPager();
+      return;
+    }
     pagerDragging = false;
     pagerSuppressClickUntil = Date.now() + 350;
     const m = pagerMetrics();
@@ -5161,7 +5246,7 @@ $("tab-installed").addEventListener("click", () => setTab("installed"));
     finish("p" + event.pointerId, event.clientX);
   });
   viewport.addEventListener("pointercancel", (event) => {
-    finish("p" + event.pointerId, event.clientX);
+    finish("p" + event.pointerId, event.clientX, true);
   });
   viewport.addEventListener("touchstart", (event) => {
     const t = event.changedTouches && event.changedTouches[0];
@@ -5176,7 +5261,10 @@ $("tab-installed").addEventListener("click", () => setTab("installed"));
     if (t) finish("t" + t.identifier, t.clientX);
   };
   viewport.addEventListener("touchend", touchEnd, {passive: true});
-  viewport.addEventListener("touchcancel", touchEnd, {passive: true});
+  viewport.addEventListener("touchcancel", (event) => {
+    const t = event.changedTouches && event.changedTouches[0];
+    if (t) finish("t" + t.identifier, t.clientX, true);
+  }, {passive: true});
   viewport.addEventListener("click", (event) => {
     if (Date.now() < pagerSuppressClickUntil) {
       event.stopPropagation();
@@ -5221,6 +5309,7 @@ $("upload-input").addEventListener("change", async (event) => {
 
 function setLogDrawerOpen(open) {
   logDrawerOpen = open;
+  $("log-drawer").style.transform = "";
   $("log-drawer").classList.toggle("open", open);
   $("log-scrim").classList.toggle("open", open);
   $("log-toggle").classList.toggle("open", open);
@@ -5290,17 +5379,57 @@ async function refreshList() {
 }
 /* 应用列表刷新只走下拉刷新（无刷新按钮）：内容区滚到顶继续下拉，
    松手触发对账+列表更新 */
-let pullStartY = null;
+let pullStart = null;
+function pullBlocked() {
+  return view !== "apps" || drawerOpen || subDrawerOpen ||
+    logDrawerOpen || sysAlertOpen ||
+    document.body.classList.contains("keyboard-open") ||
+    $("ctx-menu").classList.contains("open");
+}
+function pullIndicator(dy) {
+  const ind = $("pull-indicator");
+  if (!ind) return;
+  if (dy === null) {
+    ind.classList.remove("show");
+    ind.style.transform = "translate(-50%,-64px)";
+    ind.textContent = "下拉刷新";
+    return;
+  }
+  const shown = Math.min(dy, 96);
+  ind.classList.add("show");
+  ind.style.transform = "translate(-50%," + (shown - 56) + "px)";
+  ind.textContent = dy > 70 ? "松开刷新" : "下拉刷新";
+}
 document.addEventListener("touchstart", (event) => {
-  if (view !== "apps" || drawerOpen) { pullStartY = null; return; }
-  pullStartY = pageScrollTop() <= 0
-    ? event.touches[0].clientY : null;
+  if (pullBlocked() || pageScrollTop() > 0) { pullStart = null; return; }
+  const t = event.touches[0];
+  pullStart = {x: t.clientX, y: t.clientY};
+}, {passive: true});
+document.addEventListener("touchmove", (event) => {
+  if (!pullStart) return;
+  const t = event.touches[0];
+  const dy = t.clientY - pullStart.y;
+  const dx = t.clientX - pullStart.x;
+  /* 横滑切页/上滑滚动不算下拉，指示不乱出现 */
+  if (dy <= 0 || Math.abs(dx) > dy) { pullIndicator(null); return; }
+  pullIndicator(dy);
 }, {passive: true});
 document.addEventListener("touchend", (event) => {
-  if (pullStartY === null) return;
-  const dy = event.changedTouches[0].clientY - pullStartY;
-  pullStartY = null;
-  if (dy > 70) { toast("正在刷新…"); refreshList(); }
+  if (!pullStart) return;
+  const t = event.changedTouches[0];
+  const dy = t.clientY - pullStart.y;
+  const dx = t.clientX - pullStart.x;
+  pullStart = null;
+  pullIndicator(null);
+  if (dy > 70 && Math.abs(dx) <= dy && !pullBlocked()) {
+    toast("正在刷新…");
+    refreshList();
+  }
+}, {passive: true});
+document.addEventListener("touchcancel", () => {
+  /* 取消手势必须重置，否则下一次松手会误触发刷新 */
+  pullStart = null;
+  pullIndicator(null);
 }, {passive: true});
 
 $("remember-switch").addEventListener("click", async () => {

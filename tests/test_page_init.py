@@ -509,6 +509,30 @@ class PageInitTest(unittest.TestCase):
         self.assertIn(".app-right > div:empty { display:none; }", html)
         self.assertIn("justify-content:center", html)
 
+    def test_ui_audit_no_conflict_jump_or_random_appear(self):
+        # 全 UI 审查：单行省略不撑高、分隔线对齐、toast 不压窄、
+        # 下拉/横滑/拖拽取消不误触发、弹窗队列不顶掉、预留高度防跳
+        html = (ROOT / "seal_installer" / "page.html").read_text()
+        for marker in [
+            ".meta-val {\n    white-space:nowrap; overflow:hidden;",
+            ".account-row + .account-row { margin-left:0; }",
+            "width:max-content; max-width:min(88vw,520px);",
+            'id="pull-indicator"',
+            "document.addEventListener(\"touchcancel\"",
+            "pullBlocked()",
+            "if (!cancelled && (dy > 110",
+            "finish(\"p\" + event.pointerId, event.clientX, true)",
+            "if (!sysAlertOpen) presentNextAlert()",
+            'class="group-note reserve-hidden" id="reconcile-note"',
+            ".portal-note { min-height:20px; }",
+            "body.cancel-visible .toast",
+            'drawer.style.transform = "";',
+            'if (kind === "install" || kind === "refresh") '
+            'return "standard";',
+            "--sub-h",
+        ]:
+            self.assertIn(marker, html)
+
     def test_broken_snapshot_does_not_kill_page(self):
         out = self.run_page(BROKEN_SNAPSHOT)
         self.assertEqual(out["countPending"], "0")
