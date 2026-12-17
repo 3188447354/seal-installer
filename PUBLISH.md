@@ -30,7 +30,7 @@ MJ 已批准两个都推进。发布动作（建仓库、开 Pages、发 Release
 4. 上传 dist/install.sh、dist/manifest.json、site/index.html 到 Pages；
    dist/seal-installer.tar.gz 到 Release（或 Pages 同目录）。
 5. 自检：curl 安装行、校验 manifest 签名、a-Shell mini 实跑
-   `mjorb doctor` 与 `mjorb install --dry-run`。
+   `seal doctor` 与 `seal install --dry-run`。
 6. 真机验收：无 Seal 手机全流程 + 过期救援。
 
 ## 待 MJ 确认

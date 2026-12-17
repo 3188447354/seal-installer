@@ -33,7 +33,7 @@ def _tarball(version="9.9.9", extra=None):
         f"seal-installer-{version}/seal_installer/__init__.py":
             f'__version__ = "{version}"\n',
         f"seal-installer-{version}/seal_installer/page.html": "<html>new</html>",
-        f"seal-installer-{version}/bin/mjorb": "#!/usr/bin/env python3\n# mjorb\n",
+        f"seal-installer-{version}/bin/mjorb": "#!/usr/bin/env python3\n# seal\n",
         f"seal-installer-{version}/bin/seal": "#!/usr/bin/env python3\n# seal\n",
     }
     files.update(extra or {})
@@ -108,7 +108,7 @@ class SelfUpdateTest(unittest.TestCase):
         self.assertTrue(self.bin.is_file())
         mjorb = self.bin.parent / "mjorb"
         self.assertTrue(mjorb.is_file())
-        self.assertIn("# mjorb", mjorb.read_text())
+        self.assertIn("# seal", mjorb.read_text())
         self.assertIn("# seal", self.bin.read_text())
 
     def test_current_version_no_download(self):
@@ -317,7 +317,7 @@ class CommandAliasTest(unittest.TestCase):
             self.assertEqual(mjorb.read_text(), (bin_dir / "seal").read_text())
             self.assertEqual(oct(mjorb.stat().st_mode & 0o777), "0o755")
 
-    def test_no_launcher_noop_and_prog_is_mjorb(self):
+    def test_no_launcher_noop_and_prog_is_seal(self):
         from seal_installer.cli import build_parser, ensure_command_aliases
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -325,4 +325,4 @@ class CommandAliasTest(unittest.TestCase):
             bin_dir.mkdir()
             ensure_command_aliases(bin_dir)
             self.assertEqual(list(bin_dir.iterdir()), [])
-        self.assertEqual(build_parser().prog, "mjorb")
+        self.assertEqual(build_parser().prog, "seal")

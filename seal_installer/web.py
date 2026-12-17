@@ -65,7 +65,7 @@ COOKIE_NAME = "seal_session"
 # 固定端口：服务重启（自更新/重跑 seal）后旧页面还能找到新服务，
 # 靠自动重换会话/口令恢复接着用，不用换新页面。被占时退随机端口。
 DEFAULT_PORT = 18765
-SESSION_INVALID = "会话已断开，输入保险库口令即可继续，不用重新运行 mjorb"
+SESSION_INVALID = "会话已断开，输入保险库口令即可继续，不用重新运行 seal"
 
 _STEP_TITLES = {step.step_id: step.title for step in INSTALL_STEPS}
 _STEP_FIXES = {
@@ -83,7 +83,7 @@ _STEP_FIXES = {
 
 _EXTRA_REDACTIONS = [
     # 映射 Bundle ID 里带 Team ID
-    (re.compile(r"com\.mjorb\.seal\.[A-Za-z0-9]{6,12}\b"), "com.mjorb.seal.***"),
+    (re.compile(r"com\.seal\.seal\.[A-Za-z0-9]{6,12}\b"), "com.mjorb.seal.***"),
     # seal:// 交接链接的 query
     (re.compile(r"(seal://[^\s?]+)\?[^\s]*"), r"\1?***"),
 ]
@@ -1071,7 +1071,7 @@ class GuideServer:
                 return 400, {"ok": False, "error": "开关无效"}
             if not self.app_service.set_remember_passphrase(enabled):
                 return 409, {"ok": False,
-                             "error": "当前口令不可用，重新运行 mjorb 后再开"}
+                             "error": "当前口令不可用，重新运行 seal 后再开"}
             return 200, {"ok": True}
         if action == "clear_log":
             if payload.get("confirmed") is not True:
