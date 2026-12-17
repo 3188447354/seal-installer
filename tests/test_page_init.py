@@ -327,6 +327,11 @@ class PageInitTest(unittest.TestCase):
             "#view-me { padding-left:0; padding-right:0; }",
             # 全部弹窗统一液态玻璃原生 alert
             "--glass-alert", "sys-alert-btns.stacked",
+            # wd 全面对齐：主题色/抽屉弹簧/进度环双弧/五格/配对呼吸
+            "#1677ff", "--wd-spring", "spin-rev 1.7s",
+            "animation:spin 1.1s", "hero-pulse", "segment.flash",
+            ".segment.current > div { animation:none; }",
+            "font-size:34px; font-weight:600; letter-spacing:2px",
             # 钥匙串自动填充
             'autocomplete="username"', 'autocomplete="current-password"',
             'name="username"', 'name="password"', 'id="login-form"',
