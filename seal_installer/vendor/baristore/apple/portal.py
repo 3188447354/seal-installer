@@ -297,8 +297,23 @@ class Portal:
                 except ValueError:
                     pass
         machine_id = str(uuid.uuid4()).upper()
-        submitted = self.call("submitDevelopmentCSR", team, {"csrContent": build_csr(key),
-                                                             "machineName": MACHINE_NAME, "machineId": machine_id})
+        try:
+            submitted = self.call("submitDevelopmentCSR", team, {"csrContent": build_csr(key),
+                                                                 "machineName": MACHINE_NAME, "machineId": machine_id})
+        except PortalError as e:
+            if e.code != CERTS_FULL:
+                raise
+            # 7460 也可能是上次 CSR 已签发/pending、列表没刷新：
+            # 重查一次，能配对就复用现有证书，不直接失败。
+            for c in self.certificates(team):
+                content = c.get("certContent")
+                if isinstance(content, bytes):
+                    try:
+                        if spki_matches(der.cert_info(content).spki, modulus):
+                            return DevCert.listed(c, content, key)
+                    except ValueError:
+                        pass
+            raise
         request = submitted.get("certRequest") if isinstance(submitted.get("certRequest"), dict) else {}
         request_id = _s(request, "certRequestId")
         for c in self.certificates(team):

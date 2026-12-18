@@ -66,9 +66,15 @@ def trim(path):
         pass
 
 
-def stamp():
-    now = time.time()
-    return time.strftime("%H:%M:%S", time.gmtime(now)) + ".%03dZ" % int(now % 1 * 1000)
+def stamp(now=None):
+    """日志时间按 Asia/Shanghai 本地显示（+08:00）。此前用 UTC
+    （Z 后缀），上海用户看到的时间差 8 小时、对不上。上海无
+    夏令时，固定 +8 即本地时间，不依赖 a-Shell 的 TZ 环境。"""
+    if now is None:
+        now = time.time()
+    local = now + 8 * 3600
+    return time.strftime("%H:%M:%S", time.gmtime(local)) + \
+        ".%03d+08:00" % int(now % 1 * 1000)
 
 
 def line(text):

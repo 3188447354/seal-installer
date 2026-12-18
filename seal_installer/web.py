@@ -1202,8 +1202,12 @@ class GuideServer:
                                 options or {}, memory_limit=memory_mode
                             )
                     raw_icon = payload.get("icon_png_base64")
+                    # 空串 = 没换图标（页面旧版无条件发空字段）：
+                    # 正常 IPA 不该被报「图片有问题」。
+                    if isinstance(raw_icon, str) and not raw_icon.strip():
+                        raw_icon = None
                     if raw_icon is not None:
-                        if not isinstance(raw_icon, str) or not raw_icon:
+                        if not isinstance(raw_icon, str):
                             return 400, {"ok": False, "error": "图标无效：请选择 PNG 图片。"}
                         import base64
 

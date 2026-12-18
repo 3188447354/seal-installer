@@ -898,6 +898,22 @@ class WebInstallOptionsTest(unittest.TestCase):
             finally:
                 server.stop()
 
+    def test_install_empty_icon_means_unchanged_not_bad_image(self):
+        # 页面旧版没换图标也发 icon_png_base64:""，正常 IPA
+        # 不该被报「图标无效：请选择 PNG 图片」。
+        with tempfile.TemporaryDirectory() as tmp:
+            _service, server, app_id, runs = self._setup(tmp)
+            try:
+                status, data = server.handle_action({
+                    "action": "install_app", "app_id": app_id,
+                    "app_name": "", "memory_limit": "auto",
+                    "icon_png_base64": ""})
+                self.assertEqual(status, 200, data)
+                server._runner_thread.join(timeout=5)
+                self.assertEqual(runs[0][2], {})
+            finally:
+                server.stop()
+
     def test_install_options_validation(self):
         with tempfile.TemporaryDirectory() as tmp:
             _service, server, app_id, runs = self._setup(tmp)

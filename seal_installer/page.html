@@ -4146,9 +4146,10 @@ function submitSignDrawer() {
   lastInstallOptions = {
     app_name: nameValue && nameValue !== (app.name || "")
       ? nameValue : "",
-    memory_limit: signMemory,
-    icon_png_base64: signIconPng
+    memory_limit: signMemory
   };
+  /* 没换图标就不发图标字段，免得空串被当成坏图片 */
+  if (signIconPng) lastInstallOptions.icon_png_base64 = signIconPng;
   closeSubDrawer(true);
   openProgressDrawer(app, "install");
   action(Object.assign({action: "install_app", app_id: app.id,
@@ -4718,6 +4719,12 @@ function renderQuestion(question) {
     row.appendChild(no);
     body.appendChild(row);
   }
+  /* 提问卡在进度卡下面：滚到可见处，免得证书满额等问题
+     藏在抽屉折叠区、看起来像一直卡在准备证书。 */
+  setTimeout(() => {
+    try { card.scrollIntoView({block: "nearest", behavior: "smooth"}); }
+    catch (e) { card.scrollIntoView(); }
+  }, 60);
 }
 
 function setCancelVisible(show) {
