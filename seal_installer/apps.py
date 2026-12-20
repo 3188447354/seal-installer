@@ -806,6 +806,9 @@ class AppRegistry:
             if record is None:
                 return False
             if which == "pending":
+                # A queued bulk action may arrive after installation finished.
+                if not record.pending:
+                    return False
                 if record.ipa_file:
                     try:
                         (self.apps_dir / Path(record.ipa_file).name).unlink()

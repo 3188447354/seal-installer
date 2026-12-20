@@ -51,6 +51,7 @@ MAX_ACTION_BODY = 3 * 1024 * 1024
 MAX_LOG_LINES = 200
 MAX_MESSAGES = 80
 ALLOWED_ACTIONS = frozenset({
+    "read_source", "import_link", "cancel_download",
     "start", "answer", "cancel", "quit",
     "install_app", "refresh_app", "refresh_all", "delete_app",
     "pair_only", "login_only", "check_connection",
@@ -59,7 +60,7 @@ ALLOWED_ACTIONS = frozenset({
     "refresh_portal_apps", "export_certificate", "import_certificate",
 })
 RUN_MODES = ("install", "refresh", "pair", "login", "check")
-UI_VIEWS = ("apps", "me", "device", "account", "cert",
+UI_VIEWS = ("apps", "sources", "me", "device", "account", "cert",
             "signcert", "addaccount")
 COOKIE_NAME = "seal_session"
 # 固定端口：服务重启（自更新/重跑 seal）后旧页面还能找到新服务，
@@ -212,6 +213,7 @@ class GuideBridge:
         self._outcome_at = 0.0
         self.running_app_id = ""
         self.running_app_name = ""
+        self.queue_position = self.queue_total = 0
         self.extra_provider = None  # () -> dict，应用列表/账号状态
 
     # ---------- 状态 ----------
@@ -226,6 +228,7 @@ class GuideBridge:
             if self._phase == "running":
                 return False
             self.mode = mode
+            self.queue_position = self.queue_total = 0
             self.running_app_id = app_id
             self.running_app_name = app_name
             self.cancelled = threading.Event()
@@ -303,6 +306,8 @@ class GuideBridge:
                 "can_cancel": self._phase == "running",
                 "running_app_id": self.running_app_id,
                 "running_app_name": self.running_app_name,
+                "queue_position": self.queue_position,
+                "queue_total": self.queue_total,
                 "outcome_seq": self._outcome_seq,
                 "outcome_at": self._outcome_at,
                 **self._extra(),
@@ -659,6 +664,9 @@ class GuideServer:
         self._unlock_failures = 0
         self._unlock_locked_until = 0.0
         self._lock = threading.Lock()
+        self._download_lock = threading.Lock()
+        self._cancel_download = threading.Event()
+        self._transfer = None
         self._shutdown = threading.Event()
         self._httpd: _Listener | None = None
         self._thread: threading.Thread | None = None
@@ -728,6 +736,7 @@ class GuideServer:
 
     def stop(self) -> None:
         self._shutdown.set()
+        self._cancel_download.set()
         self.bridge.cancel()
         httpd, self._httpd = self._httpd, None
         if httpd is not None:
@@ -962,19 +971,18 @@ class GuideServer:
         def run() -> None:
             failures: list[str] = []
             last_result = None
-            for job_mode, job_app, job_options in jobs:
+            for position, (job_mode, job_app, job_options) in enumerate(jobs, 1):
                 if cancelled.is_set():
                     break
                 if len(jobs) > 1:
                     # 续签全部：逐个跑，单个失败不挡后面的。
-                    self.bridge.mode = job_mode
-                    self.bridge.running_app_id = str(
-                        getattr(job_app, "id", "") or ""
-                    )
-                    self.bridge.running_app_name = str(
-                        getattr(job_app, "name", "") or ""
-                    )
                     with self.bridge._lock:
+                        self.bridge.mode = job_mode
+                        self.bridge.queue_position = position
+                        self.bridge.queue_total = len(jobs)
+                        self.bridge._current_step = ""
+                        self.bridge.running_app_id = str(getattr(job_app, "id", "") or "")
+                        self.bridge.running_app_name = str(getattr(job_app, "name", "") or "")
                         self.bridge._steps = {
                             step.step_id: {
                                 "status": "pending",
@@ -1041,10 +1049,67 @@ class GuideServer:
         self._runner_thread.start()
         return True
 
+    def _import_remote(self, action, payload):
+        from . import catalog
+        from .apps import MAX_UPLOAD_BYTES
+        import http.client
+
+        def progress(count, total):
+            if self._cancel_download.is_set() or self._shutdown.is_set():
+                raise catalog.ImportProblem("已取消下载")
+            self._transfer = {"received": count, "total": total or 0,
+                              "source": action == "read_source"}
+
+        try:
+            progress(0, 0)
+            url = payload.get("url")
+            catalog.address(url)
+            if action == "read_source":
+                return 200, {"ok": True, **catalog.read_source(url, progress)}
+            if self.bridge.phase == "running":
+                return 409, {"ok": False, "error": "等当前任务结束后再导入"}
+            digest = payload.get("sha256", "")
+            if not isinstance(digest, str) or (digest and len(digest) != 64):
+                raise catalog.ImportProblem("源提供的 SHA-256 格式有误")
+            temp = self.app_service.new_upload_temp()
+            try:
+                with temp.open("xb") as stream:
+                    catalog.download(url, stream, MAX_UPLOAD_BYTES, digest, progress)
+                if self._cancel_download.is_set():
+                    raise catalog.ImportProblem("已取消下载")
+                self._transfer = None
+                if self.bridge.phase == "running":
+                    return 409, {"ok": False, "error": "正在签名，请稍后重新导入"}
+                expected = payload.get("bundle", "")
+                if not isinstance(expected, str):
+                    raise catalog.ImportProblem("应用标识符无效")
+                return self.app_service.accept_upload(temp, expected_bundle=expected)
+            finally:
+                temp.unlink(missing_ok=True)
+        except catalog.ImportProblem as exc:
+            return 400, {"ok": False, "error": str(exc)}
+        except (OSError, ValueError, RecursionError, http.client.HTTPException):
+            return 400, {"ok": False, "error": "读取失败，请检查链接、文件格式和可用空间"}
+
     def handle_action(self, payload: dict) -> tuple[int, dict]:
         action = payload.get("action")
         if action not in ALLOWED_ACTIONS:
             return 400, {"ok": False, "error": "未知动作"}
+        if action == "cancel_download":
+            if self._transfer is not None:
+                self._cancel_download.set()
+            return 200, {"ok": True}
+        if action in ("read_source", "import_link"):
+            if self.app_service is None:
+                return 409, {"ok": False, "error": "应用列表未就绪"}
+            if not self._download_lock.acquire(blocking=False):
+                return 409, {"ok": False, "error": "已有下载任务，请稍后再试"}
+            try:
+                self._cancel_download.clear()
+                return self._import_remote(action, payload)
+            finally:
+                self._transfer = None
+                self._download_lock.release()
         if action in ("set_tab", "set_ui"):
             tab = payload.get("tab")
             view = payload.get("view")
@@ -1399,7 +1464,9 @@ def _make_handler(guide: GuideServer) -> type[BaseHTTPRequestHandler]:
                 self._error(401, SESSION_INVALID)
                 return
             if path == "/api/state":
-                self._json(200, {"ok": True, "state": guide.bridge.snapshot()})
+                state = guide.bridge.snapshot()
+                state["transfer"] = guide._transfer
+                self._json(200, {"ok": True, "state": state})
             elif path == "/api/log":
                 try:
                     lines = guide.log_provider()
@@ -1870,7 +1937,7 @@ class AppService:
         with self._reconcile_lock:
             if self._reconciling:
                 return
-            if not force and _time.monotonic() - self._reconcile_at < 20:
+            if not force and self._reconcile_at and _time.monotonic() - self._reconcile_at < 20:
                 return
             self._reconciling = True
             self._reconcile_at = _time.monotonic()
@@ -2095,7 +2162,7 @@ class AppService:
         with self._cert_meta_lock:
             if self._cert_meta_running:
                 return
-            if time.monotonic() - self._cert_meta_at < 60:
+            if self._cert_meta_at and time.monotonic() - self._cert_meta_at < 60:
                 return
             self._cert_meta_running = True
             self._cert_meta_at = time.monotonic()
@@ -2648,11 +2715,13 @@ class AppService:
         self.registry.apps_dir.mkdir(parents=True, exist_ok=True)
         return self.registry.apps_dir / f".upload-{secrets.token_hex(8)}.tmp"
 
-    def accept_upload(self, temp_path: Path) -> tuple[int, dict]:
+    def accept_upload(self, temp_path: Path, *, expected_bundle: str = "") -> tuple[int, dict]:
         from .apps import AppError, inspect_upload
 
         try:
             info = inspect_upload(temp_path)
+            if expected_bundle and info.bundle_id != expected_bundle:
+                raise AppError("IPA 的 Bundle ID 与软件源不一致")
         except AppError as exc:
             try:
                 temp_path.unlink()
