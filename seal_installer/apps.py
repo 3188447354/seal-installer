@@ -31,7 +31,7 @@ MAX_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024
 MAX_UNCOMPRESSED_BYTES = 6 * 1024 * 1024 * 1024
 MAX_ENTRIES = 200_000
 MAX_ICON_BYTES = 300 * 1024
-_BUNDLE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]*[A-Za-z0-9]$")
+_BUNDLE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 SEAL_APP_ID = "seal-official"
 
 
@@ -440,8 +440,14 @@ def inspect_upload(path: Path) -> UploadInfo:
             raise AppError("这个包文件太多，已拒绝。")
         total = 0
         main_info_name = ""
+        main_entry_name = ""
+        normalized_names = set()
         for entry in infos:
-            name = entry.filename
+            # Windows 重打包的包用反斜杠/带 ./ 前缀，归一化后再认
+            name = entry.filename.replace("\\", "/")
+            while name.startswith("./"):
+                name = name[2:]
+            normalized_names.add(name)
             if name.startswith("/") or ".." in name.split("/"):
                 raise AppError("这个包里有不安全的路径，已拒绝。")
             total += entry.file_size
@@ -452,13 +458,15 @@ def inspect_upload(path: Path) -> UploadInfo:
                 and name.endswith(".app/Info.plist")
                 and name.count("/") == 2
             ):
-                if main_info_name:
+                if main_info_name and name != main_info_name:
                     raise AppError("这个包里有多个主应用，已拒绝。")
+                # 同一主 Info.plist 重复条目（重打包常见）不算多个
                 main_info_name = name
+                main_entry_name = entry.filename
         if not main_info_name:
             raise AppError("这个包里没有应用（缺少 Payload 里的 .app）。")
         try:
-            info = plistlib.loads(reader.read(main_info_name))
+            info = plistlib.loads(reader.read(main_entry_name))
         except Exception:
             raise AppError("这个包的应用信息读不出来，已拒绝。")
         if not isinstance(info, dict):
@@ -473,20 +481,29 @@ def inspect_upload(path: Path) -> UploadInfo:
             raise AppError("这个包没有有效的 Bundle ID，已拒绝。")
         executable = text("CFBundleExecutable")
         app_dir = main_info_name[: -len("/Info.plist")]
-        if not executable or f"{app_dir}/{executable}" not in set(reader.namelist()):
+        if not executable or f"{app_dir}/{executable}" not in normalized_names:
             raise AppError("这个包缺少可执行文件，已拒绝。")
         name = (
             text("CFBundleDisplayName")
             or text("CFBundleName")
             or executable
         )
-        details = package_details(reader, app_dir, info)
+        # 图标/包结构解析失败只降级为空，绝不拦导入本身
+        try:
+            details = package_details(reader, app_dir, info)
+        except Exception:
+            details = {"extensions": [], "plugins": [],
+                       "memory_limit": None}
+        try:
+            icon = _extract_icon(reader, app_dir, info)
+        except Exception:
+            icon = ""
         return UploadInfo(
             name=name[:80],
             version=text("CFBundleShortVersionString")[:40],
             build=text("CFBundleVersion")[:40],
             bundle_id=bundle_id,
-            icon=_extract_icon(reader, app_dir, info),
+            icon=icon,
             extensions=details["extensions"],
             plugins=details["plugins"],
             memory_limit=details["memory_limit"],

@@ -756,5 +756,86 @@ class DeleteAppTest(unittest.TestCase):
                 len(reopened.snapshot()["installed"]), 1)
 
 
+class ImportIpaRegressionTest(unittest.TestCase):
+    """导入不了 IPA 回归：脚本中断/会话失效/校验过严/落盘异常。"""
+
+    def test_pip_element_before_script_so_upload_binding_runs(self):
+        # 0.1.60 把 pip-fixed 移到 </script> 之后：脚本执行到
+        # $("pip-video").addEventListener 时元素还没解析、返回
+        # null 抛错，整段脚本中断，upload change 监听从未挂上，
+        # 选完文件毫无反应。元素必须在脚本之前，且绑定要防空。
+        page = (Path(__file__).resolve().parent.parent
+                / "seal_installer" / "page.html").read_text()
+        self.assertLess(page.index('class="pip-fixed"'),
+                        page.index("<script"))
+        self.assertIn('const pipVideoEl = $("pip-video");', page)
+        self.assertIn("if (pipVideoEl) {", page)
+        # 上传走 api() 会话自动恢复，401 不成死路；成功强制刷新列表
+        self.assertIn('api("/api/upload"', page)
+        self.assertIn("await poll(true);", page)
+
+    def test_inspect_upload_accepts_real_world_packages(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # Bundle ID 带下划线（重打包包常见）也要放行
+            src = make_ipa(Path(tmp) / "u.ipa",
+                           bundle_id="com.example.my_app")
+            self.assertEqual(inspect_upload(src).bundle_id,
+                             "com.example.my_app")
+            # Windows 重打包的反斜杠路径 + ./ 前缀
+            info = {
+                "CFBundleIdentifier": "com.example.win",
+                "CFBundleDisplayName": "Win",
+                "CFBundleExecutable": "Win",
+                "CFBundleShortVersionString": "1.0",
+            }
+            win = Path(tmp) / "win.ipa"
+            with zipfile.ZipFile(win, "w") as z:
+                z.writestr(".\\Payload\\Win.app\\Info.plist",
+                           plistlib.dumps(info))
+                z.writestr(".\\Payload\\Win.app\\Win", b"\xcf\xfa\xed\xfe")
+            self.assertEqual(inspect_upload(win).name, "Win")
+            # 同一主 Info.plist 重复条目不误判多个主应用
+            dup = Path(tmp) / "dup.ipa"
+            base = make_ipa(Path(tmp) / "base.ipa")
+            with zipfile.ZipFile(base) as zin, \
+                    zipfile.ZipFile(dup, "w") as zout:
+                for item in zin.infolist():
+                    zout.writestr(item.filename, zin.read(item.filename))
+                zout.writestr("Payload/Demo.app/Info.plist",
+                              zin.read("Payload/Demo.app/Info.plist"))
+            self.assertEqual(inspect_upload(dup).name, "Demo")
+
+    def test_icon_failure_never_blocks_import(self):
+        import seal_installer.apps as apps_mod
+        with tempfile.TemporaryDirectory() as tmp:
+            src = make_ipa(Path(tmp) / "demo.ipa")
+            original = apps_mod._extract_icon
+            apps_mod._extract_icon = (
+                lambda *a: (_ for _ in ()).throw(RuntimeError("boom")))
+            try:
+                info = inspect_upload(src)
+            finally:
+                apps_mod._extract_icon = original
+            self.assertEqual(info.name, "Demo")
+            self.assertEqual(info.icon, "")
+
+    def test_accept_upload_disk_failure_is_clear_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = SimpleNamespace(state_dir=Path(tmp))
+            service = AppService(config, FakeVault())
+            src = make_ipa(Path(tmp) / "demo.ipa")
+            temp = Path(tmp) / "up.tmp"
+            temp.write_bytes(src.read_bytes())
+
+            def boom(*a, **k):
+                raise OSError(28, "No space left on device")
+
+            service.registry.add_upload = boom
+            status, data = service.accept_upload(temp)
+            self.assertEqual(status, 500)
+            self.assertIn("空间", data["error"])
+            self.assertFalse(temp.exists())
+
+
 if __name__ == "__main__":
     unittest.main()

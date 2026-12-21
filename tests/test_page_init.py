@@ -558,7 +558,7 @@ class PageInitTest(unittest.TestCase):
             'fadeInCard($("pair-card"));\n  drawPipCanvas("------", 1);'
             '\n  startPip();',
             'video.webkitSetPresentationMode("picture-in-picture")',
-            '$("pip-video").addEventListener("click", startPip);',
+            'pipVideoEl.addEventListener("click", startPip);',
             '"enterpictureinpicture"',
             '"画中画已开启"',
         ]:

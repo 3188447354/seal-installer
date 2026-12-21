@@ -29,6 +29,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import subprocess
 import threading
 import time
@@ -1709,6 +1710,14 @@ def _make_handler(guide: GuideServer) -> type[BaseHTTPRequestHandler]:
             except Exception:
                 reject(500, "存不下这个文件，检查剩余空间")
                 return
+            try:
+                free = shutil.disk_usage(temp_path.parent).free
+            except OSError:
+                free = None
+            if free is not None and free < length:
+                reject(413, "手机剩余空间不够存这个 IPA，"
+                            "清出空间后再导入")
+                return
             remaining = length
             try:
                 with open(temp_path, "wb") as handle:
@@ -1718,15 +1727,18 @@ def _make_handler(guide: GuideServer) -> type[BaseHTTPRequestHandler]:
                             raise OSError("上传中断")
                         handle.write(chunk)
                         remaining -= len(chunk)
-            except OSError:
+            except OSError as exc:
                 try:
                     temp_path.unlink()
                 except OSError:
                     pass
                 self.close_connection = True
+                message = (
+                    "手机剩余空间不够，清出空间后再导入"
+                    if exc.errno == 28 else "上传中断，请重试")
                 self._json(
                     400,
-                    {"ok": False, "error": "上传中断，请重试"},
+                    {"ok": False, "error": message},
                     {"Connection": "close"},
                 )
                 return
@@ -2670,13 +2682,28 @@ class AppService:
 
         try:
             info = inspect_upload(temp_path)
+            record = self.registry.add_upload(temp_path, info)
         except AppError as exc:
             try:
                 temp_path.unlink()
             except OSError:
                 pass
             return 400, {"ok": False, "error": str(exc)}
-        record = self.registry.add_upload(temp_path, info)
+        except OSError as exc:
+            try:
+                temp_path.unlink()
+            except OSError:
+                pass
+            message = (
+                "手机剩余空间不够，清出空间后再导入"
+                if exc.errno == 28 else "保存 IPA 失败，请重试")
+            return 500, {"ok": False, "error": message}
+        except Exception:
+            try:
+                temp_path.unlink()
+            except OSError:
+                pass
+            return 500, {"ok": False, "error": "导入失败，请重试"}
         return 200, {"ok": True, "app": record.public()}
 
 
