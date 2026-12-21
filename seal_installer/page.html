@@ -1984,61 +1984,6 @@
     white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   @media (prefers-reduced-motion: reduce) {
     .skel-bar::after, .nav-refresh-spin { animation:none !important; } }
-  /* The three root destinations share the client's floating tab bar. */
-  #tabbar { width:min(calc(100vw - 42px), 356px); }
-  #tab-capsule { width:calc((100% - 20px) / 3); }
-  #tab-capsule.middle { transform:translateX(calc(100% + 4px)); }
-  #tab-capsule.right { transform:translateX(calc(200% + 8px)); }
-  button.big:not(.outline):not(:disabled), .wd-action.primary:not(:disabled) { color:var(--on-accent); }
-  #upload-button { border:none; cursor:pointer; }
-  #batch-bar, .catalog-head { display:flex; justify-content:space-between; align-items:center; gap:10px; margin:12px 0; }
-  #remove-selected, .pill.remove-source { color:var(--bad); }
-  .app-row.selecting::before { content:""; width:21px; height:21px; flex:none; border:1.5px solid var(--faint); border-radius:50%; display:grid; place-items:center; }
-  .app-row.selecting.selected::before { content:""; box-shadow:inset 0 0 0 3px var(--card); border-color:var(--accent); background:var(--accent); }
-  .catalog-search { width:100%; background:var(--tab-sel); border:0; font:inherit; padding:12px 14px; border-radius:14px; color:var(--text); }
-  .catalog-head strong, .catalog-head .grow, .catalog-item { flex:1; min-width:0; overflow-wrap:anywhere; }
-  .catalog-head .pill, .catalog-row .pill { flex:none; }
-  .catalog-item small { display:block; color:var(--muted); font-size:13px; margin-top:4px; }
-  .catalog-row { padding:14px 0; display:flex; gap:12px; align-items:center; }
-  .catalog-row + .catalog-row { border-top:1px solid var(--line); }
-  .catalog-empty { display:flex; flex-direction:column; align-items:center; text-align:center; padding:58px 18px; gap:14px; }
-  .catalog-empty svg { color:var(--accent); width:48px; height:48px; }
-  .catalog-empty p, .guide-note { color:var(--muted); font-size:15px; line-height:1.5; margin:0 0 12px; }
-  .scheme, .swatches { display:flex; gap:6px; align-items:center; margin:10px 0 20px; }
-  .scheme { background:var(--tab-sel); border-radius:14px; padding:4px; }
-  .scheme button { flex:1; padding:9px 0; color:var(--text); border:0; background:transparent; font:inherit; border-radius:11px; }
-  .scheme button.active { background:var(--card); box-shadow:0 1px 4px #0002; }
-  .swatches { justify-content:space-between; padding:5px; }
-  .swatches button, .swatches input { padding:0; width:clamp(26px,8vw,38px); aspect-ratio:1; border:0; border-radius:50%; }
-  .swatches .active { outline:2px solid var(--accent); outline-offset:3px; }
-  #transfer-panel { margin-bottom:14px; font-size:14px; }
-  #stop-download { width:auto; min-width:60px; color:var(--bad); }
-  #page-title { font-size:clamp(32px,calc(38 * var(--u)),44px); }
-  .section-head h2 { font-size:max(20px,1.3em); }
-  .tab-label, .group-row, .app-name, button.big { font-size:max(16px,1em); }
-  .drawer-title { font-size:max(20px,1.18em); }
-  .drawer, .subdrawer { background-color:var(--bg); }
-  .swatches input { height:clamp(26px,8vw,38px); }
-  .swatches .custom-color { display:grid; place-items:center; padding:2px;
-    background:conic-gradient(#ff375f,#ffcc00,#34c759,#32ade6,#af52de,#ff375f); border-radius:50%; }
-  .custom-color input { width:clamp(22px,7vw,34px); height:clamp(22px,7vw,34px); border:2px solid var(--card); }
-  #view-sources .pill, #batch-bar .pill, #select-pending { min-width:0; width:auto; padding:8px 16px; }
-  .catalog-head .pill:last-child { color:var(--bad); background:transparent; padding:8px 4px; }
-  #batch-bar .pill { min-height:38px; }
-  .app-row.selecting { gap:9px; }
-  .swatches input { appearance:none; -webkit-appearance:none; overflow:hidden; background:transparent; }
-  .swatches input::-webkit-color-swatch-wrapper { padding:0; }
-  .swatches input::-webkit-color-swatch { border:none; border-radius:50%; }
-  .catalog-head strong { font-size:20px; }
-  .catalog-row .catalog-item { font-weight:600; }
-  .catalog-item small { font-weight:400; }
-  @media(max-width:360px) {
-    .app-row.selecting .app-icon-box { display:none; }
-    .catalog-head .pill { padding:8px; }
-  }
-  .guide-title { font-weight:600; margin:14px 0 5px; }
-  .sub-input-card .link-field { width:100%; text-align:left; font-size:16px; }
-  #subdrawer-body .guide-note { overflow-wrap:anywhere; }
 </style>
 </head>
 <body>
@@ -2052,13 +1997,9 @@
     <div class="topbar-left">
       <h1 id="page-title">Seal</h1>
     </div>
-    <button type="button" class="plus" id="upload-button" title="上传 IPA" aria-label="上传 IPA"><svg class="plus-icon" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button><input type="file" id="upload-input" multiple accept=".ipa,application/octet-stream" class="hidden">
+    <label class="plus" id="upload-button" title="上传 IPA" aria-label="上传 IPA"><svg class="plus-icon" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><input type="file" id="upload-input" accept=".ipa,application/octet-stream" class="hidden"></label>
   </div>
 
-  <div id="transfer-panel" class="group hidden">
-    <div class="catalog-row"><div class="catalog-item" role="status" id="transfer-status"></div>
-      <button type="button" class="pill hidden" id="stop-download">取消</button></div>
-  </div>
   <!-- 应用页 -->
   <section id="view-apps">
     <div class="tabs">
@@ -2070,10 +2011,7 @@
     <div class="pager-viewport" id="pager-viewport">
       <div class="pager-track" id="pager-track">
         <div class="pager-pane">
-          <div class="section-head"><h2 id="pending-title">待安装应用</h2>
-            <button class="pill hidden" id="select-pending" type="button">选择</button></div>
-          <div id="batch-bar" class="hidden"><button class="pill" id="select-all">全选</button>
-            <button class="pill" id="remove-selected">移除</button></div>
+          <div class="section-head"><h2>待安装应用</h2></div>
           <div class="list" id="list-pending"></div>
         </div>
         <div class="pager-pane">
@@ -2089,10 +2027,6 @@
     <button class="action danger hidden" id="cancel-button" type="button">取消</button>
   </section>
 
-  <section id="view-sources" class="hidden">
-    <input type="search" id="source-search" class="catalog-search" placeholder="搜索软件源或应用" aria-label="搜索软件源或应用">
-    <div id="sources-list"></div>
-  </section>
   <!-- 我的页 -->
   <section id="view-me" class="hidden">
     <div class="group-label">签名</div>
@@ -2101,10 +2035,6 @@
       <div class="group-row clickable" id="me-account-row"><span class="ic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="10" r="3.2"/><path d="M5.6 19.2c1.2-2.6 3.6-4 6.4-4s5.2 1.4 6.4 4"/></svg></span><span class="grow">Apple ID</span><span class="row-chev"><svg class="chev-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8.25 4.5 7.5 7.5-7.5 7.5"/></svg></span></div>
       <div class="group-row clickable" id="me-cert-row"><span class="ic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="15" height="13" rx="2"/><path d="M6 6V5a2 2 0 0 1 2-2h11a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2h-1"/><circle cx="10.5" cy="10.5" r="2.2"/><path d="M6.2 16.5c.8-1.8 2.4-2.7 4.3-2.7s3.5.9 4.3 2.7"/></svg></span><span class="grow">签名证书</span><span class="row-chev"><svg class="chev-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8.25 4.5 7.5 7.5-7.5 7.5"/></svg></span></div>
     </div>
-    <div class="group-label">管理</div>
-    <div class="group"><div class="group-row clickable" role="button" tabindex="0" id="me-appearance"><span class="ic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M12 2a10 10 0 1 0 0 20c6 0-3-7 4-7 8 0 7-13-4-13ZM7 10h.1M11 6h.1M16 8h.1M7 15h.1"/></svg></span><span class="grow">外观与主题</span><span class="val" id="appearance-value"></span><span class="row-chev"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="m8.25 4.5 7.5 7.5-7.5 7.5"/></svg></span></div><div class="group-row clickable" role="button" tabindex="0" id="me-storage"><span class="ic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M3 15l3-11h12l3 11v5H3zM3 14h18M16 17h1"/></svg></span><span class="grow">存储与清理</span><span class="val" id="storage-value"></span><span class="row-chev"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="m8.25 4.5 7.5 7.5-7.5 7.5"/></svg></span></div></div>
-    <div class="group-label">帮助与支持</div>
-    <div class="group"><div class="group-row clickable" role="button" tabindex="0" id="me-guide"><span class="ic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/></svg></span><span class="grow">使用指南</span><span class="val" id="guide-value"></span><span class="row-chev"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="m8.25 4.5 7.5 7.5-7.5 7.5"/></svg></span></div></div>
     <div class="group-label">诊断</div>
     <div class="group">
       <div class="group-row" id="remember-row"><span class="ic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg></span><span class="grow">记住保险库口令</span><span class="switch" id="remember-switch" role="switch" aria-checked="false"></span></div>
@@ -2283,7 +2213,6 @@
 <div class="tabbar-wrap" id="tabbar-wrap"><div class="tabbar" id="tabbar">
   <span class="tab-capsule" id="tab-capsule"></span>
   <div id="nav-apps" class="sel"><span class="tic"><svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><rect x="3.5" y="3.5" width="7.5" height="7.5" rx="2"/><rect x="13" y="3.5" width="7.5" height="7.5" rx="2"/><rect x="3.5" y="13" width="7.5" height="7.5" rx="2"/><rect x="13" y="13" width="7.5" height="7.5" rx="2"/></svg></span>应用</div>
-  <div id="nav-sources"><span class="tic"><svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"><path d="M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></svg></span>源</div>
   <div id="nav-me"><span class="tic"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="8" r="3.6"/><path d="M4.5 20c1-3.6 4-5.4 7.5-5.4s6.5 1.8 7.5 5.4"/></svg></span>我的</div>
 </div></div>
 
@@ -2318,7 +2247,7 @@ let view = "apps";          // apps / me / device / account / cert / addaccount
    同步写、重载同 URL 带回）+ sessionStorage + localStorage +
    服务端 ui-state（切后台用 keepalive 补发）。恢复优先级：
    URL > session/local > 服务端首个快照；用户切过后服务端不覆盖。 */
-const UI_VIEWS = ["apps", "sources", "me", "device", "account", "cert",
+const UI_VIEWS = ["apps", "me", "device", "account", "cert",
                   "signcert", "addaccount"];
 let tab = "installed";      // 首次默认已安装
 let uiTouched = false;      // 用户切过/本地恢复过，服务端旧值不覆盖
@@ -2976,8 +2905,7 @@ async function action(payload) {
     headers: {"Content-Type": "application/json"},
     body: JSON.stringify(payload)
   });
-  if (result.data && result.data.error === "已取消下载") toast("已取消下载");
-  else if (result.status !== 200 && result.data && result.data.error) {
+  if (result.status !== 200 && result.data && result.data.error) {
     errorAlert("操作失败", result.data.error);
   }
   poll();
@@ -3155,7 +3083,6 @@ function syncPager() {
 function setTab(name, fromServer) {
   if (name !== "pending" && name !== "installed") return;
   if (!fromServer) uiTouched = true;
-  if (name !== "pending") selectPending(false);
   if (tab === name) {
     syncPager();
     if (!fromServer) persistUi();
@@ -3169,12 +3096,11 @@ function renderApps(state) {
   const apps = appLists(state);
   setText($("count-pending"), String(apps.pending.length));
   setText($("count-installed"), String(apps.installed.length));
-  syncSelection(apps.pending);
   const refreshAll = $("refresh-all");
   refreshAll.classList.toggle(
     "reserve-hidden", !(apps.installed.length > 0));
-  refreshAll.disabled = state.phase === "running" || !!state.transfer;
-  $("upload-button").classList.toggle("disabled", state.phase === "running" && view === "apps");
+  refreshAll.disabled = state.phase === "running";
+  $("upload-button").classList.toggle("disabled", state.phase === "running");
   syncPager();
   if (pagerDragging) return;  /* 跟手滑动中不重建列表，免得跳 */
   renderAppPane(state, "pending", apps.pending);
@@ -3231,7 +3157,7 @@ function buildAppRow(which) {
   attachLongPress(row, (x, y) => {
     const app = row._app;
     if (!app) return;
-    if (selecting || (which === "pending" && app.source === "seal")) return;
+    if (which === "pending" && app.source === "seal") return;
     showContextMenu([which === "installed"
       ? {label: "删除记录", destructive: true,
          onClick: () => confirmDeleteApp(app, "installed")}
@@ -3242,11 +3168,6 @@ function buildAppRow(which) {
   row.addEventListener("click", () => {
     const app = row._app;
     if (!app || Date.now() < pagerSuppressClickUntil) return;
-    if (which === "pending" && selecting) {
-      if (selected.has(app.id)) selected.delete(app.id); else selected.add(app.id);
-      renderApps(lastState);
-      return;
-    }
     if (row._phase === "running") {
       if (row._running) {
         openProgressDrawer(app,
@@ -3287,8 +3208,6 @@ function renderAppPane(state, which, rows) {
       desired.add(row);
       const running = state.phase === "running" &&
         state.running_app_id === app.id;
-      row.classList.toggle("selecting", which === "pending" && selecting);
-      row.classList.toggle("selected", which === "pending" && selected.has(app.id));
       row._app = app;
       row._phase = state.phase;
       row._mode = state.mode;
@@ -4238,7 +4157,6 @@ function submitSignDrawer() {
           lastInstallOptions));
 }
 function openSignDrawer(app) {
-  $("toast").classList.add("hidden");
   drawerKind = "sign";
   drawerAppId = app.id;
   drawerApp = app;
@@ -4355,14 +4273,14 @@ function renderDrawer(state) {
 
   /* 进度抽屉：正在签名 / 正在续签 */
   const kind = drawerKind;
-  const batch = kind === "refresh" && state && state.queue_total > 1;
-  setText($("drawer-title"), batch && running
-    ? "正在续签 " + state.queue_position + "/" + state.queue_total : done
+  setText($("drawer-title"), done
     ? (kind === "refresh" ? "续签完成" : "签名完成")
     : failed
       ? (phase === "cancelled" ? "已取消"
         : (kind === "refresh" ? "续签失败" : "签名失败"))
-      : (kind === "refresh" ? "正在续签" : "正在签名"));
+      : (kind === "refresh" ? "正在续签" : "正在签名") +
+        (state && state.queue_total > 1
+          ? " " + state.queue_position + "/" + state.queue_total : ""));
   setStageTitle(nodes.stageTitle, done
     ? (kind === "refresh" ? "续签并安装成功" : "签名并安装成功")
     : failed
@@ -4371,7 +4289,7 @@ function renderDrawer(state) {
   setText(nodes.tip, running
     ? "请保持页面打开，不要锁屏或切换 App。"
     : done && state && state.result
-      ? (batch ? "已完成 " + state.queue_total + " 个应用的续签" : "有效期至 " + fmtExpiry(state.result.expires) + "。")
+      ? "有效期至 " + fmtExpiry(state.result.expires) + "。"
       : failed && state && state.error
         ? (state.error.message || "") +
           (state.error.fix ? " " + state.error.fix : "")
@@ -4824,8 +4742,6 @@ function renderReconcile(state) {
 }
 function renderMe(state) {
   const account = accountOf(state);
-  const total = appLists(state).pending.reduce((n,a) => n + (+a.size || 0), 0);
-  setText($("storage-value"), fmtSize(total) || "0 B");
   setText($("me-paired"), account.paired ? "已配对" : "未配对");
   const sw = $("remember-switch");
   const on = state.remember_passphrase === true;
@@ -5644,7 +5560,6 @@ function render(state) {
     return;
   }
   lastState = state;
-  renderTransfer(state.transfer);
   if (!uiTouched && (state.ui_tab || state.ui_view)) {
     uiTouched = true;
     if (state.ui_tab) setTab(state.ui_tab, true);
@@ -5845,7 +5760,7 @@ function setView(next) {
   const goingForward = (view === "me" && subViews.includes(next)) ||
     (view === "account" && (next === "addaccount" || next === "cert"));
   const views = {
-    apps: $("view-apps"), sources: $("view-sources"), me: $("view-me"),
+    apps: $("view-apps"), me: $("view-me"),
     device: $("view-device"), account: $("view-account"),
     addaccount: $("view-addaccount"), cert: $("view-cert"),
     signcert: $("view-signcert")
@@ -5863,14 +5778,10 @@ function setView(next) {
   void shown.offsetWidth;
   shown.classList.add(enterClass);
   const appsCls = view === "apps" ? "sel" : "";
-  const meCls = view === "apps" || view === "sources" ? "" : "sel";
-  $("nav-sources").className = view === "sources" ? "sel" : "";
-  if (view === "sources") renderSources();
-  if (view !== "apps" && selecting) selectPending(false);
+  const meCls = view === "apps" ? "" : "sel";
   if ($("nav-apps").className !== appsCls) $("nav-apps").className = appsCls;
   if ($("nav-me").className !== meCls) $("nav-me").className = meCls;
-  $("tab-capsule").classList.toggle("middle", view === "sources");
-  $("tab-capsule").classList.toggle("right", !!meCls);
+  $("tab-capsule").classList.toggle("right", view !== "apps");
   const isSub = subViews.includes(view);
   document.body.classList.toggle("subpage", isSub);
   /* 子页保留底部胶囊栏；顶栏/导航同高，上传钮占位保留不跳 */
@@ -5878,16 +5789,14 @@ function setView(next) {
   $("navbar").classList.toggle("hidden", !isSub);
   if (!isSub) {
     const title = $("page-title");
-    const nextTitle = view === "apps" ? "Seal" : view === "sources" ? "软件源" : "我的";
+    const nextTitle = view === "apps" ? "Seal" : "我的";
     if (title.textContent !== nextTitle) {
       title.textContent = nextTitle;
       title.classList.remove("title-swap");
       void title.offsetWidth;
       title.classList.add("title-swap");
     }
-    $("upload-button").classList.toggle("reserve-hidden", view === "me");
-    $("upload-button").setAttribute("aria-label", view === "sources" ? "添加源" : "导入 IPA");
-    $("upload-button").title = view === "sources" ? "添加源" : "导入 IPA";
+    $("upload-button").classList.toggle("reserve-hidden", view !== "apps");
   } else {
     const left = $("nav-left");
     const right = $("nav-right");
@@ -6263,313 +6172,39 @@ $("tab-installed").addEventListener("click", () => setTab("installed"));
     }
   }, true);
 })();
-$("refresh-all").addEventListener("click", () => {
-  const rows = appLists(lastState).installed;
-  if (!rows.length) return;
-  openSubDrawer("renewals","续签全部","medium",(body,foot) => {
-    body.appendChild(el("p","guide-note","将依次续签，单个应用失败后会继续。请保持页面打开。"));
-    for (const app of rows) body.appendChild(metaRow(app.name,app.expires ? fmtExpiry(app.expires) : "到期未知"));
-    subFootButtons(foot,"开始续签（" + rows.length + "）",() => {
-      closeSubDrawer();
-      action({action:"refresh_all"});
-    });
-  });
-});
+$("refresh-all").addEventListener("click", () => action({action: "refresh_all"}));
 $("cancel-button").addEventListener("click", () => action({action: "cancel"}));
 
-/* Pending selection is keyed by record id, independent of polling and row reuse. */
-let selecting = false;
-const selected = new Set();
-function selectPending(on) {
-  selecting = on;
-  selected.clear();
-  if (lastState) renderApps(lastState);
-}
-function syncSelection(rows) {
-  const ids = new Set(rows.map(a => a.id));
-  for (const id of selected) if (!ids.has(id)) selected.delete(id);
-  if (!rows.length) selecting = false;
-  $("select-pending").classList.toggle("hidden", !rows.length);
-  $("batch-bar").classList.toggle("hidden", !selecting);
-  setText($("pending-title"), selecting ? "已选择 " + selected.size + " 项" : "待安装应用");
-  setText($("select-pending"), selecting ? "取消" : "选择");
-  setText($("select-all"), selected.size === rows.length ? "取消全选" : "全选");
-  $("remove-selected").disabled = !selected.size;
-}
-$("select-pending").addEventListener("click", () => selectPending(!selecting));
-$("select-all").addEventListener("click", () => {
-  const rows = appLists(lastState).pending;
-  if (selected.size === rows.length) selected.clear();
-  else rows.forEach(a => selected.add(a.id));
-  renderApps(lastState);
-});
-function removePending(ids) {
-  if (!ids.length) return;
-  showAlert({title:"移除 " + ids.length + " 个 IPA？",
-    message:"将删除所选安装包。已安装的应用和账号会保留。",
-    buttons:[{label:"取消", role:"cancel"}, {label:"移除", role:"destructive", onClick:async () => {
-      let removed = 0;
-      try {
-        for (const id of ids) {
-          const result = await api("/api/action", {method:"POST", headers:{"Content-Type":"application/json"},
-            body:JSON.stringify({action:"delete_app", which:"pending", app_id:id})});
-          if (result.data.ok) removed++;
-        }
-      } catch (e) { /* Report partial completion below. */ }
-      selectPending(false);
-      poll();
-      toast("已移除 " + removed + " 项" + (removed < ids.length ? "，其余请稍后重试" : ""));
-    }}]});
-}
-$("remove-selected").addEventListener("click", () => removePending(Array.from(selected)));
-
-function readPreference(key, fallback) {
-  try { return JSON.parse(window.localStorage.getItem(key)) || fallback; }
-  catch (_) { return fallback; }
-}
-function savePreference(key, value) {
-  try { window.localStorage.setItem(key, JSON.stringify(value)); }
-  catch (_) { toast("当前浏览器仅在本次打开期间保留设置"); }
-}
-const colors = {"宝石蓝":"#1677ff","朱砂红":"#ff3b30","金盏黄":"#ffcc00",
-  "翡翠绿":"#34c759","琥珀橙":"#ff9500","紫罗兰":"#af52de"};
-const appearance = readPreference("seal-appearance", {});
-const darkRules = [];
-for (const sheet of Array.from(document.styleSheets || [])) {
-  for (const rule of Array.from(sheet.cssRules || [])) {
-    if (rule.media && /^\(prefers-color-scheme:\s*dark\)$/.test(rule.media.mediaText))
-      darkRules.push(rule);
-  }
-}
-function applyAppearance() {
-  const mode = appearance.mode || "跟随系统";
-  const base = /^#[0-9a-f]{6}$/i.test(appearance.color) ? appearance.color : colors.宝石蓝;
-  const dark = mode === "深色" || (mode === "跟随系统" && window.matchMedia &&
-    window.matchMedia("(prefers-color-scheme: dark)").matches);
-  const custom = !Object.values(colors).includes(base);
-  const accent = dark && custom ? "#" + [1,3,5].map(i =>
-    Math.round(parseInt(base.slice(i,i+2),16)*.7 + 255*.3).toString(16).padStart(2,"0")).join("") : base;
-  for (const rule of darkRules) rule.media.mediaText = mode === "深色" ? "all" :
-    mode === "浅色" ? "not all" : "(prefers-color-scheme: dark)";
-  const style = document.documentElement.style;
-  style.colorScheme = mode === "深色" ? "dark" : mode === "浅色" ? "light" : "light dark";
-  style.setProperty("--accent", accent);
-  const rgb = [1,3,5].map(i => parseInt(accent.slice(i,i+2),16));
-  style.setProperty("--on-accent", rgb[0]*.299+rgb[1]*.587+rgb[2]*.114 > 155 ? "#121212" : "white");
-  style.setProperty("--accent-bg", accent + "20");
-  style.setProperty("--press", accent + "1a");
-  setText($("appearance-value"), Object.keys(colors).find(k => colors[k] === base) || "自定义");
-}
-applyAppearance();
-if (window.matchMedia) {
-  const schemeQuery = window.matchMedia("(prefers-color-scheme: dark)");
-  if (schemeQuery.addEventListener) schemeQuery.addEventListener("change", applyAppearance);
-}
-function appearanceSheet() {
-  openSubDrawer("appearance","外观与主题","medium",(body,foot) => {
-    const scheme = el("div","scheme"), swatches = el("div","swatches");
-    const save = () => {
-      applyAppearance();
-      savePreference("seal-appearance", appearance);
-      for (const button of scheme.children)
-        button.classList.toggle("active", button.textContent === (appearance.mode || "跟随系统"));
-      for (const button of swatches.children)
-        button.classList.toggle("active", button.dataset.color === (appearance.color || colors.宝石蓝));
-    };
-    for (const name of ["跟随系统","浅色","深色"]) {
-      const b = el("button","",name);
-      b.addEventListener("click", () => { appearance.mode = name; save(); });
-      scheme.appendChild(b);
-    }
-    for (const [name,color] of Object.entries(colors)) {
-      const b = el("button");
-      b.style.backgroundColor = color;
-      b.dataset.color = color;
-      b.setAttribute("aria-label",name);
-      b.addEventListener("click", () => { appearance.color = color; save(); });
-      swatches.appendChild(b);
-    }
-    const custom = el("input");
-    custom.type = "color";
-    custom.value = appearance.color || colors.宝石蓝;
-    custom.setAttribute("aria-label","自定义主题色");
-    custom.addEventListener("input", () => { appearance.color = custom.value; save(); });
-    const picker = el("label","custom-color");
-    picker.appendChild(custom);
-    swatches.appendChild(picker);
-    body.append(el("div","guide-title","外观"),scheme,el("div","guide-title","主题色"),swatches);
-    save();
-    const done = el("button","big","完成");
-    done.addEventListener("click", () => closeSubDrawer());
-    const reset = el("button","big outline","恢复默认");
-    foot.append(done,reset);
-    reset.addEventListener("click", () => {
-      appearance.mode = "跟随系统"; appearance.color = custom.value = colors.宝石蓝; save();
-    });
-  });
-}
-$("me-appearance").addEventListener("click", appearanceSheet);
-$("me-storage").addEventListener("click", () => {
-  const rows = appLists(lastState).pending;
-  openSubDrawer("storage","存储与清理","medium",(body,foot) => {
-    const bytes = rows.reduce((n,a) => n + (+a.size || 0), 0);
-    body.appendChild(metaRow("待安装 IPA", rows.length + " 项 · " + (fmtSize(bytes) || "0 B")));
-    body.appendChild(el("p","guide-note","仅清理待安装文件。若移除已安装应用的更新包，完整重装时可能需要重新导入。配对记录与账号会保留。"));
-    for (const app of rows) body.appendChild(metaRow(app.name, fmtSize(app.size)));
-    subFootButtons(foot,"选择要清理的 IPA",() => {
-      closeSubDrawer(); setView("apps"); setTab("pending"); selectPending(true);
-    },"关闭").disabled = !rows.length;
-  });
-});
-$("me-guide").addEventListener("click", () => {
-  openSubDrawer("help","使用指南","tall",(body,foot) => {
-    for (const [title,desc] of [
-      ["配对设备","进入「我的 → 设备」，按提示完成配对。已有配对文件也可以直接导入。"],
-      ["添加账号","进入「我的 → Apple ID」登录，按提示完成双重认证。在「签名证书」中查看证书状态。"],
-      ["导入与安装","点应用页右上角的加号，从文件或 HTTPS 链接导入。点待安装应用，核对名称、标识符和签名账号后再安装。"],
-      ["软件源","添加含 apps 数组的 JSON 源，搜索应用并点获取。仅从可信来源导入，首次添加会保存源地址到当前浏览器。"],
-      ["续签","在已安装列表点应用续签，也可以点「续签全部」。操作期间请保持 a-Shell 和设备连接可用。"],
-      ["排查问题","在「我的 → 诊断日志」查看失败步骤。删除已安装记录不会卸载手机上的应用。"]
-    ]) body.append(el("div","guide-title",title),el("p","guide-note",desc));
-    const done = el("button","big","完成");
-    done.addEventListener("click", () => closeSubDrawer());
-    foot.appendChild(done);
-  });
-});
-
-const storedSources = readPreference("seal-sources", []);
-let sources = Array.isArray(storedSources) ? storedSources.filter(s => s && typeof s.url === "string" && typeof s.name === "string") : [];
-const catalogs = new Map();
-let transfer = "";
-function setTransfer(text) {
-  transfer = text;
-  renderTransfer(null);
-}
-function renderTransfer(active) {
-  let text = transfer;
-  if (active) {
-    const label = active.source ? "读取软件源" : "下载 IPA";
-    const received = fmtSize(active.received) || "0 B";
-    text = label + " · " + received + (active.total ? " / " + fmtSize(active.total) : "");
-  }
-  $("transfer-panel").classList.toggle("hidden", !text);
-  setText($("transfer-status"), text);
-  $("stop-download").classList.toggle("hidden", !active);
-  $("upload-button").disabled = !!text;
-}
-$("stop-download").addEventListener("click", async () => {
-  await action({action:"cancel_download"});
-  toast("正在取消下载…");
-});
-function showPending() {
-  setView("apps"); setTab("pending"); selectPending(false); poll();
-}
-async function remoteImport(url, source, digest, bundle) {
-  if (transfer) { toast(transfer); return; }
-  setTransfer(source ? "正在读取软件源…" : "正在下载并检查 IPA…");
-  toast(transfer);
-  try {
-    const result = await action({action:source ? "read_source" : "import_link", url, sha256:digest || "", bundle:bundle || ""});
-    if (!result.data.ok) return;
-    if (source) {
-      sources = [{url,name:result.data.name}, ...sources.filter(item => item.url !== url)];
-      savePreference("seal-sources",sources);
-      catalogs.set(url,result.data.apps);
-      $("source-search").value = "";
-      renderSources();
-      toast("已读取 " + result.data.apps.length + " 个应用");
-    } else { showPending(); toast("已加入待安装"); }
-  } catch (_) { errorAlert("导入失败","连接中断，请检查网络后重试。"); }
-  finally { setTransfer(""); }
-}
-function linkSheet(source) {
-  openSubDrawer("link", source ? "添加源" : "从链接导入", "compact",(body,foot) => {
-    const field = el("input","meta-input link-field");
-    field.type = "url"; field.placeholder = source ? "https://example.org/source.json" : "https://example.org/App.ipa";
-    field.autocomplete = "off"; field.maxLength = 4096; field.enterKeyHint = "done";
-    const card = el("div","sub-input-card");
-    card.appendChild(field);
-    body.append(card,el("p","guide-note",source ?
-      "输入可信的 HTTPS 软件源地址。地址会保存在此浏览器，请勿输入含密钥的链接。" :
-      "仅从可信的 HTTPS 直链导入，最大 2 GB。同标识符的 IPA 会替换之前的包。"));
-    const submit = () => {
-      const url = field.value.trim();
-      if (!/^https:\/\//i.test(url)) { errorAlert("链接无效","请输入 HTTPS 链接。"); return; }
-      closeSubDrawer(); remoteImport(url,source);
-    };
-    subFootButtons(foot,source ? "添加源" : "导入",submit);
-    field.addEventListener("keydown", e => { if (e.key === "Enter") submit(); });
-    field.focus();
-  },true);
-}
-function smallButton(label,callback) {
-  const button = el("button","pill",label);
-  button.addEventListener("click",callback);
-  return button;
-}
-function renderSources() {
-  const list = $("sources-list");
-  const query = $("source-search").value.trim().toLowerCase();
-  list.replaceChildren();
-  if (!sources.length) {
-    const empty = el("div","catalog-empty");
-    empty.append($("nav-sources").querySelector("svg").cloneNode(true),el("strong","","添加软件源"),
-      el("p","","通过软件源浏览应用，获取后可在待安装列表中签名。"),smallButton("添加源",() => linkSheet(true)));
-    list.appendChild(empty);
-    return;
-  }
-  for (const source of sources) {
-    const apps = catalogs.get(source.url);
-    const all = source.name.toLowerCase().includes(query);
-    const matches = (apps || []).filter(a => all || (a.name+" "+a.bundle).toLowerCase().includes(query));
-    if (!all && !matches.length) continue;
-    const head = el("div","catalog-head");
-    head.append(el("strong","grow",source.name),smallButton(apps ? "刷新" : "载入",() => remoteImport(source.url,true)),
-      smallButton("移除",() => showAlert({title:"移除软件源？",message:source.name+" 已导入的 IPA 会保留。",
-        buttons:[{label:"取消",role:"cancel"},{label:"移除",role:"destructive",onClick:() => {
-          sources = sources.filter(s => s.url !== source.url); catalogs.delete(source.url);
-          savePreference("seal-sources",sources); renderSources();
-        }}]})));
-    list.appendChild(head);
-    const group = el("div","group");
-    for (const app of matches) {
-      const row = el("div","catalog-row"), main = el("div","catalog-item",app.name);
-      main.appendChild(el("small","",[app.version,app.bundle].filter(Boolean).join(" · ")));
-      row.append(main,smallButton("获取", () => showAlert({title:"导入 " + app.name + "？",
-        message:"下载自 " + new URL(app.url).hostname + "。同标识符的 IPA 会被替换。",
-        buttons:[{label:"取消",role:"cancel"},{label:"导入",role:"default",onClick:() => remoteImport(app.url,false,app.sha256,app.bundle)}]})));
-      group.appendChild(row);
-    }
-    if (!matches.length) group.appendChild(el("div","empty",apps ? "暂无匹配应用" : "点载入以浏览此源"));
-    list.appendChild(group);
-  }
-  if (!list.children.length) list.appendChild(el("div","empty","未找到匹配的软件源或应用"));
-}
-$("source-search").addEventListener("input",renderSources);
-$("nav-sources").addEventListener("click", () => setView("sources"));
-$("upload-button").addEventListener("click", () => {
-  if (view === "sources") return linkSheet(true);
-  if (lastState && lastState.phase === "running") return toast("等待当前任务完成后再导入");
-  showContextMenu([{label:"从文件导入",onClick:() => $("upload-input").click()},
-    {label:"从链接导入",onClick:() => linkSheet(false)}],$("upload-button"));
-});
-$("upload-input").addEventListener("change", async event => {
-  const files = Array.from(event.target.files || []);
+$("upload-input").addEventListener("change", async (event) => {
+  const file = event.target.files && event.target.files[0];
   event.target.value = "";
-  if (!files.length || transfer) return;
-  const failed = [];
+  if (!file) return;
+  toast("正在上传 " + file.name + "…");
   try {
-    for (const [index,file] of files.entries()) {
-      setTransfer("正在导入 " + (index+1) + "/" + files.length + " · " + file.name);
-      toast(transfer);
-      try {
-        const result = await api("/api/upload",{method:"POST",headers:{"Content-Type":"application/octet-stream"},body:file});
-        if (!result.data.ok) failed.push(file.name + " · " + (result.data.error || "导入失败"));
-      } catch (_) { failed.push(file.name + " · 上传中断"); }
+    const response = await fetch("/api/upload", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: {
+        "X-Seal-Request": "1",
+        "X-Seal-CSRF": csrf,
+        "X-Seal-Session": sessionToken,
+        "Content-Type": "application/octet-stream"
+      },
+      body: file
+    });
+    let data = {};
+    try { data = await response.json(); } catch (e) { data = {}; }
+    if (response.status === 200 && data.ok) {
+      setTab("pending");
+      toast("已加入待安装");
+    } else {
+      errorAlert("无法上传 IPA",
+        ((data && data.error) || "上传失败。") + "请重试。");
     }
-    if (files.length > failed.length) { showPending(); toast("已导入 " + (files.length-failed.length) + " 个 IPA"); }
-    if (failed.length) errorAlert(failed.length === 1 ? "无法上传 IPA" : failed.length+" 个文件导入失败",failed.slice(0,3).join("\n"));
-  } finally { setTransfer(""); }
+  } catch (e) {
+    errorAlert("无法上传 IPA", "上传失败，请重试。");
+  }
+  poll();
 });
 
 function setLogDrawerOpen(open) {

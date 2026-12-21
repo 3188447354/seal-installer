@@ -471,3 +471,14 @@ class BootstrapPackageTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SignCancelTest(unittest.TestCase):
+    def test_sign_progress_cancel_cleans_output(self):
+        import inspect
+        from seal_installer import orchestration
+        src = inspect.getsource(orchestration.VendorCore.sign)
+        self.assertIn('ctx.check_cancelled("sign")', src)
+        self.assertIn("out_path.unlink(missing_ok=True)", src)
+        src2 = inspect.getsource(orchestration.VendorCore.install)
+        self.assertIn('ctx.check_cancelled("install")', src2)

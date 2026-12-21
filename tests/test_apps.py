@@ -459,9 +459,9 @@ class DrawerSnapshotTest(unittest.TestCase):
         for gone in ("再点一次", "再点删除", "deleteArmed",
                      "drawerDeleteArmed", "exportArmed", "quitArmed"):
             self.assertNotIn(gone, page)
-        # 底部栏包含应用、源和我的
-        self.assertIn("nav-sources", page)
-        self.assertIn(">源<", page)
+        # 底部栏只有应用/我的，无源页
+        self.assertNotIn("nav-sources", page)
+        self.assertNotIn(">源<", page)
 
 
 class InstalledProofTest(unittest.TestCase):

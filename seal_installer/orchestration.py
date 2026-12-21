@@ -1664,7 +1664,9 @@ class VendorCore:
                 raise StepError(
                     "portal", f"向 Apple 注册这台设备失败：{_redact_text(str(exc))}"
                 ) from exc
+            ctx.check_cancelled("portal")
             ctx.cert = self._certificate(ctx, portal, team_id)
+            ctx.check_cancelled("portal")
             try:
                 ctx.vault.set(
                     accounts_mod.cert_entry(ctx.email), ctx.cert.der)
@@ -2282,6 +2284,7 @@ class VendorCore:
         ctx.signed_path = out_path
 
         def progress(done, total):
+            ctx.check_cancelled("sign")
             pct = done * 100 // max(total, 1)
             ctx.event("sign", "progress", f"签名中 {done}/{total}", pct)
 
@@ -2300,7 +2303,11 @@ class VendorCore:
                 memory_limit=ctx.memory_limit,
                 icon_png=ctx.icon_png,
             )
+        except StepError:
+            out_path.unlink(missing_ok=True)
+            raise
         except PackageError as exc:
+            out_path.unlink(missing_ok=True)
             raise StepError("sign", str(exc)) from exc
         ctx.main_id = result.main_id
         ctx.ids = result.ids
@@ -2317,6 +2324,7 @@ class VendorCore:
             self._check_app_slots(ctx, services)
 
             def progress(stage, pct):
+                ctx.check_cancelled("install")
                 label = "发送到手机" if stage == "Sending" else "安装中"
                 ctx.event("install", "progress", f"{label} {pct}%", int(pct))
 

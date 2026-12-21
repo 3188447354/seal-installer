@@ -233,7 +233,7 @@ class WebAccountActionTest(unittest.TestCase):
         self.assertIn(".tabs > div:not(.tab-ink)", page)
         self.assertIn(".tabs > .tab-ink", page)
         self.assertIn(
-            '$("upload-button").classList.toggle("reserve-hidden", view === "me")',
+            '$("upload-button").classList.toggle("reserve-hidden", view !== "apps")',
             page)
         for glyph in ("▣", "⬢", "☰", "⧉"):
             self.assertNotIn(glyph, page)
