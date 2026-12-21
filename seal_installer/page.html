@@ -2146,7 +2146,7 @@
     <h2>配对码</h2>
     <div class="pair-code" id="pair-code">------</div>
     <p class="muted" id="pair-hint">在系统配对窗口按提示输入此配对码，然后返回安装器。</p>
-    <video class="pip" id="pip-video" muted autoplay playsinline></video>
+    <video class="pip" id="pip-video" muted playsinline></video>
     <canvas class="pip-source" id="pip-canvas" width="640" height="360"></canvas>
     <button class="action primary" id="pip-button" type="button">开启画中画</button>
     <p class="muted" id="pip-note"></p>
@@ -4327,39 +4327,64 @@ function drawPipCanvas(code, attempt) {
   ctx.font = "28px -apple-system, sans-serif";
   ctx.fillText("设置 → 隐私与安全性 → 开发者模式", canvas.width / 2, 292);
   if (attempt > 1) ctx.fillText("第 " + attempt + " 次", canvas.width / 2, 332);
+  /* canvas 流只在画面变化时出帧：一像素两色交替保帧 */
+  pipFlip = !pipFlip;
+  ctx.fillStyle = pipFlip ? "#0a2a5e" : "#0a2a5f";
+  ctx.fillRect(0, 0, 1, 1);
 }
 
-async function startPip() {
+let pipFlip = false;
+function ensurePipStream() {
+  /* 页面加载时就挂流（不播放），点配对时 video 已有 metadata */
   const video = $("pip-video");
   const canvas = $("pip-canvas");
+  if (!video.srcObject && canvas.captureStream) {
+    try { video.srcObject = canvas.captureStream(8); } catch (e) {}
+  }
+  video.muted = true;
+}
+function startPip() {
+  /* 已验证顺序：手势内先开画中画、再 play，全程同步。
+     先 play 会弹全屏播放器，异步后再开 PiP 会丢用户手势被拒，
+     小窗开不了 → 切设置 a-Shell 被挂起 → 广播停发 → 系统里
+     没有配对选项。 */
+  const video = $("pip-video");
+  ensurePipStream();
   drawPipCanvas(lastPairCode, lastPairAttempt);
   try {
-    if (!video.srcObject && canvas.captureStream) {
-      video.srcObject = canvas.captureStream(5);
-    }
-    video.muted = true;
-    await video.play();
-    if (document.pictureInPictureEnabled && video.requestPictureInPicture) {
-      if (document.pictureInPictureElement !== video) {
-        await video.requestPictureInPicture();
-      }
-    } else if (video.webkitSetPresentationMode &&
+    if (video.webkitSetPresentationMode &&
         video.webkitSupportsPresentationMode &&
         video.webkitSupportsPresentationMode("picture-in-picture")) {
-      /* iOS WebKit 旧接口：同样须在点击手势内调用 */
       if (video.webkitPresentationMode !== "picture-in-picture") {
         video.webkitSetPresentationMode("picture-in-picture");
+      }
+    } else if (document.pictureInPictureEnabled &&
+        video.requestPictureInPicture) {
+      if (document.pictureInPictureElement !== video) {
+        const req = video.requestPictureInPicture();
+        if (req && req.catch) req.catch(() => {
+          $("pip-note").textContent = "画中画未开启，请保持 a-Shell 在前台。";
+        });
       }
     } else {
       $("pip-note").textContent = "不支持画中画，请保持 a-Shell 在前台。";
       return;
     }
+    const played = video.play();
+    if (played && played.catch) played.catch(() => {});
     updatePipButton();
   } catch (e) {
     $("pip-note").textContent = "画中画未开启，请保持 a-Shell 在前台。";
   }
   if (!pipTimer) {
-    pipTimer = setInterval(() => drawPipCanvas(lastPairCode, lastPairAttempt), 700);
+    pipTimer = setInterval(() => {
+      drawPipCanvas(lastPairCode, lastPairAttempt);
+      /* 切后台 WebKit 会暂停小窗，暂停了就再播，保活不中断 */
+      if (pipActive() && $("pip-video").paused) {
+        const played = $("pip-video").play();
+        if (played && played.catch) played.catch(() => {});
+      }
+    }, 700);
   }
 }
 
@@ -4394,8 +4419,27 @@ $("pip-video").addEventListener("leavepictureinpicture", () => {
   $("pip-button").textContent = "开启画中画";
   $("pip-note").textContent = "";
 });
-$("pip-video").addEventListener("webkitpresentationmodechanged",
-  updatePipButton);
+$("pip-video").addEventListener("webkitpresentationmodechanged", () => {
+  const video = $("pip-video");
+  if (video.webkitPresentationMode === "fullscreen" &&
+      video.webkitSetPresentationMode) {
+    video.webkitSetPresentationMode("picture-in-picture");
+  }
+  updatePipButton();
+});
+$("pip-video").addEventListener("pause", () => {
+  if (pipActive()) {
+    const played = $("pip-video").play();
+    if (played && played.catch) played.catch(() => {});
+  }
+});
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden && pipActive() && $("pip-video").paused) {
+    const played = $("pip-video").play();
+    if (played && played.catch) played.catch(() => {});
+  }
+});
+ensurePipStream();
 
 /* 提问卡/配对码出现淡入、消失淡出 */
 function fadeOutCard(card) {

@@ -757,5 +757,56 @@ class UiPolishTests(unittest.TestCase):
             self.assertIn(marker, self.page)
 
 
+class AnnouncerVisibilityTest(unittest.TestCase):
+    """系统开发者设置里看不到配对选项：广播不能停、坏 socket 要重开。"""
+
+    def test_announces_every_second_full_duration(self):
+        from seal_installer.vendor.baristore.pairing import announcer
+        self.assertEqual(announcer.FAST_FOR, float("inf"))
+
+    def test_broken_way_reopens_and_resends(self):
+        from seal_installer.vendor.baristore.pairing import announcer, mdns
+        ann = announcer.Announcer("/tmp", "Seal Installer")
+        ann.ann = mdns.Announcement(
+            "_remotepairing-pairable-host._tcp.local", "ID",
+            "seal-x.local", ["192.168.1.2"], 50000, [("name", "Seal Installer")])
+
+        class BrokenWay:
+            id = "uni-wifi"
+            failed = 0
+            sent = 0
+            reopened = False
+
+            def send(self, packet):
+                self.sent += 1
+                if not self.reopened:
+                    self.failed += 1
+                    return "EPIPE (32) Broken pipe"
+                return None
+
+            def close(self):
+                pass
+
+            def open(self):
+                self.reopened = True
+
+        way = BrokenWay()
+        ann.ways = [way]
+        ann._send(120)
+        self.assertTrue(way.reopened)
+        self.assertEqual(way.sent, 2)
+
+    def test_pip_opens_before_play_without_await(self):
+        page = Path("seal_installer/page.html").read_text()
+        start = page.index("function startPip() {")
+        body = page[start:page.index("function stopPip() {")]
+        self.assertNotIn("await ", body)
+        self.assertLess(body.index("webkitSetPresentationMode"),
+                        body.index("video.play()"))
+        self.assertIn("ensurePipStream();", page)
+        self.assertNotIn('id="pip-video" muted autoplay', page)
+
+
+
 if __name__ == "__main__":
     unittest.main()

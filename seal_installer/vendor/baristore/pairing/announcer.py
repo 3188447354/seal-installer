@@ -32,7 +32,9 @@ import time
 
 from . import host, identity, mdns, netinfo, ways
 
-FAST_FOR = 30.0
+# 每秒发满全程：mDNSResponder 只在 Settings 开发者页提问开着时收，
+# 用户可能 30 秒后才进到那页，3 秒间隔会让入口迟迟不出现。
+FAST_FOR = float("inf")
 SERVICE = identity.SERVICE_TYPE + ".local"
 
 
@@ -141,8 +143,18 @@ class Announcer:
         packet = self.ann.packet(ttl)
         for w in self.ways:
             err = w.send(packet)
-            if err and w.failed == 1:
-                self.log("way %s: %s" % (w.id, err))
+            if err:
+                if w.failed == 1:
+                    self.log("way %s: %s" % (w.id, err))
+                # a-Shell 被挂起后 socket 全 EPIPE，不重开就永远发不出去，
+                # 系统设置里再也看不到配对选项。关掉重开再发一次。
+                if ttl:
+                    try:
+                        w.close()
+                        w.open()
+                        w.send(packet)
+                    except (OSError, ValueError):
+                        pass
 
     def _loop(self):
         due = 0.0
