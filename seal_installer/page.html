@@ -4421,7 +4421,10 @@ let pairAlertSig = "";
 function renderPairing(pairing, state) {
   const card = $("pair-card");
   const pairedNow = !!(state && accountOf(state).paired);
-  if (pairedNow && state && state.current_step !== "pair") {
+  /* 已配对（pair-verify/session open 已通）绝不再弹配对：
+     pair 步只是验证已有配对。只有真生成新配对码（重新配对）
+     时才显示配对卡。 */
+  if (pairedNow && !(pairing && pairing.code)) {
     if (lastPairCode) stopPip();
     lastPairCode = "";
     pairAlertSig = "";
@@ -4429,7 +4432,7 @@ function renderPairing(pairing, state) {
     return;
   }
   /* 续签/签名中需要配对：弹窗明说，不藏抽屉底部让人下滑找 */
-  if (state && state.phase === "running" &&
+  if (!pairedNow && state && state.phase === "running" &&
       state.current_step === "pair" &&
       (state.mode === "refresh" || state.mode === "install")) {
     const sig = (pairing && pairing.code) || "waiting";

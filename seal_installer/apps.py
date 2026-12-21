@@ -606,7 +606,10 @@ class AppRegistry:
                 record.version = version
             if size:
                 record.size = int(size)
-            if signed_id:
+            # 同一次/更旧安装的重复同步不许盖掉设备对账修正的
+            # 签名 ID 与门户回填的真实到期（旧保险库记录会把
+            # 已续签的新有效期盖回旧值）。
+            if signed_id and (newer_install or not record.signed_id):
                 record.signed_id = signed_id
             # 没有签名身份不认已安装（保险库记录残缺时不误登记）
             if (installed_at and record.signed_id
@@ -615,13 +618,14 @@ class AppRegistry:
                 if version and (newer_install
                                 or not record.installed_version):
                     record.installed_version = version
-                if expires:
+                if expires and (newer_install or not record.expires):
                     record.expires = int(expires)
-            if team_id:
+            if team_id and (newer_install or not record.team_id):
                 record.team_id = team_id
-            if cert_serial:
+            if cert_serial and (newer_install or not record.cert_serial):
                 record.cert_serial = cert_serial
-            if signing_email:
+            if signing_email and (newer_install
+                                  or not record.signing_email):
                 record.signing_email = signing_email.strip().lower()
             self._save_locked()
             return record
@@ -924,11 +928,17 @@ class AppRegistry:
                 self._save_locked()
         return removed
 
-    def update_portal_app_ids(self, email: str, mapping: dict) -> None:
+    def update_portal_app_ids(self, email: str, mapping: dict,
+                              expires_map: dict | None = None) -> None:
         """门户 App ID 列表补记：{签名 Bundle ID: appIdId} 按
-        签名邮箱匹配已安装登记（旧记录没有时后台补真实值）。"""
+        签名邮箱匹配已安装登记（旧记录没有时后台补真实值）；
+        expires_map 给门户 App ID 真实到期时同步有效期——
+        桌面 Seal 续签后安装器登记的旧到期靠它自愈。"""
         wanted = {str(k).lower(): str(v) for k, v in mapping.items() if v}
-        if not wanted:
+        expiries = {
+            str(k).lower(): int(v) for k, v in (expires_map or {}).items()
+            if isinstance(v, (int, float)) and v > 0}
+        if not wanted and not expiries:
             return
         changed = False
         with self._lock:
@@ -941,6 +951,10 @@ class AppRegistry:
                 value = wanted.get(record.signed_id.lower(), "")
                 if value and record.portal_app_id != value:
                     record.portal_app_id = value
+                    changed = True
+                expires = expiries.get(record.signed_id.lower(), 0)
+                if expires and record.expires != expires:
+                    record.expires = expires
                     changed = True
             if changed:
                 self._save_locked()

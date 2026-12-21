@@ -628,10 +628,10 @@ class PortalMemoryTest(unittest.TestCase):
 
     def _run_portal(self, ctx, *, profile_memory=True,
                     add_memory_error=None, existing=2,
-                    available=None):
+                    available=None, add_id_9401_once=False):
         from seal_installer.vendor.baristore.apple import portal as portal_mod
 
-        calls = {"add_memory": 0, "profile": 0}
+        calls = {"add_memory": 0, "profile": 0, "add_id": []}
         _key, cert_der = make_cert()
 
         class FakePortal:
@@ -653,6 +653,11 @@ class PortalMemoryTest(unittest.TestCase):
                     max_quantity=10, available_quantity=available)
 
             def add_app_id(self, team, identifier, name):
+                calls["add_id"].append(identifier)
+                if add_id_9401_once and len(calls["add_id"]) == 1:
+                    raise portal_mod.PortalError(
+                        "addAppId -> 9401 An App ID with Identifier "
+                        f"'{identifier}' is not available.")
                 return SimpleNamespace(
                     id="new", identifier=identifier, name=name,
                     features={}, expires=0)
@@ -743,6 +748,27 @@ class PortalMemoryTest(unittest.TestCase):
             account = registry.get("a@example.com")
             self.assertEqual(account["appid_used"], 15)
             self.assertEqual(account["appid_available"], 2)
+
+    def test_add_app_id_9401_remaps_to_team_and_retries(self):
+        # 9401 已被别的 Team 占用：换当前 Team 后缀重试，不直接失败
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx, _registry = self._ctx(tmp)
+            calls = self._run_portal(ctx, add_id_9401_once=True)
+            self.assertEqual(len(calls["add_id"]), 2)
+            self.assertTrue(calls["add_id"][1].endswith("." + TEAM))
+            self.assertEqual(ctx.main_id, calls["add_id"][1])
+
+    def test_other_team_suffix_remapped_before_register(self):
+        # 登记身份带别的 Team 后缀（换账号续签）：注册前就换
+        from seal_installer.orchestration import (
+            _is_other_team_suffix, _remap_to_team)
+        self.assertTrue(_is_other_team_suffix(
+            "com.mjorb.seal.CT8QZ7352B", TEAM))
+        self.assertEqual(
+            _remap_to_team("com.mjorb.seal.CT8QZ7352B", TEAM),
+            "com.mjorb.seal." + TEAM)
+        self.assertFalse(_is_other_team_suffix(
+            "com.mjorb.seal." + TEAM, TEAM))
 
     def test_memory_on_capability_refused_stops(self):
         with tempfile.TemporaryDirectory() as tmp:

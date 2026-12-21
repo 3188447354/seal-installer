@@ -56,6 +56,21 @@ STEP_IDS = tuple(step.step_id for step in INSTALL_STEPS)
 CERT_POLL_WAITS = (0, 2, 4)
 
 
+def _is_other_team_suffix(identifier: str, team_id: str) -> bool:
+    """末段像别的 TeamID（10 位大写字母数字）且不是当前 Team。"""
+    tail = str(identifier or "").rsplit(".", 1)[-1]
+    return (len(tail) == 10 and tail.isalnum() and tail.upper() == tail
+            and tail.lower() != str(team_id or "").lower())
+
+
+def _remap_to_team(identifier: str, team_id: str) -> str:
+    """把带别的 Team 后缀的身份换成当前 Team 后缀；无后缀则追加。"""
+    text = str(identifier or "")
+    if _is_other_team_suffix(text, team_id):
+        text = text.rsplit(".", 1)[0]
+    return mapped_bundle_id(text, team_id)
+
+
 class StepError(Exception):
     """一步失败：带步骤 id 与用户可读中文原因。"""
 
@@ -1106,7 +1121,9 @@ class VendorCore:
                         .update_portal_app_ids(
                             email,
                             {a["identifier"]: a["id"] for a in app_ids
-                             if a["id"]})
+                             if a["id"]},
+                            {a["identifier"]: a["expires"]
+                             for a in app_ids if a["expires"]})
                 except Exception:
                     pass
                 quota = appid_quota_meta(inventory)
@@ -1228,6 +1245,10 @@ class VendorCore:
                     {a.identifier: a.id for a in portal_app_ids
                      if getattr(a, "identifier", "")
                      and getattr(a, "id", "")},
+                    {a.identifier: int(getattr(a, "expires", 0) or 0)
+                     for a in portal_app_ids
+                     if getattr(a, "identifier", "")
+                     and getattr(a, "expires", 0)},
                 )
             except Exception:
                 pass
@@ -1720,6 +1741,17 @@ class VendorCore:
 
             from .seal_package import independent_extension_dirs, mapped_ids
 
+            # 换账号签名：登记身份带的是别的 Team 后缀，当前账号
+            # 注册必撞 9401（已被别的 Team 占用）。非自定义身份
+            # 直接换当前 Team 后缀，明确告知会装成新应用。
+            if not ctx.custom_bundle_id and _is_other_team_suffix(
+                    ctx.main_id, team_id):
+                old_main = ctx.main_id
+                ctx.main_id = _remap_to_team(ctx.main_id, team_id)
+                ctx.event(
+                    "portal", "info",
+                    f"签名账号已换，身份 {old_main} 属别的 Team，"
+                    f"改用 {ctx.main_id}（会装成新应用，旧应用数据不迁移）")
             ids = mapped_ids(
                 ctx.package, team_id, seal=ctx.is_seal,
                 main_id_override=ctx.main_id,
@@ -1773,10 +1805,76 @@ class VendorCore:
                     try:
                         app_id = portal.add_app_id(team_id, identifier, names[directory])
                     except Exception as exc:
-                        raise StepError(
-                            "portal",
-                            f"注册 App ID {identifier} 失败：{_redact_text(str(exc))}",
-                        ) from exc
+                        text = str(exc)
+                        if "9401" not in text and "not available" not in text:
+                            raise StepError(
+                                "portal",
+                                f"注册 App ID {identifier} 失败：{_redact_text(text)}",
+                            ) from exc
+                        # 9401：先重查列表，已在本账号名下就复用
+                        # （列表滞后/并发注册）；不在则属别的 Team，
+                        # 非自定义身份换当前 Team 后缀重试一次。
+                        try:
+                            fresh = fetch_app_id_inventory(portal, team_id)
+                            for entry in fresh.app_ids:
+                                if getattr(entry, "identifier", ""):
+                                    by_identifier[
+                                        entry.identifier.lower()] = entry
+                        except Exception:
+                            pass
+                        app_id = by_identifier.get(identifier.lower())
+                        if app_id is None:
+                            if ctx.custom_bundle_id:
+                                raise StepError(
+                                    "portal",
+                                    f"Bundle ID {identifier} 已被别的"
+                                    " Team 占用（Apple 9401），换一个"
+                                    " Bundle ID 再签。",
+                                    retryable=False,
+                                ) from exc
+                            if directory == ctx.package.main.dir:
+                                new_identifier = _remap_to_team(
+                                    identifier, team_id)
+                                if new_identifier.lower() == \
+                                        identifier.lower():
+                                    new_identifier = mapped_bundle_id(
+                                        identifier + ".seal", team_id)
+                            else:
+                                # 扩展必须挂主 ID 之下：取末段
+                                # （去掉别的 Team 后缀）拼到主 ID
+                                tail = identifier.rsplit(".", 1)[-1]
+                                if _is_other_team_suffix(
+                                        identifier, team_id):
+                                    tail = identifier.rsplit(
+                                        ".", 2)[-2]
+                                new_identifier = (
+                                    ctx.main_id + "." + tail + "."
+                                    + team_id)
+                            ctx.event(
+                                "portal", "info",
+                                f"{identifier} 已被别的 Team 占用，"
+                                f"改用 {new_identifier}")
+                            identifier = new_identifier
+                            ids[directory] = identifier
+                            if directory == ctx.package.main.dir:
+                                ctx.main_id = identifier
+                                # 扩展身份同步挂到新主 ID 之下
+                                ids.update(mapped_ids(
+                                    ctx.package, team_id,
+                                    seal=ctx.is_seal,
+                                    main_id_override=identifier))
+                            app_id = by_identifier.get(identifier.lower())
+                            if app_id is None:
+                                try:
+                                    app_id = portal.add_app_id(
+                                        team_id, identifier,
+                                        names[directory])
+                                except Exception as exc2:
+                                    raise StepError(
+                                        "portal",
+                                        f"注册 App ID {identifier} "
+                                        f"失败：{_redact_text(str(exc2))}",
+                                    ) from exc2
                     by_identifier[identifier.lower()] = app_id
                 app_id_identifiers.append(identifier)
                 if not ctx.is_seal and directory == ctx.package.main.dir:

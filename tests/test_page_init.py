@@ -564,6 +564,15 @@ class PageInitTest(unittest.TestCase):
         ]:
             self.assertIn(marker, html)
 
+    def test_paired_never_reprompts_pairing(self):
+        # 已配对 pair 步只是验证已有配对，不许再弹「需要设备配对」
+        html = (ROOT / "seal_installer" / "page.html").read_text()
+        self.assertIn(
+            "if (pairedNow && !(pairing && pairing.code))", html)
+        self.assertIn(
+            'if (!pairedNow && state && state.phase === "running"',
+            html)
+
     def test_broken_snapshot_does_not_kill_page(self):
         out = self.run_page(BROKEN_SNAPSHOT)
         self.assertEqual(out["countPending"], "0")
