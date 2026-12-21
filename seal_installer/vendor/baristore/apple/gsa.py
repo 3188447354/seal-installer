@@ -138,16 +138,22 @@ class GrandSlam:
         self.anisette_lock = threading.Lock()
         self.info = a.info
         self.recent = None
-        try:
-            r = self.http.get(URL_BAG, headers=self.base_headers(False))
-            text = r.read()
-            if not r.ok:
-                raise http.HttpError("HTTP %d" % r.status)
-            bag = plistlib.loads(text)
-        except http.HttpError as e:
-            raise UrlBagFailed("gsa.apple.com: %s" % e) from e
-        except Exception as e:
-            raise UrlBagFailed("Apple's URL bag: %s" % e) from e
+        bag = None
+        for delay in (1, 3, None):
+            try:
+                r = self.http.get(URL_BAG, headers=self.base_headers(False))
+                text = r.read()
+                if not r.ok:
+                    raise http.HttpError("HTTP %d" % r.status)
+                bag = plistlib.loads(text)
+                break
+            except http.HttpError as e:
+                if delay is None:
+                    raise UrlBagFailed("gsa.apple.com: %s" % e) from e
+                log("gsa: url bag: %s; again in %d s" % (e, delay))
+                time.sleep(delay)
+            except Exception as e:
+                raise UrlBagFailed("Apple's URL bag: %s" % e) from e
         urls = bag.get("urls") if isinstance(bag, dict) else None
         if not isinstance(urls, dict):
             raise UrlBagFailed("Apple's URL bag has no urls")
@@ -182,6 +188,10 @@ class GrandSlam:
                 r = self.http.post(url, headers=headers, body=data)
                 text = r.read()
             except http.HttpError as e:
+                if delay is not None:
+                    log("gsa: %s; again in %d s" % (e, delay))
+                    time.sleep(delay)
+                    continue
                 raise RuntimeError(str(e)) from e
             if r.status == 429 and delay is not None:
                 log("gsa: 429 from Apple; asking again in %d s" % delay)

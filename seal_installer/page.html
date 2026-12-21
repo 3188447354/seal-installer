@@ -2142,8 +2142,6 @@
   <h2 class="drawer-title" id="drawer-title">应用操作</h2>
   <div class="drawer-head" id="drawer-head"></div>
   <div class="drawer-scroll" id="drawer-scroll">
-  <div id="drawer-body"></div>
-
   <section class="card pair-card hidden" id="pair-card">
     <h2>配对码</h2>
     <div class="pair-code" id="pair-code">------</div>
@@ -2159,6 +2157,7 @@
     <p class="muted" id="question-message"></p>
     <div id="question-body"></div>
   </section>
+  <div id="drawer-body"></div>
   </div>
 
   <div class="drawer-foot" id="drawer-foot"></div>
@@ -4418,8 +4417,38 @@ function fadeInCard(card) {
   }
 }
 
+let pairAlertSig = "";
 function renderPairing(pairing, state) {
   const card = $("pair-card");
+  const pairedNow = !!(state && accountOf(state).paired);
+  if (pairedNow && state && state.current_step !== "pair") {
+    if (lastPairCode) stopPip();
+    lastPairCode = "";
+    pairAlertSig = "";
+    fadeOutCard(card);
+    return;
+  }
+  /* 续签/签名中需要配对：弹窗明说，不藏抽屉底部让人下滑找 */
+  if (state && state.phase === "running" &&
+      state.current_step === "pair" &&
+      (state.mode === "refresh" || state.mode === "install")) {
+    const sig = (pairing && pairing.code) || "waiting";
+    if (sig !== pairAlertSig) {
+      pairAlertSig = sig;
+      showAlert({title: "需要设备配对",
+        message: "续签需要先配对这台 iPhone。" +
+          (pairing && pairing.code
+            ? "配对码 " + pairing.code + "：到设置 → 隐私与安全性 → 开发者模式，点 Pair with Seal Installer 输入。"
+            : "也可以到「我的 → 设备」页配对。"),
+        buttons: [
+          {label: "去设备页配对", onClick: () => {
+            closeDrawer(); setView("device"); }},
+          {label: "在这里配对", role: "default"}
+        ]});
+    }
+  } else if (!state || state.current_step !== "pair") {
+    pairAlertSig = "";
+  }
   if (!pairing || !pairing.code) {
     if (state && state.current_step === "pair" && state.phase === "running") {
       fadeInCard(card);

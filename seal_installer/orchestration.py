@@ -823,7 +823,8 @@ class VendorCore:
                 self._open_session(ctx, candidate)
                 ctx.vault.set(secret_store.PAIRING_RECORD, candidate.to_xml())
                 ctx.pairing_record = candidate
-                ctx.event("pair", "info", "导入成功。")
+                ctx.cancelled.clear()  # 已配对成功，不报已取消
+                ctx.event("pair", "info", "导入成功，已配对。")
                 return
             raw = ctx.vault.get(secret_store.PAIRING_RECORD)
             record = identity.PairingRecord.from_bytes(raw) if raw else None
@@ -864,6 +865,7 @@ class VendorCore:
 
             def on_event(kind, value):
                 if kind == "waiting":
+                    ctx.check_cancelled("pair")
                     ctx.event("pair", "progress", "等待配对…")
                 elif kind == "code":
                     code, attempt = value
@@ -888,6 +890,8 @@ class VendorCore:
             # flow.run 的明文写已被守卫拦截进保险库；再显式存一份确保一致。
             ctx.vault.set(secret_store.PAIRING_RECORD, record.to_xml())
             ctx.pairing_record = record
+            ctx.cancelled.clear()  # 系统已配对成功，旧取消不算数
+            ctx.event("pair", "info", "已配对，正在验证连接…")
             self._open_session(ctx, record)
 
     def _open_session(self, ctx: Context, record: Any) -> None:
@@ -895,6 +899,7 @@ class VendorCore:
         from .vendor.baristore.device import services
 
         def searching(pct):
+            ctx.check_cancelled("pair")
             ctx.event("pair", "progress", f"正在找设备的配对服务… {pct}%", pct)
 
         try:
@@ -1323,15 +1328,31 @@ class VendorCore:
         account = _account_from_json(session_data)
         if account is None:
             return False
-        try:
-            gs = gsa.GrandSlam(server, adv, claim)
-            self._inject_anisette_identity(ctx, gs)
-            if not account.token_fresh():
-                gsa.app_token(gs, account)
-        except Exception as exc:
-            _log("login: saved session unusable: %s" % _redact_text(str(exc)))
-            ctx.event("login", "info", "保存的登录已失效，重新登录")
-            return False
+        gs = None
+        for attempt in range(3):
+            ctx.check_cancelled("login")
+            try:
+                gs = gsa.GrandSlam(server, adv, claim)
+                self._inject_anisette_identity(ctx, gs)
+                if not account.token_fresh():
+                    gsa.app_token(gs, account)
+                break
+            except (gsa.SessionEnded, gsa.Refused) as exc:
+                _log("login: saved session ended: %s" % _redact_text(str(exc)))
+                ctx.event("login", "info", "保存的登录已失效，重新登录")
+                return False
+            except Exception as exc:
+                # TLS EOF/超时等网络失败不是登录失效：重试，仍失败
+                # 明确报网络，不清会话、不逼重新输密码。
+                _log("login: resume network: %s" % _redact_text(str(exc)))
+                if attempt == 2:
+                    raise StepError(
+                        "login",
+                        "网络连接 Apple 失败（登录没有失效），"
+                        "检查 Wi-Fi 后重试。",
+                    ) from exc
+                ctx.event("login", "progress", "网络不稳，正在重试连接 Apple…")
+                time.sleep(1 + attempt * 2)
         ctx.gs, ctx.account = gs, account
         ctx.email = account.email
         ctx.anisette_server = server
@@ -1544,7 +1565,9 @@ class VendorCore:
             ctx.event("download", "info", f"使用缓存的 Seal {ctx.release.version}（已校验哈希）")
             return
 
+        ctx.check_cancelled("download")
         manifest = self._fetch_manifest(ctx)
+        ctx.check_cancelled("download")
         ios_version = (
             ctx.config.ios_version or ctx.ios_version or _device_ios_version() or ""
         )
@@ -1658,6 +1681,7 @@ class VendorCore:
                 )
             else:
                 ctx.main_id = str(ctx.app_record.get("signed_id") or "")
+            ctx.check_cancelled("portal")
             try:
                 portal.ensure_device(team_id, ctx.udid, ctx.device_name)
             except Exception as exc:
@@ -1741,6 +1765,7 @@ class VendorCore:
             profiles: dict[str, tuple[bytes, ProfileInfo]] = {}
             app_id_identifiers: list[str] = []
             for directory in own_dirs:
+                ctx.check_cancelled("portal")
                 identifier = ids[directory]
                 app_id = by_identifier.get(identifier.lower())
                 if app_id is None:
@@ -2330,6 +2355,8 @@ class VendorCore:
 
             try:
                 services.install(ctx.session, str(ctx.signed_path), progress)
+            except CancelledError:
+                raise
             except Exception as exc:
                 raise StepError(
                     "install", _install_message(str(exc))

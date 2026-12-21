@@ -482,3 +482,35 @@ class SignCancelTest(unittest.TestCase):
         self.assertIn("out_path.unlink(missing_ok=True)", src)
         src2 = inspect.getsource(orchestration.VendorCore.install)
         self.assertIn('ctx.check_cancelled("install")', src2)
+
+
+class RefreshCancelPairNetworkTest(unittest.TestCase):
+    def test_cancel_checks_inside_steps(self):
+        import inspect
+        from seal_installer import orchestration
+        for name in ("pair", "_open_session", "portal", "download"):
+            src = inspect.getsource(getattr(orchestration.VendorCore, name))
+            self.assertIn("check_cancelled", src, name)
+        src = inspect.getsource(orchestration.VendorCore.install)
+        self.assertIn("except CancelledError", src)
+
+    def test_pair_success_clears_stale_cancel(self):
+        import inspect
+        from seal_installer import orchestration
+        src = inspect.getsource(orchestration.VendorCore.pair)
+        self.assertIn("ctx.cancelled.clear()", src)
+
+    def test_resume_network_not_session_ended(self):
+        import inspect
+        from seal_installer import orchestration
+        src = inspect.getsource(orchestration.VendorCore._resume_session)
+        self.assertIn("gsa.SessionEnded", src)
+        self.assertIn("登录没有失效", src)
+
+    def test_tls_eof_retry_and_portal_read_retries(self):
+        import inspect
+        from seal_installer.vendor.baristore import http
+        from seal_installer.vendor.baristore.apple import portal
+        self.assertIn("SSLEOFError", inspect.getsource(http.Client._send))
+        self.assertEqual(portal.RETRY_WAITS, (1, 3, 6))
+        self.assertIn("headers", inspect.getsource(portal.Portal.call))

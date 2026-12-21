@@ -331,10 +331,11 @@ class Client:
                     conn.putheader("Content-Length", str(len(body or b"")))
                 conn.endheaders(body)
                 raw = conn.getresponse()
-            except (http.client.RemoteDisconnected, BrokenPipeError, ConnectionResetError) as e:
+            except (http.client.RemoteDisconnected, BrokenPipeError,
+                    ConnectionResetError, ssl.SSLEOFError) as e:
                 conn.close()
-                if kept and attempt == 0:
-                    continue        # a kept connection the server closed: once more on a new one
+                if attempt == 0:
+                    continue        # TLS EOF/断连：新连接再试一次，别一次失败就报死
                 raise HttpError(cause(e)) from e
             except Exception as e:
                 conn.close()

@@ -126,7 +126,11 @@ def advertised(client, server):
     """What `server` advertises (/v3/client_info). Servers on Apple's Android
     library are refused: Apple turns down their token (-80046)."""
     try:
-        r = client.get(server + "/v3/client_info", timeout=30)
+        try:
+            r = client.get(server + "/v3/client_info", timeout=30)
+        except http.HttpError:
+            time.sleep(1)
+            r = client.get(server + "/v3/client_info", timeout=30)
         if not r.ok:
             raise http.HttpError("HTTP %d" % r.status)
         info = r.json()
@@ -293,6 +297,10 @@ class Anisette:
                 reply = r.json()
                 return reply if isinstance(reply, dict) else {}
             except http.HttpError as e:
+                if asked < 3:
+                    log("anisette: %s: %s; asking again" % (server, e))
+                    time.sleep(1)
+                    continue
                 raise RuntimeError("%s: %s" % (server, e)) from e
         raise RuntimeError("%s: no answer" % server)
 

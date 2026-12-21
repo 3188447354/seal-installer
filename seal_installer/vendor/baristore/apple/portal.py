@@ -20,7 +20,7 @@ FREE_APP_IDS = 10           # nominal free-team cap; the live quota is listAppId
 # (issue 29: a refresh from a Shortcut failed where the App IDs came slowly).
 READS = {"listTeams", "listDevices", "listAllDevelopmentCerts", "listAppIds", "listApplicationGroups",
          "downloadTeamProvisioningProfile"}
-RETRY_WAITS = (2, 5)
+RETRY_WAITS = (1, 3, 6)
 
 
 class PortalError(Exception):
@@ -214,6 +214,13 @@ class Portal:
                 r = self.gs.http.post(url, headers=self._headers(),
                                       body=plistlib.dumps(body, fmt=plistlib.FMT_XML))
                 text = r.read()
+            except PortalError as e:
+                # anisette 取头 TLS EOF 等网络失败：读请求重试，别误判会话失效
+                if waits:
+                    log("portal: %s headers: %s; again in %d s" % (endpoint, e, waits[0]))
+                    time.sleep(waits.pop(0))
+                    continue
+                raise
             except http.HttpError as e:
                 if waits:
                     log("portal: %s: %s; again in %d s" % (endpoint, e, waits[0]))

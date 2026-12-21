@@ -385,6 +385,10 @@ class GuideBridge:
                 elif event.status in ("info", "progress"):
                     if entry["status"] == "pending":
                         entry["status"] = "running"
+                    if event.step == "pair" and (
+                            "已配对" in event.message
+                            or "配对成功" in event.message):
+                        self._pairing = None  # 系统已配对，码立刻撤下
                 if event.message:
                     entry["message"] = redact_text(event.message)
                 if event.progress is not None:
