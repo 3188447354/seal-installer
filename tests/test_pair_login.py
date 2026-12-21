@@ -139,14 +139,17 @@ class PairingRouteTest(unittest.TestCase):
 
 
 class PairStepVerifyFirstTest(unittest.TestCase):
-    """已配对绝不重广播：有记录先验证，通了直接 done。
+    """自动配对步先验证、主动重新配对真广播，两条路分开。
 
-    回归：页面已配对时点配对发 force=True，旧代码见 force 就跳过
-    验证直接广播等配对（pair-verify 明明 ok 还等系统配对）。
+    回归一：安装/续签内部 pair 步已配对还广播等系统配对。
+    回归二：0.1.54 把主动点「重新配对」也改成先验证，验证通
+    直接 done，重新配对按钮等于没用。force_pair 只由重新配对
+    入口（及它的重试）发 true。
     """
 
-    def _run_pair(self, tmp, vault, open_session, force=True,
-                  forbid_broadcast=False):
+    def _run_pair(self, tmp, vault, open_session, force=False,
+                  forbid_broadcast=False, flow_error=None,
+                  callbacks=None):
         from seal_installer.vendor.baristore.device import session as sm
         from seal_installer.vendor.baristore.pairing import flow
 
@@ -156,6 +159,8 @@ class PairStepVerifyFirstTest(unittest.TestCase):
             if forbid_broadcast:
                 raise AssertionError("不该广播等配对")
             broadcasts.append(True)
+            if flow_error is not None:
+                raise flow_error
             return identity.PairingRecord.from_bytes(pairing_bytes())
 
         class Core(VendorCore):
@@ -167,7 +172,7 @@ class PairStepVerifyFirstTest(unittest.TestCase):
                 state_dir=Path(tmp), offline_doctor=True,
                 ios_version="27.0",
             ),
-            callbacks=Callbacks(),
+            callbacks=callbacks or Callbacks(),
             vault=vault,
             mode="pair",
             force_pair=force,
@@ -190,6 +195,40 @@ class PairStepVerifyFirstTest(unittest.TestCase):
             self.assertEqual(broadcasts, [])
             self.assertIsNotNone(ctx.pairing_record)
 
+    def test_explicit_repair_broadcasts_even_when_old_verifies(self):
+        # 主动点重新配对：旧配对明明能验证通也必须真广播，
+        # 成功后新记录替换旧记录；验证只验新记录一次。
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = FakeVault()
+            old = pairing_bytes()
+            vault.set(secret_store.PAIRING_RECORD, old)
+            attempts = []
+            ctx, broadcasts = self._run_pair(
+                tmp, vault,
+                lambda ctx, record: attempts.append(True),
+                force=True)
+            self.assertEqual(broadcasts, [True])
+            self.assertEqual(len(attempts), 1)
+            self.assertNotEqual(
+                vault.get(secret_store.PAIRING_RECORD), old)
+            self.assertIsNotNone(ctx.pairing_record)
+
+    def test_explicit_repair_failure_keeps_old_record(self):
+        # 重新配对广播失败/取消：旧配对原样保留，不两头落空。
+        from seal_installer.vendor.baristore.pairing import flow
+
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = FakeVault()
+            old = pairing_bytes()
+            vault.set(secret_store.PAIRING_RECORD, old)
+            with self.assertRaises(StepError):
+                self._run_pair(
+                    tmp, vault, lambda ctx, record: None,
+                    force=True,
+                    flow_error=flow.Failed("timeout"))
+            self.assertEqual(
+                vault.get(secret_store.PAIRING_RECORD), old)
+
     def test_stale_record_broadcasts_after_verify_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
             vault = FakeVault()
@@ -201,7 +240,9 @@ class PairStepVerifyFirstTest(unittest.TestCase):
                 if len(attempts) == 1:
                     raise StepError("pair", "设备不认这个配对")
 
-            ctx, broadcasts = self._run_pair(tmp, vault, open_session)
+            ctx, broadcasts = self._run_pair(
+                tmp, vault, open_session,
+                callbacks=Callbacks(ask_confirm=lambda t, m: True))
             self.assertEqual(broadcasts, [True])
             self.assertEqual(len(attempts), 2)
             self.assertIsNotNone(ctx.pairing_record)
@@ -614,6 +655,9 @@ class WebEntryTest(unittest.TestCase):
             # 检查按钮并入管理组，结果只显示一句
             "检查设备连接", "正在检查设备连接…", "check-detail",
             "重新配对", "重新导入配对文件", "导出配对文件",
+            # 主动重新配对发 force=true 真广播；开始配对不发
+            'startPairing(true)', 'startPairing(false)',
+            'action({action: "pair_only", force: lastPairForce})', 
             "16 * 1024 * 1024", "配对文件超过 16 MB。",
             # 导出弹窗只留保存与取消；全部弹窗统一液态玻璃原生 alert
             "保存到文件 App", "--glass-alert", "border-radius:26px",

@@ -2335,6 +2335,7 @@ let lastState = null;
 let lastQuestionId = "";
 let lastPairCode = "";
 let lastPairAttempt = 1;
+let lastPairForce = false;  // 上次配对意图：true=主动重新配对
 let pipTimer = null;
 let toastTimer = null;
 let suppressedTaskMode = "";
@@ -3756,10 +3757,11 @@ function buildDrawerSkeleton() {
         openTaskDrawer("check");
         action({action: "check_connection"});
       } else if (drawerKind === "pair") {
-        const paired = !!(lastState && accountOf(lastState).paired);
+        /* 重试沿用上次意图：重新配对的重试仍真广播，
+           开始配对的重试不冒充重新配对。 */
         openTaskDrawer("pair");
         startPip();
-        action({action: "pair_only", force: paired});
+        action({action: "pair_only", force: lastPairForce});
       }
     });
     foot.appendChild(nodes.retryButton);
@@ -4421,10 +4423,12 @@ let pairAlertSig = "";
 function renderPairing(pairing, state) {
   const card = $("pair-card");
   const pairedNow = !!(state && accountOf(state).paired);
-  /* 已配对（pair-verify/session open 已通）绝不再弹配对：
-     pair 步只是验证已有配对。只有真生成新配对码（重新配对）
-     时才显示配对卡。 */
-  if (pairedNow && !(pairing && pairing.code)) {
+  /* 已配对时自动 pair 步只是验证，绝不弹配对卡；只有主动
+     重新配对（lastPairForce 且配对任务运行中）或已生成新
+     配对码时才显示配对卡。 */
+  const explicitRepair = lastPairForce && state &&
+    state.mode === "pair" && state.phase === "running";
+  if (pairedNow && !(pairing && pairing.code) && !explicitRepair) {
     if (lastPairCode) stopPip();
     lastPairCode = "";
     pairAlertSig = "";
@@ -5901,8 +5905,10 @@ $("me-cert-row").addEventListener("click", () => {
   if (lastState) renderSignCert(lastState);
   setView("signcert");
 });
-function startPairing() {
-  const paired = !!(lastState && accountOf(lastState).paired);
+function startPairing(force) {
+  /* force=true 只来自「重新配对」按钮：真广播重新配对。
+     「开始设备配对」force=false：已有记录先验证不广播。 */
+  lastPairForce = force === true;
   openTaskDrawer("pair");
   /* 点配对的手势内直接开画中画小窗：系统要求用户手势，
      配对码还没出来先开窗，码到后小窗自动更新。
@@ -5910,10 +5916,10 @@ function startPairing() {
   fadeInCard($("pair-card"));
   drawPipCanvas("------", 1);
   startPip();
-  action({action: "pair_only", force: paired});
+  action({action: "pair_only", force: lastPairForce});
 }
-$("pair-button").addEventListener("click", startPairing);
-$("repair-button").addEventListener("click", startPairing);
+$("pair-button").addEventListener("click", () => startPairing(false));
+$("repair-button").addEventListener("click", () => startPairing(true));
 $("device-info").addEventListener("click", () => {
   const account = accountOf(lastState);
   const device = (lastState && lastState.device) || {};
@@ -6060,6 +6066,7 @@ $("import-pairing-input").addEventListener("change", async (event) => {
     errorAlert("无法导入配对文件", "配对文件超过 16 MB。");
     return;
   }
+  lastPairForce = false;
   toast("正在导入…");
   try {
     const response = await fetch("/api/import-pairing", {

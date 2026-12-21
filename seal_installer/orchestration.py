@@ -137,9 +137,11 @@ class Context:
     vault: Any
     mode: str = "install"  # install / refresh / pair / login / check
     cancelled: threading.Event = field(default_factory=threading.Event)
-    # 独立入口：force_pair 是用户点了配对入口（已配对时页面发 true），
-    # 只免「需要重新配对」确认，不跳过已有配对验证——验证通直接
-    # done 不广播，设备不认才广播。force_login 跳过已存会话。
+    # force_pair 只表示用户主动点了「重新配对」（或它的重试）：
+    # 跳过已有配对验证、真广播重新配对，失败保留旧记录。
+    # 自动配对步（安装/续签内部、开始设备配对）force_pair=False，
+    # 已有记录先验证，通了直接 done 不广播。
+    # force_login 跳过已存会话。
     # preset_* 是添加账号页表单预填，密码只在内存里过一手。
     force_pair: bool = False
     force_login: bool = False
@@ -849,11 +851,11 @@ class VendorCore:
                 ctx.event("pair", "info", "配对记录不可读，重新配对")
                 ctx.vault.delete(secret_store.PAIRING_RECORD)
                 raw = None
-            if record is not None:
-                # 已有配对记录一律先验证：验证通直接 done，绝不广播
-                # 等配对。force_pair 只是用户点了配对入口，不代表旧
-                # 配对失效；只有设备明确不认（验证失败）才走广播，
+            if record is not None and not ctx.force_pair:
+                # 自动配对步：已有记录先验证，验证通直接 done，
+                # 绝不广播等配对。只有设备明确不认才走广播，
                 # 其他失败（路由/连接/开发者模式）如实报错不广播。
+                # 主动重新配对（force_pair）不进这里，直接广播。
                 try:
                     self._open_session(ctx, record)
                     ctx.pairing_record = record
@@ -862,7 +864,7 @@ class VendorCore:
                 except StepError as exc:
                     if "设备不认" not in exc.message and "not paired" not in exc.message:
                         raise
-                    if not ctx.force_pair and not ctx.callbacks.ask_confirm(
+                    if not ctx.callbacks.ask_confirm(
                         "重新配对",
                         "需要重新配对。继续吗？",
                     ):
@@ -901,11 +903,16 @@ class VendorCore:
                 elif kind == "paired":
                     ctx.event("pair", "progress", "配对成功，正在验证…")
 
-            # 走到广播只有三种：没记录、记录不可读、设备不认旧记录。
-            # 旧记录都已失效，广播失败不恢复，免得页面假已配对。
+            # 走到广播：没记录、记录不可读、设备不认旧记录，
+            # 或用户主动重新配对。主动重新配对时旧记录还有效，
+            # 广播失败/取消必须恢复旧记录，不让用户两头落空；
+            # 其余情况旧记录已失效，不恢复，免得页面假已配对。
+            old_raw = raw if ctx.force_pair and record is not None else None
             try:
                 record = flow.run(on_event, ctx.cancelled)
             except flow.Failed as exc:
+                if old_raw:
+                    ctx.vault.set(secret_store.PAIRING_RECORD, old_raw)
                 if ctx.cancelled.is_set():
                     raise CancelledError("pair")
                 raise StepError("pair", _pair_message(str(exc))) from exc
