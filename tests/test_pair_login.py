@@ -796,6 +796,72 @@ class AnnouncerVisibilityTest(unittest.TestCase):
         self.assertTrue(way.reopened)
         self.assertEqual(way.sent, 2)
 
+    def test_flow_announces_only_proven_ways_no_5353_bind(self):
+        # 绑 5353 的 SO_REUSEPORT socket 会抢 mDNSResponder 的包，
+        # 广播发了系统也看不到；只走已验证三路。
+        from seal_installer.vendor.baristore.pairing import flow, ways
+        src = Path(flow.__file__).read_text()
+        self.assertIn("ways.DEFAULT", src)
+        self.assertNotIn("tuple(ways.WAYS)", src)
+        for wid in ways.DEFAULT:
+            self.assertNotIn("src_port", ways.WAYS[wid][1], wid)
+        self.assertIn("_local_network_probe()", src)
+
+    def test_send_exception_does_not_kill_announcer(self):
+        from seal_installer.vendor.baristore.pairing import announcer, mdns
+        ann = announcer.Announcer("/tmp", "Seal Installer")
+        ann.ann = mdns.Announcement(
+            "_remotepairing-pairable-host._tcp.local", "ID",
+            "seal-x.local", ["192.168.1.2"], 50000,
+            [("name", "Seal Installer")])
+
+        class ExplodingWay:
+            id = "uni-wifi"
+            failed = 0
+            sent = 0
+
+            def send(self, packet):
+                raise AttributeError("NoneType has no sendto")
+
+            def close(self):
+                pass
+
+            def open(self):
+                raise OSError("cannot reopen")
+
+        ann.ways = [ExplodingWay()]
+        ann._send(120)  # 不抛，广播线程活着
+
+    def test_packet_bytes_and_authtag(self):
+        # 逐字节：header/PTR/SRV/TXT/A、cache-flush、authTag。
+        from seal_installer.vendor.baristore.pairing import identity, mdns
+        from seal_installer.vendor.baristore.pairing.siphash import siphash24
+        self.assertEqual(siphash24(bytes(range(16)), bytes(range(15))),
+                         0xA129CA6149BE45E5)
+        ident = identity.HostIdentity(
+            bytes(range(32)),
+            "123E4567-E89B-12D3-A456-426614174000", bytes(range(16)))
+        ann = mdns.Announcement(
+            "_remotepairing-pairable-host._tcp.local", ident.identifier,
+            "seal-123e4567.local", ["192.168.1.127"], 50000,
+            ident.txt("Seal Installer"))
+        flags, questions, records = mdns.parse(ann.packet(120))
+        self.assertEqual(flags, 0x8400)
+        self.assertEqual(questions, [])
+        self.assertEqual([r[2] for r in records], [12, 33, 16, 1])
+        self.assertEqual([r[3] for r in records],
+                         [0x0001, 0x8001, 0x8001, 0x8001])
+        self.assertTrue(all(r[4] == 120 for r in records))
+        txt = records[2][5]
+        for key in (b"name=Seal Installer", b"identifier=123E4567",
+                    b"authTag=", b"model=Mac17,7", b"flags=1",
+                    b"ver=26", b"minVer=17"):
+            self.assertIn(key, txt)
+
+    def test_pip_waiting_sentinel_not_drawn_as_code(self):
+        page = Path("seal_installer/page.html").read_text()
+        self.assertIn('code !== "waiting"', page)
+
     def test_pip_opens_before_play_without_await(self):
         page = Path("seal_installer/page.html").read_text()
         start = page.index("function startPip() {")

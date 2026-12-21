@@ -4322,7 +4322,7 @@ function drawPipCanvas(code, attempt) {
   ctx.fillText("Seal 配对码", canvas.width / 2, 84);
   ctx.fillStyle = "#ffffff";
   ctx.font = "700 120px -apple-system, sans-serif";
-  ctx.fillText(code || "------", canvas.width / 2, 224);
+  ctx.fillText(code && code !== "waiting" ? code : "------", canvas.width / 2, 224);
   ctx.fillStyle = "#cfe3ff";
   ctx.font = "28px -apple-system, sans-serif";
   ctx.fillText("设置 → 隐私与安全性 → 开发者模式", canvas.width / 2, 292);

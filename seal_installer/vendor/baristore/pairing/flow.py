@@ -12,7 +12,7 @@ import time
 
 from .. import ashell, state
 from ..log import line as log
-from . import announcer, identity, ways
+from . import announcer, identity, mdns, netinfo, ways
 
 DISPLAY_NAME = "Seal Installer"
 TRIES = 3
@@ -61,7 +61,13 @@ def run(on_event, cancelled=None):
         elif st in ("paired", "failed", "stopped"):
             done.set()
 
-    ann = announcer.Announcer(state.home(), DISPLAY_NAME, tuple(ways.WAYS), on_state=on_state,
+    # 只走已验证三路（uni-wifi/bc-subnet/uni6）。全 11 路含两个绑
+    # 5353 的 SO_REUSEPORT socket：它们与 mDNSResponder 同端口，
+    # 发往 5353 的单播/广播可能被内核投给我们的 drain socket
+    # 而不是 mDNSResponder，广播发了系统也看不到。原版后来也
+    # 只留这三路。
+    _local_network_probe()
+    ann = announcer.Announcer(state.home(), DISPLAY_NAME, ways.DEFAULT, on_state=on_state,
                               on_log=lambda line: log("pair: %s" % line))
     if not ann.start():
         raise Failed(_why(ann.error))
@@ -86,6 +92,29 @@ def run(on_event, cancelled=None):
         raise Failed(_why(ann.error) if ann.error else "pairing stopped")
     finally:
         ann.stop()
+
+
+def _local_network_probe():
+    """配对前在前台发一个 mDNS 问题到本机 Wi-Fi 地址：iOS 只在
+    a-Shell 在前台时弹本地网络权限询问；权限被拒/重置时广播包
+    会被静默丢弃，系统里永远没有配对选项。原版在首次配对前
+    发此探针，抽取时漏了。"""
+    try:
+        wifi = netinfo.discover()["wifi"]
+        if not wifi:
+            return
+        import socket
+        import struct
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            s.sendto(mdns.header(0, flags=0, questions=1)
+                     + mdns.name(announcer.SERVICE)
+                     + struct.pack(">HH", mdns.PTR, 1),
+                     (wifi["addr"], mdns.PORT))
+        finally:
+            s.close()
+    except Exception as e:
+        log("pair: local network probe: %s" % e)
 
 
 def _why(error):

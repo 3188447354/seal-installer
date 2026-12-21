@@ -142,9 +142,14 @@ class Announcer:
     def _send(self, ttl):
         packet = self.ann.packet(ttl)
         for w in self.ways:
-            err = w.send(packet)
+            # 单路任何异常都不能杀死广播线程：线程死了页面还显示
+            # 等待配对、系统里永远没有选项，且日志无声。
+            try:
+                err = w.send(packet)
+            except Exception as e:
+                err = ways.err_text(e) if isinstance(e, OSError) else str(e)
             if err:
-                if w.failed == 1:
+                if w.failed <= 1:
                     self.log("way %s: %s" % (w.id, err))
                 # a-Shell 被挂起后 socket 全 EPIPE，不重开就永远发不出去，
                 # 系统设置里再也看不到配对选项。关掉重开再发一次。
@@ -153,7 +158,7 @@ class Announcer:
                         w.close()
                         w.open()
                         w.send(packet)
-                    except (OSError, ValueError):
+                    except Exception:
                         pass
 
     def _loop(self):
@@ -164,6 +169,13 @@ class Announcer:
                 if now >= due:
                     self._send(self.ttl)
                     due = now + (1.0 if now - self.started < FAST_FOR else self.interval)
+                    # 每 15 秒记发送计数：下次日志能分清没发出去
+                    # 还是发了系统不收。
+                    if now - getattr(self, "_sent_logged", 0) >= 15:
+                        self._sent_logged = now
+                        self.log("announced sent %s" % ", ".join(
+                            "%s=%d/%d" % (w.id, w.sent, w.failed)
+                            for w in self.ways))
                 for w in self.ways:
                     w.drain()
                 if not select.select([self.listener], [], [], 0.2)[0]:
@@ -278,7 +290,9 @@ class Announcer:
         a = mdns.Announcement(r["service"], r["instance"], r["host"], r["addresses"], r["port"],
                               [tuple(kv) for kv in r["txt"]])
         net = ways.Net(self.info or netinfo.discover())
-        for wid in dict.fromkeys(r.get("ways", []) + list(ways.WAYS)):
+        # goodbye 只走三路：绑 5353 的 socket 会抢 mDNSResponder
+        # 的包（见 flow.py），sweep 时也不能开。
+        for wid in ways.DEFAULT:
             w = ways.Way(net, wid)
             try:
                 w.open()

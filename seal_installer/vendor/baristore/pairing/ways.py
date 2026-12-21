@@ -123,6 +123,10 @@ class Way:
     def send(self, data):
         """To every destination; the first error (text) or None."""
         first = None
+        if self.sock is None:
+            self.failed += 1
+            self.last_error = "socket closed"
+            return self.last_error
         for dest in self.dests:
             try:
                 if self.spec.get("connect"):
