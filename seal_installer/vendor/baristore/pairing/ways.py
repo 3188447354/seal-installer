@@ -46,9 +46,17 @@ WAYS = {
     "uni6-global": ("unicast to each of the Wi-Fi interface's other IPv6 addresses", dict(family=6, dest="v6-global")),
 }
 
-# What Seal announces through: one name, three independent paths, so
-# one that a network refuses does not matter.
-DEFAULT = ("uni-wifi", "bc-subnet", "uni6")
+# What Seal announces through: every way except the two bound to
+# 5353. Those share mDNSResponder's port under SO_REUSEPORT, so a
+# datagram for 5353 can be delivered to our drain socket instead of
+# mDNSResponder. The rest all go: an unbound socket's egress follows
+# the routing table, which a VPN can steer off the Wi-Fi interface
+# entirely, while the srcbound/boundif ways force the packet out of
+# the Wi-Fi interface. Cutting this to three unbound ways left
+# Settings listing nothing on a phone where the full set had paired.
+DEFAULT = ("uni-wifi", "uni-wifi-srcbound", "uni-wifi-connect",
+           "bc-subnet", "bc-subnet-srcbound", "bc-subnet-connect",
+           "bc-subnet-boundif", "uni6", "uni6-global")
 
 
 def err_text(e):

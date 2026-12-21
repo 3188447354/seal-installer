@@ -4288,7 +4288,7 @@ function renderDrawer(state) {
       ? (drawerKind === "pair"
         ? (state && state.pairing && state.pairing.code
           ? "配对码 " + state.pairing.code +
-            "：去设置 → 隐私与安全性 → 开发者模式，点 Pair with Seal Installer 输入。"
+            "：去设置 → 隐私与安全性 → 开发者模式，点 Pair with Seal Installer 开头的选项输入。"
           : (step.message || "正在准备配对…"))
         : "请保持页面打开，不要锁屏或切换 App。")
       : done ? ""
@@ -4512,7 +4512,7 @@ function renderPairing(pairing, state) {
       showAlert({title: "需要设备配对",
         message: "续签需要先配对这台 iPhone。" +
           (pairing && pairing.code
-            ? "配对码 " + pairing.code + "：到设置 → 隐私与安全性 → 开发者模式，点 Pair with Seal Installer 输入。"
+            ? "配对码 " + pairing.code + "：到设置 → 隐私与安全性 → 开发者模式，点 Pair with Seal Installer 开头的选项输入。"
             : "也可以到「我的 → 设备」页配对。"),
         buttons: [
           {label: "去设备页配对", onClick: () => {
@@ -4538,7 +4538,7 @@ function renderPairing(pairing, state) {
   if (!pairing || !pairing.code) {
     setText($("pair-code"), "------");
     setText($("pair-hint"),
-      "正在准备配对码…随后去设置 → 隐私与安全性 → 开发者模式，点 Pair with Seal Installer。");
+      "正在准备配对码…随后去设置 → 隐私与安全性 → 开发者模式，点 Pair with Seal Installer 开头的选项。");
     if (lastPairCode !== "waiting") {
       lastPairCode = "waiting";
       drawPipCanvas("------", 1);

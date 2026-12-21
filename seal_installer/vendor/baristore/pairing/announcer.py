@@ -133,8 +133,9 @@ class Announcer:
                                      self.identity.txt(self.name))
         self._remember()
         self.started = time.time()
-        self.log("announcing “%s” on port %d through %s; A %s, TTL %d s" % (
-            self.name, port, ", ".join(w.id for w in self.ways), net.ip, self.ttl))
+        self.log("announcing “%s” id %s on port %d through %s; A %s, TTL %d s" % (
+            self.name, self.identity.identifier[:8], port,
+            ", ".join(w.id for w in self.ways), net.ip, self.ttl))
         self._set("announcing")
         # 配对码提前生成并立刻发出：不等系统连接/M1，页面与
         # 画中画先显示，用户去设置里照着输；系统连进来用同
@@ -306,8 +307,8 @@ class Announcer:
         a = mdns.Announcement(r["service"], r["instance"], r["host"], r["addresses"], r["port"],
                               [tuple(kv) for kv in r["txt"]])
         net = ways.Net(self.info or netinfo.discover())
-        # goodbye 只走三路：绑 5353 的 socket 会抢 mDNSResponder
-        # 的包（见 flow.py），sweep 时也不能开。
+        # goodbye 走 ways.DEFAULT：绑 5353 的 socket 会抢
+        # mDNSResponder 的包（见 flow.py），sweep 时也不能开。
         for wid in ways.DEFAULT:
             w = ways.Way(net, wid)
             try:

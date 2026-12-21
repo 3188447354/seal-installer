@@ -15,6 +15,14 @@ from ..log import line as log
 from . import announcer, identity, mdns, netinfo, ways
 
 DISPLAY_NAME = "Seal Installer"
+
+
+def fresh_display_name():
+    """每次配对一个带随机后缀的新名字。系统配对列表里已有旧身份
+    （Seal/旧 Seal Installer）时，恒定名可能被系统归入已配对、
+    不在「其他设备」列出；新 identifier 配新名字，系统必列新
+    选项。"""
+    return "%s %04X" % (DISPLAY_NAME, int.from_bytes(os.urandom(2), "big"))
 TRIES = announcer.MAX_TRIES
 WAIT_FOR_DEVICE = 10 * 60
 # The first sends happen with a-Shell in front (the tap on Pair), where iOS
@@ -43,15 +51,16 @@ class Failed(Exception):
 
 def run(on_event, cancelled=None):
     """Pairs; the PairingRecord. `on_event(kind, value)`:
-    ("waiting", (code, attempt)), ("connected", (code, attempt)),
+    ("waiting", (code, attempt, name)), ("connected", (code, attempt)),
     ("code", (code, attempt)), ("wrong", tries_left), ("paired", name).
     `cancelled` (an Event): the page's Cancel, within a second."""
     done = threading.Event()
     seen = {"wrong": 0}
+    name = fresh_display_name()
 
     def on_state(st, text):
         if st == "announcing":
-            on_event("waiting", (ann.code, ann.tries))
+            on_event("waiting", (ann.code, ann.tries, name))
         elif st == "connected":
             on_event("connected", (ann.code, ann.tries))
         elif st == "code":
@@ -64,13 +73,13 @@ def run(on_event, cancelled=None):
         elif st in ("paired", "failed", "stopped"):
             done.set()
 
-    # 只走已验证三路（uni-wifi/bc-subnet/uni6）。全 11 路含两个绑
-    # 5353 的 SO_REUSEPORT socket：它们与 mDNSResponder 同端口，
-    # 发往 5353 的单播/广播可能被内核投给我们的 drain socket
-    # 而不是 mDNSResponder，广播发了系统也看不到。原版后来也
-    # 只留这三路。
+    # 走除绑 5353 两路外的全部路（ways.DEFAULT）：绑 5353 的
+    # SO_REUSEPORT socket 与 mDNSResponder 同端口会抢包；其余
+    # 路含绑 Wi-Fi 接口的 srcbound/boundif，VPN 路由把未绑
+    # socket 送出别的接口时它们仍从 Wi-Fi 发。砍到三路后真机
+    # 系统仍不列选项，全路广播是真机验证过的形态。
     _local_network_probe()
-    ann = announcer.Announcer(state.home(), DISPLAY_NAME, ways.DEFAULT, on_state=on_state,
+    ann = announcer.Announcer(state.home(), name, ways.DEFAULT, on_state=on_state,
                               on_log=lambda line: log("pair: %s" % line))
     if not ann.start():
         raise Failed(_why(ann.error))

@@ -798,13 +798,23 @@ class AnnouncerVisibilityTest(unittest.TestCase):
 
     def test_flow_announces_only_proven_ways_no_5353_bind(self):
         # 绑 5353 的 SO_REUSEPORT socket 会抢 mDNSResponder 的包，
-        # 广播发了系统也看不到；只走已验证三路。
+        # 广播发了系统也看不到，这两路不用；其余路全走：真机验证
+        # 过的是全路广播，砍到三路后系统仍不列选项，未绑接口的
+        # socket 在 VPN 路由下可能不走 Wi-Fi 接口，srcbound/
+        # boundif 强制从 Wi-Fi 接口发，不能丢。
         from seal_installer.vendor.baristore.pairing import flow, ways
         src = Path(flow.__file__).read_text()
         self.assertIn("ways.DEFAULT", src)
         self.assertNotIn("tuple(ways.WAYS)", src)
         for wid in ways.DEFAULT:
             self.assertNotIn("src_port", ways.WAYS[wid][1], wid)
+        self.assertEqual(
+            set(ways.DEFAULT),
+            {wid for wid, (_, spec) in ways.WAYS.items()
+             if "src_port" not in spec})
+        for wid in ("uni-wifi-srcbound", "bc-subnet-srcbound",
+                    "bc-subnet-boundif", "uni6-global"):
+            self.assertIn(wid, ways.DEFAULT)
         self.assertIn("_local_network_probe()", src)
 
     def test_send_exception_does_not_kill_announcer(self):
@@ -973,6 +983,56 @@ class PairingCodeEarlyTest(unittest.TestCase):
         self.assertIn("state.pairing && state.pairing.code", page)
         self.assertIn("step.message", page)
         self.assertIn("pair_force", page)
+
+
+class FreshPairingIdentityTest(unittest.TestCase):
+    """有配对码但开发者模式没有 Pair with Seal Installer：系统已
+    配对列表里已有旧身份，重新配对必须全新 identifier+名称，
+    系统才会在「其他设备」列出，不归入已配对。"""
+
+    def test_each_announcer_start_generates_fresh_identity(self):
+        from seal_installer.vendor.baristore.pairing import announcer
+        net = {"wifi": {"addr": "127.0.0.1",
+                        "broadcast": "127.255.255.255",
+                        "iface": "en0", "ifindex": 1},
+               "v6": None, "inet6s": []}
+        seen = []
+        for _ in range(2):
+            ann = announcer.Announcer(
+                tempfile.mkdtemp(), "Seal Installer",
+                way_ids=("uni-wifi",), net_info=net)
+            try:
+                self.assertTrue(ann.start())
+                seen.append((ann.identity.identifier,
+                             ann.identity.alt_irk,
+                             ann.identity.seed,
+                             dict(ann.ann.txt)["identifier"],
+                             dict(ann.ann.txt)["authTag"],
+                             ann.ann.instance, ann.ann.host))
+            finally:
+                ann.stop()
+        # identifier/alt_irk/种子/authTag/实例名/主机名全不同：
+        # 系统按 identifier+authTag 认已配对主机，任一复用都可能
+        # 被归入已配对、不列其他设备。
+        for i in range(len(seen[0])):
+            self.assertNotEqual(seen[0][i], seen[1][i], i)
+
+    def test_display_name_fresh_suffix_each_run(self):
+        from seal_installer.vendor.baristore.pairing import flow
+        names = {flow.fresh_display_name() for _ in range(20)}
+        self.assertGreater(len(names), 1)
+        for name in names:
+            self.assertTrue(name.startswith("Seal Installer "), name)
+            self.assertNotEqual(name, "Seal Installer")
+        src = Path(flow.__file__).read_text()
+        # 广播用的就是带后缀的新名，不是恒定名
+        self.assertIn("fresh_display_name()", src)
+        self.assertNotIn("Announcer(state.home(), DISPLAY_NAME", src)
+
+    def test_page_copy_matches_suffixed_name(self):
+        page = Path("seal_installer/page.html").read_text()
+        # 名字带随机后缀，页面文案不能写死完整名对不上系统列表
+        self.assertIn("Pair with Seal Installer 开头", page)
 
 
 if __name__ == "__main__":

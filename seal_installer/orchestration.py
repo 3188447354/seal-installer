@@ -886,16 +886,17 @@ class VendorCore:
                 "pair",
                 "info",
                 "配对码马上显示在下方和画中画小窗。去设置 → 隐私与安全性 → "
-                "开发者模式，点「Pair with Seal Installer」，输入锁屏密码和配对码。",
+                "开发者模式，点「Pair with Seal Installer」开头的选项，"
+                "输入锁屏密码和配对码。",
             )
 
             def on_event(kind, value):
                 if kind == "waiting":
                     ctx.check_cancelled("pair")
-                    code, attempt = value
+                    code, attempt, name = value
                     if code:
                         ctx.callbacks.show_pairing_code(str(code), int(attempt))
-                    ctx.event("pair", "progress", "等待配对…去设置点 Pair with Seal Installer")
+                    ctx.event("pair", "progress", f"等待配对…去设置点 Pair with {name}")
                 elif kind == "connected":
                     code, attempt = value
                     if code:
@@ -906,7 +907,7 @@ class VendorCore:
                     ctx.callbacks.show_pairing_code(str(code), int(attempt))
                 elif kind == "wrong":
                     ctx.event(
-                        "pair", "progress", f"配对码不对，还剩 {value} 次机会，新配对码已显示，重新点 Pair with Seal Installer"
+                        "pair", "progress", f"配对码不对，还剩 {value} 次机会，新配对码已显示，重新点 Pair with Seal Installer 开头的选项"
                     )
                 elif kind == "paired":
                     ctx.event("pair", "progress", "配对成功，正在验证…")
