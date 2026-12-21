@@ -1,4 +1,4 @@
-"""签名提速：步骤砍简、续签只更新描述文件、扩展共享主描述文件。"""
+"""签名提速：步骤砍简、续签快路嵌回重装、扩展共享主描述文件。"""
 
 from __future__ import annotations
 
@@ -42,11 +42,16 @@ class StepTrimTest(unittest.TestCase):
         self.assertEqual(MODE_STEPS["pair"], ("pair",))
         self.assertEqual(MODE_STEPS["check"], ("doctor",))
 
-    def test_profile_only_refresh_is_pair_login_portal(self):
+    def test_fast_refresh_still_signs_and_installs(self):
+        # misagent 单装描述文件不改变已装应用内嵌描述文件，
+        # 桌面有效期不变（MJ 实测）：续签必须签+装嵌回才生效。
         with tempfile.TemporaryDirectory() as tmp:
             core, events = FakeCore(profile_only=True), []
             result = make_installer(tmp, core, events).run("refresh")
-            self.assertEqual(core.calls, ["pair", "login", "portal"])
+            self.assertEqual(
+                core.calls,
+                ["pair", "login", "portal", "sign", "install",
+                 "handoff"])
             self.assertTrue(result.profile_only)
 
 
@@ -86,11 +91,13 @@ class ExtensionShareTest(unittest.TestCase):
             f"{TEAM}.com.mjorb.seal.{TEAM}")
 
 
-class RefreshProfileOnlyTest(unittest.TestCase):
-    """续签快路：只下载新描述文件装上，不查 Team/设备/证书/App ID 列表，
-    不读安装包。"""
+class RefreshEmbeddedProfileTest(unittest.TestCase):
+    """续签快路：门户只取新描述文件（不查 Team/设备/证书/App ID
+    列表），但必须把新描述文件嵌回包重签重装——misagent 单装
+    描述文件只进系统库，不改变已装应用内嵌描述文件，桌面应用
+    有效期不变（0.1.65 MJ 实测回读通过仍没更新）。"""
 
-    def _ctx(self, tmp, *, portal_app_id="42"):
+    def _ctx(self, tmp, *, portal_app_id="42", with_package=True):
         key, cert_der = make_cert()
         vault = FakeVault()
         registry = AccountRegistry(vault)
@@ -109,6 +116,7 @@ class RefreshProfileOnlyTest(unittest.TestCase):
                 "team_id": TEAM, "cert_serial": "1234",
                 "signing_email": "a@example.com",
                 "portal_app_id": portal_app_id,
+                "expires": 1750000000,
             })
         ctx.gs = object()
         ctx.account = object()
@@ -116,7 +124,9 @@ class RefreshProfileOnlyTest(unittest.TestCase):
         ctx.udid = "udid"
         ctx.email = "a@example.com"
         ctx.accounts = registry
-        ctx.preset_ipa_path = Path(tmp) / "gone.ipa"  # 包不在也不影响
+        ctx.preset_ipa_path = (
+            make_detailed_ipa(Path(tmp) / "demo.ipa")
+            if with_package else Path(tmp) / "gone.ipa")
         return ctx, cert_der
 
     def _profile_bytes(self, cert_der, expires):
@@ -134,14 +144,18 @@ class RefreshProfileOnlyTest(unittest.TestCase):
             "UUID": "profile-uuid",
         })
 
-    def _run(self, ctx, cert_der, *, profile_error=None,
-             device_profiles=None, ignore_same_uuid=False,
-             install_noop=False, direct=False):
+    def _run(self, ctx, cert_der, *, direct=False):
+        import zipfile
+
+        from seal_installer import seal_package
         from seal_installer.vendor.baristore.apple import portal as portal_mod
         from seal_installer.vendor.baristore.device import services
 
         calls = []
         profile_bytes = self._profile_bytes
+        new_profile = profile_bytes(
+            cert_der, datetime.datetime(
+                2027, 1, 1, tzinfo=datetime.timezone.utc))
 
         class FakePortal:
             def __init__(self, gs, account):
@@ -175,37 +189,18 @@ class RefreshProfileOnlyTest(unittest.TestCase):
 
             def profile(self, team, app):
                 calls.append(("profile", app.id, app.identifier))
-                if profile_error:
-                    raise profile_error
-                return profile_bytes(
-                    cert_der, datetime.datetime(
-                        2027, 1, 1, tzinfo=datetime.timezone.utc))
+                return new_profile
 
         core = VendorCore()
         core._guard = lambda c: contextmanager(lambda: (yield))()
-        installed_profiles = []
-        device = list(device_profiles or [])
-        removed = []
+        misagent = []
+        installed_ipa = {}
 
-        def fake_install(session, profile):
-            installed_profiles.append(profile)
-            if install_noop:
-                return
-            uuid = plistlib.loads(profile).get("UUID")
-            if ignore_same_uuid and any(
-                    plistlib.loads(p).get("UUID") == uuid
-                    for p in device):
-                return  # 设备静默不收同 UUID 的新描述文件
-            device[:] = [
-                p for p in device
-                if plistlib.loads(p).get("UUID") != uuid]
-            device.append(profile)
-
-        def fake_remove(session, uuid):
-            removed.append(uuid)
-            device[:] = [
-                p for p in device
-                if plistlib.loads(p).get("UUID") != uuid]
+        def fake_install(session, path, progress):
+            with zipfile.ZipFile(path) as z:
+                installed_ipa.update(
+                    {name: z.read(name) for name in z.namelist()
+                     if name.endswith("embedded.mobileprovision")})
 
         outcome = None
         with mock.patch.object(portal_mod, "Portal", FakePortal), \
@@ -215,88 +210,75 @@ class RefreshProfileOnlyTest(unittest.TestCase):
                         "CFBundleIdentifier":
                             f"com.example.demo.{TEAM}"}]), \
                 mock.patch.object(
-                    services, "install_profile", fake_install), \
+                    services, "install_profile",
+                    lambda s, p: misagent.append(p), create=True), \
+                mock.patch.object(services, "install", fake_install), \
                 mock.patch.object(
-                    services, "installed_profiles",
-                    lambda session: list(device), create=True), \
-                mock.patch.object(
-                    services, "remove_profile", fake_remove,
-                    create=True):
+                    seal_package, "certificate_chain",
+                    return_value=[]):
             if direct:
                 ctx.team = SimpleNamespace(
                     id=TEAM, name="Team", free=True)
                 ctx.cert = core._local_certificate(ctx)
                 ctx.main_id = f"com.example.demo.{TEAM}"
-                outcome = core._try_profile_refresh(
+                outcome = core._try_fast_refresh(
                     ctx, FakePortal(None, None))
             else:
                 core.portal(ctx)
-        ctx._device_profiles = device
-        ctx._removed_profiles = removed
-        return calls, installed_profiles, outcome
+                core.sign(ctx)
+                core.install(ctx)
+        ctx._misagent_profiles = misagent
+        ctx._installed_profiles = installed_ipa
+        ctx._new_profile = new_profile
+        return calls, outcome
 
-    def test_refresh_only_downloads_and_installs_profile(self):
+    def test_refresh_embeds_new_profile_and_reinstalls(self):
         with tempfile.TemporaryDirectory() as tmp:
             ctx, cert_der = self._ctx(tmp)
-            calls, installed, _ = self._run(ctx, cert_der)
-            self.assertTrue(ctx.profile_refreshed)
-            self.assertEqual(len(installed), 1)
-            # 只取描述文件：不查 Team/设备/证书/App ID 列表、不注册
+            calls, _ = self._run(ctx, cert_der)
+            self.assertTrue(ctx.fast_refresh)
+            # 门户只取描述文件：不查 Team/设备/证书/App ID 列表
             self.assertEqual(
                 calls,
                 [("profile", "42", f"com.example.demo.{TEAM}")])
-            self.assertIsNone(ctx.package)
+            # 不走 misagent 单装：新描述文件嵌进主应用与全部扩展
+            self.assertEqual(ctx._misagent_profiles, [])
+            self.assertEqual(
+                set(ctx._installed_profiles), {
+                    "Payload/Demo.app/embedded.mobileprovision",
+                    "Payload/Demo.app/PlugIns/Widget.appex/"
+                    "embedded.mobileprovision",
+                    "Payload/Demo.app/Extensions/Share.appex/"
+                    "embedded.mobileprovision",
+                })
+            for embedded in ctx._installed_profiles.values():
+                self.assertEqual(embedded, ctx._new_profile)
+            expected = int(datetime.datetime(
+                2027, 1, 1, tzinfo=datetime.timezone.utc).timestamp())
+            self.assertEqual(ctx.expires, expected)
 
     def test_refresh_without_cached_portal_id_lists_once(self):
         with tempfile.TemporaryDirectory() as tmp:
             ctx, cert_der = self._ctx(tmp, portal_app_id="")
-            calls, installed, _ = self._run(ctx, cert_der)
-            self.assertTrue(ctx.profile_refreshed)
+            calls, _ = self._run(ctx, cert_der)
+            self.assertTrue(ctx.fast_refresh)
             self.assertEqual(ctx.portal_app_id, "42")
             self.assertIn("app_id_inventory", calls)
             self.assertNotIn("teams", calls)
             self.assertNotIn("certificates", calls)
             self.assertNotIn("ensure_device", calls)
+            self.assertTrue(ctx._installed_profiles)
 
-    def test_refresh_verifies_new_profile_on_device(self):
-        # 设备上已有同 UUID 旧描述文件且静默不收新装的：
-        # 必须回读发现、删旧重装、再回读确认新到期才报成功，
-        # 有效期同步进登记（列表显示靠它）。
+    def test_refresh_without_package_cannot_embed(self):
+        # 包不在就嵌不回新描述文件：快路不成立，绝不 misagent
+        # 单装冒充续签成功。
         with tempfile.TemporaryDirectory() as tmp:
-            ctx, cert_der = self._ctx(tmp)
-            old = self._profile_bytes(
-                cert_der, datetime.datetime(
-                    2026, 6, 1, tzinfo=datetime.timezone.utc))
-            calls, installed, outcome = self._run(
-                ctx, cert_der, device_profiles=[old],
-                ignore_same_uuid=True, direct=True)
-            self.assertTrue(outcome)
-            self.assertTrue(ctx.profile_refreshed)
-            self.assertEqual(ctx._removed_profiles, ["profile-uuid"])
-            on_device = [
-                plistlib.loads(p) for p in ctx._device_profiles]
-            self.assertEqual(len(on_device), 1)
-            self.assertEqual(
-                on_device[0]["ExpirationDate"],
-                datetime.datetime(2027, 1, 1))
-            expected = int(datetime.datetime(
-                2027, 1, 1, tzinfo=datetime.timezone.utc).timestamp())
-            self.assertEqual(ctx.expires, expected)
-            self.assertEqual(ctx.app_record.get("expires"), expected)
-
-    def test_refresh_not_success_when_device_keeps_old_profile(self):
-        # 装完回读不到新描述文件：不许报续签成功，
-        # 返回 False 走完整重装兜底。
-        with tempfile.TemporaryDirectory() as tmp:
-            ctx, cert_der = self._ctx(tmp)
-            old = self._profile_bytes(
-                cert_der, datetime.datetime(
-                    2026, 6, 1, tzinfo=datetime.timezone.utc))
-            calls, installed, outcome = self._run(
-                ctx, cert_der, device_profiles=[old],
-                install_noop=True, direct=True)
+            ctx, cert_der = self._ctx(tmp, with_package=False)
+            calls, outcome = self._run(ctx, cert_der, direct=True)
             self.assertFalse(outcome)
-            self.assertFalse(ctx.profile_refreshed)
+            self.assertFalse(ctx.fast_refresh)
+            self.assertEqual(ctx._misagent_profiles, [])
+            self.assertEqual(calls, [])
 
 
 class InstallPortalTrimTest(unittest.TestCase):

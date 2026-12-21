@@ -1,6 +1,6 @@
 """Lockdown-style services reached through RSD ("*.shim.remote"): u32 BE
 length + XML plist, opened with the RSDCheckin exchange. On top: AFC,
-installation_proxy, house_arrest, misagent, heartbeat and lockdown GetValue."""
+installation_proxy, house_arrest, heartbeat and lockdown GetValue."""
 
 import os
 import plistlib
@@ -14,7 +14,6 @@ LOCKDOWN = ("com.apple.mobile.lockdown.remote.trusted", "com.apple.mobile.lockdo
 AFC = ("com.apple.afc.shim.remote",)
 INSTALL = ("com.apple.mobile.installation_proxy.shim.remote",)
 HOUSE_ARREST = ("com.apple.mobile.house_arrest.shim.remote",)
-MISAGENT = ("com.apple.misagent.shim.remote",)
 HEARTBEAT = ("com.apple.mobile.heartbeat.shim.remote",)
 
 
@@ -267,53 +266,6 @@ def uninstall(session, bundle_id):
                 return
     finally:
         s.close()
-
-
-def install_profile(session, profile):
-    """Installs a provisioning profile (misagent, as idevice's MIT client and
-    AltServer/SideStore's refresh use it): an installed app signed with a
-    certificate the profile lists runs until the new profile expires."""
-    s = ServiceConn.open(session, MISAGENT)
-    try:
-        reply = s.request({"MessageType": "Install", "Profile": profile, "ProfileType": "Provisioning"})
-    finally:
-        s.close()
-    status = reply.get("Status")
-    if status != 0:
-        raise ServiceError("the device refused the profile (status %r)" % (status,))
-
-
-def installed_profiles(session):
-    """Raw provisioning profiles the device actually holds (misagent
-    CopyAll, as idevice's MIT client; older stacks answer Copy)."""
-    for message in ("CopyAll", "Copy"):
-        s = ServiceConn.open(session, MISAGENT)
-        try:
-            reply = s.request({"MessageType": message,
-                               "ProfileType": "Provisioning"})
-        finally:
-            s.close()
-        payload = reply.get("Payload")
-        if isinstance(payload, list):
-            return [bytes(p) for p in payload
-                    if isinstance(p, (bytes, bytearray))]
-    raise ServiceError("the device did not list its profiles")
-
-
-def remove_profile(session, profile_id):
-    """Removes a provisioning profile by UUID (misagent Remove)."""
-    s = ServiceConn.open(session, MISAGENT)
-    try:
-        reply = s.request({"MessageType": "Remove",
-                           "ProfileID": str(profile_id),
-                           "ProfileType": "Provisioning"})
-    finally:
-        s.close()
-    status = reply.get("Status")
-    if status != 0:
-        raise ServiceError(
-            "the device refused to remove the profile (status %r)"
-            % (status,))
 
 
 def installed_apps(session):

@@ -2565,7 +2565,7 @@ class AppService:
         record.icon_path = self.registry.icon_path(record)  # type: ignore[attr-defined]
         path = self.registry.ipa_path(record)
         if path is None:
-            # 已安装但包被删：续签走描述文件刷新捷径仍可试。
+            # 已安装但包被删：仍进续签，编排层明确报重新上传。
             if mode == "refresh" and record.installed:
                 record.ipa_path = None  # type: ignore[attr-defined]
                 return record

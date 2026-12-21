@@ -235,7 +235,7 @@ def _run_installer(mode: str, use_page: bool | None = None) -> int:
                 pass
     if result.profile_only:
         until = time.strftime("%Y-%m-%d", time.localtime(result.expires))
-        print(f"\nSeal 描述文件已刷新，可用到 {until}。")
+        print(f"\nSeal 已续签，可用到 {until}。")
     else:
         until = (
             time.strftime("%Y-%m-%d", time.localtime(result.expires))

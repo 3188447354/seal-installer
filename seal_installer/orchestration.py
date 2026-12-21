@@ -1,5 +1,6 @@
 """安装编排层：pair → login → portal → sign → install →
-handoff → open 的状态机。续签只更新描述文件时 portal 步即收尾。
+handoff → open 的状态机。续签快路门户只取新描述文件，
+嵌回包重签重装才生效（misagent 单装不改内嵌描述文件）。
 
 编排层是 Seal 自有代码，只调用 vendor 下层协议核心（配对/设备通道/
 Apple 登录门户/IPA 签名）。秘密只进加密保险库或内存：vendor 核心
@@ -194,8 +195,8 @@ class Context:
     profiles: dict[str, tuple[bytes, ProfileInfo]] = field(default_factory=dict)
     app_id_identifiers: list[str] = field(default_factory=list)
     portal_app_id: str = ""  # 主应用门户 App ID 记录 id（appIdId）
-    profile_refreshed: bool = False
-    profile_expires: int = 0
+    # 续签快路：门户只取新描述文件，sign/install 照常嵌回重装
+    fast_refresh: bool = False
     # sign / install
     signed_path: Path | None = None
     main_id: str = ""
@@ -250,7 +251,7 @@ class InstallResult:
 MODE_STEPS: dict[str, tuple[str, ...]] = {
     # 签名/续签不跑 doctor：配对步的 Wi-Fi+回环硬门槛已把关，
     # doctor 的重复探测只拖时间；准备安装包并入 portal 步，
-    # 续签只更新描述文件时不读包。续签不自动打开应用。
+    # 续签不自动打开应用。
     "install": STEP_IDS,
     "refresh": ("pair", "login", "portal", "sign", "install", "handoff"),
     "pair": ("pair",),
@@ -417,21 +418,14 @@ class Installer:
         try:
             for step_id in MODE_STEPS[mode]:
                 ctx.check_cancelled(step_id)
-                if ctx.profile_refreshed and step_id in (
-                    "sign",
-                    "install",
-                    "handoff",
-                ):
-                    ctx.event(step_id, "skipped", "描述文件已刷新，无需重新签名安装")
-                    continue
                 if not ctx.is_seal and step_id in ("handoff", "open"):
                     ctx.event(step_id, "skipped", "上传的应用不需要交接")
                     continue
                 if ctx.download_skipped and step_id == "sign":
                     raise StepError(
                         "sign",
-                        "没有可用的安装包且描述文件刷新未成功，"
-                        "请重新上传安装包后完整重装。",
+                        "没有可用的安装包，嵌不回新描述文件，"
+                        "请重新上传安装包后再续签。",
                         retryable=False,
                     )
                 ctx.event(step_id, "start")
@@ -461,8 +455,8 @@ class Installer:
                 mode=mode,
                 main_id=ctx.main_id or str(ctx.record.get("main_id") or ""),
                 version=version,
-                expires=ctx.expires or ctx.profile_expires,
-                profile_only=ctx.profile_refreshed,
+                expires=ctx.expires,
+                profile_only=mode == "refresh",
                 app_id=ctx.app_id,
                 app_name=ctx.app_name,
                 team_id=str(getattr(ctx.team, "id", "") or ctx.record.get("team_id") or ""),
@@ -1749,8 +1743,8 @@ class VendorCore:
 
     def _prepare_package(self, ctx: Context) -> None:
         """准备安装包（原 download 步并入门户步）：上传包直接校验，
-        Seal 包拉清单下载。续签只更新描述文件时不调用。"""
-        if ctx.package is not None:
+        Seal 包拉清单下载。"""
+        if ctx.package is not None or ctx.download_skipped:
             return
         if not ctx.is_seal:
             if ctx.preset_ipa_path is None or not ctx.preset_ipa_path.exists():
@@ -1758,7 +1752,7 @@ class VendorCore:
                     ctx.download_skipped = True
                     ctx.event(
                         "portal", "info",
-                        "安装包不在了，先尝试只刷新描述文件",
+                        "安装包不在了，嵌不回新描述文件",
                     )
                     return
                 raise StepError(
@@ -1785,7 +1779,7 @@ class VendorCore:
                 ctx.event(
                     "portal",
                     "info",
-                    "发布清单未配置且无缓存安装包，先尝试只刷新描述文件",
+                    "发布清单未配置且无缓存安装包，嵌不回新描述文件",
                 )
                 return
             ctx.release, ctx.ipa_path = cached
@@ -1970,19 +1964,20 @@ class VendorCore:
 
         with self._guard(ctx):
             portal = portal_mod.Portal(ctx.gs, ctx.account)
-            # 续签只更新描述文件：登记齐全时不查 Team/设备/证书/
-            # App ID 列表、不读安装包，只下载新描述文件装上。
+            # 续签快路：登记齐全时不查 Team/设备/证书/App ID
+            # 列表，门户只取新描述文件；sign/install 照常把新
+            # 描述文件嵌回包重装，桌面有效期才真更新。
             if ctx.mode == "refresh":
                 team = self._saved_team(ctx)
                 cert = self._local_certificate(ctx)
                 if team is not None and cert is not None:
                     ctx.team, ctx.cert = team, cert
                     ctx.main_id = self._main_id(ctx, team.id)
-                    if self._try_profile_refresh(ctx, portal):
+                    if self._try_fast_refresh(ctx, portal):
                         return
                     ctx.event(
                         "portal", "info",
-                        "只更新描述文件不成功，改为完整重装")
+                        "续签快路不成功，改为完整重装")
             ctx.team = self._select_team(ctx, portal)
             team_id = ctx.team.id
             ctx.main_id = self._main_id(ctx, team_id)
@@ -1991,8 +1986,9 @@ class VendorCore:
             if ctx.package is None:
                 raise StepError(
                     "portal",
-                    "描述文件刷新不成功，且没有安装包可完整重装。"
-                    + ("配置发布清单后运行 seal install。" if ctx.is_seal else "请重新上传安装包。"),
+                    "续签必须把新描述文件嵌回安装包重装才生效，"
+                    "但没有安装包。"
+                    + ("配置发布清单后运行 seal install。" if ctx.is_seal else "请重新上传安装包后再续签。"),
                     retryable=False,
                 )
             saved_id = str(
@@ -2595,53 +2591,21 @@ class VendorCore:
             )
         portal.revoke(team_id, serials[labels.index(pick)])
 
-    def _profile_on_device(self, ctx: Context, services: Any,
-                           info: Any) -> bool:
-        """回读设备实际持有的描述文件：同 UUID 且到期不早于
-        新描述文件、应用标识对得上，才算真装上生效。
-        misagent 回 Status 0 不等于桌面应用有效期已更新。"""
-        from .vendor.baristore.sign import bundle as bundle_mod
+    def _try_fast_refresh(self, ctx: Context, portal: Any) -> bool:
+        """续签快路：同证书同身份时门户只取新描述文件，sign 步
+        把它嵌回主应用与全部扩展重签、install 步重装，桌面
+        有效期才真更新。
 
-        for wait in (0, 0.5, 1):
-            if wait:
-                time.sleep(wait)
-            ctx.check_cancelled("portal")
-            try:
-                held = services.installed_profiles(ctx.session)
-            except Exception as exc:
-                _log("portal: cannot read device profiles: %s"
-                     % _redact_text(str(exc)))
-                return False
-            for raw in held:
-                try:
-                    plist = bundle_mod.profile_plist(raw)
-                except Exception:
-                    continue
-                if info.uuid and str(plist.get("UUID") or "") != info.uuid:
-                    continue
-                entitlements = plist.get("Entitlements") or {}
-                if entitlements.get("application-identifier") != \
-                        f"{ctx.team.id}.{ctx.main_id}":
-                    continue
-                expires = plist.get("ExpirationDate")
-                stamp = 0
-                if isinstance(expires, datetime):
-                    # plist 日期是 UTC；naive 时按 UTC 算，
-                    # 与 validate_profile 的 _unix 同口径。
-                    if expires.tzinfo is None:
-                        expires = expires.replace(tzinfo=timezone.utc)
-                    stamp = int(expires.timestamp())
-                if stamp >= info.expires:
-                    return True
-        return False
+        不能只用 misagent 把新描述文件装进系统库：那不改变已装
+        应用内嵌的 embedded.mobileprovision，桌面应用有效期
+        纹丝不动（0.1.65 MJ 实测：回读系统库已是新到期，桌面
+        仍没更新）。嵌回也不能免重签：embedded.mobileprovision
+        被 CodeResources 哈希封进签名，换文件必须重签。
 
-    def _try_profile_refresh(self, ctx: Context, portal: Any) -> bool:
-        """续签只更新描述文件：同证书同身份时下载新描述文件装上
-        即收尾（misagent），不重签名、不重装、不读安装包。
-
-        门户 App ID 用登记的 portal_app_id 直取，不查 App ID
-        列表；登记缺失时查一次列表并记下，下次直取。任何一步
-        不成立返回 False，调用方走完整重装兜底。"""
+        省的是门户往返：不查 Team/设备/证书/App ID 列表（登记
+        缺 portal_app_id 时查一次并记下），扩展共享主描述文件
+        不占名额。任何一步不成立返回 False，调用方走完整重装
+        兜底。"""
         from types import SimpleNamespace
 
         from .vendor.baristore.device import services
@@ -2672,6 +2636,11 @@ class VendorCore:
         if not any(a.get("CFBundleIdentifier") == ctx.main_id
                    for a in installed):
             return False
+        # 没包就嵌不回新描述文件，快路不成立（完整路径会给出
+        # 重新上传的明确报错，绝不 misagent 单装冒充成功）。
+        self._prepare_package(ctx)
+        if ctx.package is None:
+            return False
         if not portal_app_id:
             try:
                 inventory = fetch_app_id_inventory(portal, ctx.team.id)
@@ -2686,7 +2655,7 @@ class VendorCore:
             portal_app_id = str(getattr(app_id, "id", "") or "")
             if not portal_app_id:
                 return False
-        ctx.portal_app_id = portal_app_id
+        ctx.check_cancelled("portal")
         app_ref = SimpleNamespace(
             id=portal_app_id, identifier=ctx.main_id)
         try:
@@ -2699,46 +2668,34 @@ class VendorCore:
                 cert_serial=ctx.cert.serial,
                 udid=ctx.udid,
             )
-            if (
-                ctx.memory_limit == "on"
-                and MEMORY_LIMIT_ENTITLEMENT not in info.entitlements
-            ):
-                # 已装应用带内存 entitlement、新 profile 没授权会
-                # 打不开；退回完整重装去门户重新请求 capability。
-                return False
-            services.install_profile(ctx.session, profile)
-            if not self._profile_on_device(ctx, services, info):
-                # 设备静默不收同 UUID 的新描述文件时桌面应用
-                # 有效期纹丝不动（MJ 实测报成功没变化）：删掉
-                # 旧的再装一次，回读确认新到期才算续签成功。
-                _log("portal: device kept the old profile, "
-                     "removing it and reinstalling")
-                if info.uuid:
-                    services.remove_profile(ctx.session, info.uuid)
-                services.install_profile(ctx.session, profile)
-                if not self._profile_on_device(ctx, services, info):
-                    _log("portal: new profile not on device after "
-                         "reinstall, falling back to full reinstall")
-                    return False
+        except CancelledError:
+            raise
         except Exception as exc:
-            _log("portal: profile refresh failed: %s"
+            _log("portal: fast refresh profile failed: %s"
                  % _redact_text(str(exc)))
             return False
-        ctx.profile_refreshed = True
-        ctx.profile_expires = info.expires
+        if (
+            ctx.memory_limit == "on"
+            and MEMORY_LIMIT_ENTITLEMENT not in info.entitlements
+        ):
+            # 已装应用带内存 entitlement、新 profile 没授权会
+            # 打不开；退回完整重装去门户重新请求 capability。
+            return False
+        ctx.portal_app_id = portal_app_id
+        ctx.profiles = {ctx.package.main.dir: (profile, info)}
+        ctx.app_id_identifiers = [ctx.main_id]
         ctx.expires = info.expires
+        ctx.fast_refresh = True
         if ctx.is_seal:
-            ctx.record["expires"] = info.expires
             ctx.record["portal_app_id"] = portal_app_id
             self._save_record(ctx)
         else:
-            # 有效期同步进登记，结果回写列表靠它显示新到期。
-            ctx.app_record["expires"] = info.expires
             ctx.app_record["portal_app_id"] = portal_app_id
         ctx.event(
             "portal",
             "info",
-            f"描述文件已更新，{ctx.app_name} 可继续使用到 "
+            f"新描述文件已取到，嵌回 {ctx.app_name} 重装后"
+            "可继续使用到 "
             + time.strftime("%Y-%m-%d", time.localtime(info.expires)),
         )
         return True

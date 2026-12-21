@@ -70,8 +70,7 @@ class FakeCore:
         if step == self.fail_at:
             raise RuntimeError("boom user@example.com 00008110-001234567890ABCD")
         if step == "portal" and self.profile_only:
-            ctx.profile_refreshed = True
-            ctx.profile_expires = 1893456000
+            ctx.fast_refresh = True
             ctx.main_id = "com.mjorb.seal.ABC1234567"
         if step == "sign":
             ctx.main_id = "com.mjorb.seal.ABC1234567"
@@ -148,14 +147,19 @@ class OrchestrationTest(unittest.TestCase):
                 make_installer(tmp, core, events).run("install")
             self.assertEqual(core.calls, ["pair"])
 
-    def test_profile_only_refresh_skips_sign_install_handoff(self):
+    def test_fast_refresh_still_signs_installs_handoffs(self):
+        # misagent 单装描述文件不改内嵌描述文件、桌面有效期不变：
+        # 快路也必须 sign+install 嵌回重装才算续签成功。
         with tempfile.TemporaryDirectory() as tmp:
             core, events = FakeCore(profile_only=True), []
             result = make_installer(tmp, core, events).run("refresh")
-            self.assertEqual(core.calls, ["pair", "login", "portal"])
+            self.assertEqual(
+                core.calls,
+                ["pair", "login", "portal", "sign", "install",
+                 "handoff"])
             self.assertTrue(result.profile_only)
             skipped = [e.step for e in events if e.status == "skipped"]
-            self.assertEqual(skipped, ["sign", "install", "handoff"])
+            self.assertEqual(skipped, [])
 
     def test_install_without_manifest_config_stops_before_core(self):
         with tempfile.TemporaryDirectory() as tmp:

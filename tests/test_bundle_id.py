@@ -169,7 +169,7 @@ class PortalMainIDTest(unittest.TestCase):
             update_meta=lambda *a, **k: None)
         core._capture_anisette_identity = lambda c, gs: None
         core._save_session = lambda c: None
-        core._try_profile_refresh = lambda c, p: True
+        core._try_fast_refresh = lambda c, p: True
         core._saved_team = lambda c: SimpleNamespace(
             id="ABC1234567", name="Team", free=True)
         core._local_certificate = lambda c: SimpleNamespace(
