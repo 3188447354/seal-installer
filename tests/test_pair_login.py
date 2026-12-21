@@ -149,7 +149,7 @@ class PairStepVerifyFirstTest(unittest.TestCase):
 
     def _run_pair(self, tmp, vault, open_session, force=False,
                   forbid_broadcast=False, flow_error=None,
-                  callbacks=None):
+                  callbacks=None, mode="pair"):
         from seal_installer.vendor.baristore.device import session as sm
         from seal_installer.vendor.baristore.pairing import flow
 
@@ -174,7 +174,7 @@ class PairStepVerifyFirstTest(unittest.TestCase):
             ),
             callbacks=callbacks or Callbacks(),
             vault=vault,
-            mode="pair",
+            mode=mode,
             force_pair=force,
         )
         original_route, original_run = sm.route, flow.run
@@ -265,6 +265,78 @@ class PairStepVerifyFirstTest(unittest.TestCase):
                 tmp, FakeVault(), lambda ctx, record: None, force=False)
             self.assertEqual(broadcasts, [True])
             self.assertIsNotNone(ctx.pairing_record)
+
+    def test_refresh_rejected_record_only_prompts_never_repairs(self):
+        # 配对成功一次后续签永远不再要求配对：记录被设备明确
+        # 拒绝也只提示去设备页重新配对，不弹窗问、不广播、
+        # 不删记录（取消钮曾被提问卡堵死 10 分钟）。
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = FakeVault()
+            old = pairing_bytes()
+            vault.set(secret_store.PAIRING_RECORD, old)
+
+            def open_session(ctx, record):
+                raise StepError("pair", "设备不认这个配对")
+
+            def ask(t, m):
+                raise AssertionError("续签不许弹重新配对提问")
+
+            with self.assertRaisesRegex(StepError, "重新配对"):
+                self._run_pair(
+                    tmp, vault, open_session, mode="refresh",
+                    forbid_broadcast=True,
+                    callbacks=Callbacks(ask_confirm=ask))
+            self.assertEqual(
+                vault.get(secret_store.PAIRING_RECORD), old)
+
+    def test_refresh_without_record_only_prompts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(StepError, "先.*配对"):
+                self._run_pair(
+                    tmp, FakeVault(), lambda ctx, record: None,
+                    mode="refresh", forbid_broadcast=True)
+
+    def test_refresh_unreadable_record_only_prompts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = FakeVault()
+            vault.set(secret_store.PAIRING_RECORD, b"garbage")
+            with self.assertRaisesRegex(StepError, "重新配对|导入"):
+                self._run_pair(
+                    tmp, vault, lambda ctx, record: None,
+                    mode="refresh", forbid_broadcast=True)
+            self.assertEqual(
+                vault.get(secret_store.PAIRING_RECORD), b"garbage")
+
+    def test_cancel_during_session_open_stops_at_once(self):
+        # 找配对服务端口/握手最长几分钟：取消必须立刻生效，
+        # 不能等搜索跑完（取消按钮点了没反应的根因）。
+        from seal_installer.orchestration import CancelledError
+        from seal_installer.vendor.baristore.device import session as sm
+        from seal_installer.vendor.baristore.pairing import identity as ident
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx = Context(
+                config=InstallerConfig(state_dir=Path(tmp)),
+                callbacks=Callbacks(), vault=FakeVault(),
+                mode="refresh")
+            record = ident.PairingRecord.from_bytes(pairing_bytes())
+            original = sm.endpoint
+            sm.endpoint = lambda progress, wait: time.sleep(30)
+            try:
+                threading.Timer(0.2, ctx.cancelled.set).start()
+                started = time.monotonic()
+                with self.assertRaises(CancelledError):
+                    VendorCore()._open_session(ctx, record)
+                self.assertLess(time.monotonic() - started, 3)
+            finally:
+                sm.endpoint = original
+
+    def test_page_cancel_uses_server_running_state(self):
+        page = (Path(__file__).parent.parent
+                / "seal_installer" / "page.html").read_text(
+                    encoding="utf-8")
+        self.assertIn('lastState.phase === "running"', page)
+        self.assertIn("正在取消…", page)
 
 
 class PairingFileTest(unittest.TestCase):

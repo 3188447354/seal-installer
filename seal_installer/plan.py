@@ -18,7 +18,7 @@ class Step:
 
 
 INSTALL_STEPS: tuple[Step, ...] = (
-    Step("pair", "配对本机", "连接这台手机"),
+    Step("pair", "连接本机", "用已存配对记录连接这台手机"),
     Step("login", "登录 Apple ID", "密码只用来登录，不保存"),
     Step("portal", "准备证书", "证书与描述文件"),
     Step("sign", "签名", "用你的 Apple ID 给应用签名"),

@@ -842,13 +842,57 @@ class VendorCore:
 
     # -- pair ------------------------------------------------------------
 
+    @staticmethod
+    def _call_cancellable(ctx: Context, fn, timeout=None):
+        """在工作线程跑可能长时间阻塞的设备调用（找端口扫几分钟、
+        握手、死会话健康检查），主线程每 0.1 秒查取消：取消立刻
+        抛 CancelledError，不等调用返回——取消按钮点了没反应
+        就是卡在这些阻塞调用里。超时抛 TimeoutError；迟到的
+        会话对象由工作线程自行关闭，不泄漏。"""
+        box: dict[str, Any] = {}
+        done = threading.Event()
+
+        def work():
+            try:
+                box["value"] = fn()
+            except BaseException as exc:  # 原样带回主线程判定
+                box["error"] = exc
+            finally:
+                done.set()
+                if ctx.cancelled.is_set():
+                    late = box.get("value")
+                    close = getattr(late, "close", None)
+                    if callable(close):
+                        try:
+                            close()
+                        except Exception:
+                            pass
+
+        threading.Thread(
+            target=work, daemon=True, name="pair-call").start()
+        deadline = (
+            time.monotonic() + timeout if timeout is not None else None)
+        while not done.wait(0.1):
+            if ctx.cancelled.is_set():
+                raise CancelledError("pair")
+            if deadline is not None and time.monotonic() > deadline:
+                raise TimeoutError("设备调用超时")
+        if ctx.cancelled.is_set() and "error" not in box:
+            raise CancelledError("pair")
+        if "error" in box:
+            raise box["error"]
+        return box.get("value")
+
     def pair(self, ctx: Context) -> None:
         from .vendor.baristore.device import session as session_mod
         from .vendor.baristore.device import services
         from .vendor.baristore.pairing import flow, identity
 
         with self._guard(ctx):
-            route_error = session_mod.route()
+            ctx.check_cancelled("pair")
+            route_error = self._call_cancellable(
+                ctx, session_mod.route)
+            ctx.check_cancelled("pair")
             if route_error:
                 raise StepError("pair", _route_message(route_error))
             if not ctx.force_pair and not ctx.candidate_pairing:
@@ -857,7 +901,15 @@ class VendorCore:
                 if session is not None and time.monotonic() - float(
                         shared.get("at") or 0) < self._SHARED_TTL:
                     try:
-                        alive = services.developer_mode(session)
+                        # 死会话的健康检查可能无限挂：限时 5 秒，
+                        # 超时弃用共享会话走已存记录重连；取消
+                        # 立刻生效，不等检查返回。
+                        alive = self._call_cancellable(
+                            ctx,
+                            lambda: services.developer_mode(session),
+                            timeout=5)
+                    except CancelledError:
+                        raise
                     except Exception:
                         alive = None
                     if alive:
@@ -890,13 +942,29 @@ class VendorCore:
             raw = ctx.vault.get(secret_store.PAIRING_RECORD)
             record = identity.PairingRecord.from_bytes(raw) if raw else None
             if raw and record is None:
+                if ctx.mode == "refresh" and not ctx.force_pair:
+                    # 配对过就永远不再要求配对：续签里记录不可读
+                    # 只提示，不广播、不删记录，等用户去设备页处理。
+                    raise StepError(
+                        "pair",
+                        "已存的配对记录不可读。请到「我的 → 设备」"
+                        "重新配对或导入配对文件后，再续签。",
+                        retryable=False,
+                    )
                 ctx.event("pair", "info", "配对记录不可读，重新配对")
                 ctx.vault.delete(secret_store.PAIRING_RECORD)
                 raw = None
+            if record is None and not ctx.force_pair \
+                    and ctx.mode == "refresh":
+                raise StepError(
+                    "pair",
+                    "还没有配对记录。请先到「我的 → 设备」完成"
+                    "一次配对，之后续签不会再要求配对。",
+                    retryable=False,
+                )
             if record is not None and not ctx.force_pair:
-                # 自动配对步：已有记录先验证，验证通直接 done，
-                # 绝不广播等配对。只有设备明确不认才走广播，
-                # 其他失败（路由/连接/开发者模式）如实报错不广播。
+                # 配对成功一次后永远直接用已存记录：连接验证通
+                # 直接 done，绝不广播、绝不弹窗问重新配对。
                 # 主动重新配对（force_pair）不进这里，直接广播。
                 try:
                     self._open_session(ctx, record)
@@ -906,6 +974,17 @@ class VendorCore:
                 except StepError as exc:
                     if "设备不认" not in exc.message and "not paired" not in exc.message:
                         raise
+                    if ctx.mode == "refresh":
+                        # 记录真失效且设备明确拒绝：续签只提示，
+                        # 不提问（提问卡曾堵死取消钮）、不广播、
+                        # 不删记录。去设备页主动重新配对才广播。
+                        raise StepError(
+                            "pair",
+                            "设备已不认已存的配对记录。请到"
+                            "「我的 → 设备」点重新配对，配对成功"
+                            "后回来续签。",
+                            retryable=False,
+                        ) from exc
                     if not ctx.callbacks.ask_confirm(
                         "重新配对",
                         "需要重新配对。继续吗？",
@@ -982,9 +1061,15 @@ class VendorCore:
             ctx.check_cancelled("pair")
             ctx.event("pair", "progress", f"正在找设备的配对服务… {pct}%", pct)
 
-        try:
+        def open_it():
             where = session_mod.endpoint(searching, True)
-            session = session_mod.Session(record, where)
+            return session_mod.Session(record, where)
+
+        try:
+            # 找端口+握手全程可取消：取消立刻停，不等扫完。
+            session = self._call_cancellable(ctx, open_it)
+        except CancelledError:
+            raise
         except session_mod.NotPaired as exc:
             raise StepError(
                 "pair",
@@ -1004,7 +1089,15 @@ class VendorCore:
         if isinstance(version, str) and version:
             ctx.ios_version = version
         try:
-            dev_mode = services.developer_mode(session)
+            dev_mode = self._call_cancellable(
+                ctx, lambda: services.developer_mode(session),
+                timeout=5)
+        except CancelledError:
+            try:
+                session.close()
+            except Exception:
+                pass
+            raise
         except Exception:
             dev_mode = None
         if dev_mode is False:

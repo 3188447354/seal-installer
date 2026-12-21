@@ -3794,8 +3794,16 @@ function buildDrawerSkeleton() {
     nodes.footButton = el("button", "big outline", "取消");
     nodes.footButton.type = "button";
     nodes.footButton.addEventListener("click", () => {
-      if (nodes.footMode === "cancel") action({action: "cancel"});
-      else closeDrawer();
+      /* 按服务端运行状态判定，不只看本地 footMode：抽屉刚
+         打开时本地模式还是 close，点了只关抽屉、轮询又弹
+         回来，看起来取消按钮无法使用。运行中点取消立刻
+         给反馈，不等轮询。 */
+      const running = nodes.footMode === "cancel" ||
+        (lastState && lastState.phase === "running");
+      if (running) {
+        setText(nodes.footButton, "正在取消…");
+        action({action: "cancel"});
+      } else closeDrawer();
     });
     foot.appendChild(nodes.footButton);
   }
