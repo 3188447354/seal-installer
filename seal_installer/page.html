@@ -351,8 +351,12 @@
     font-family:ui-monospace,"SF Mono",Menlo,monospace; font-variant-numeric:tabular-nums;
     margin:10px 0 6px; color:var(--text);
   }
-  video.pip { width:100%; max-height:180px; border-radius:16px; background:#0a2a5e; margin-top:12px; }
-  canvas.pip-source { display:none; }
+  /* video/canvas 常渲染在抽屉外 2×2 小框：放进 display:none 或
+     会被隐藏的容器，WebKit 停帧、PiP 变黑、保活失效（上游
+     真机规则）。小窗本身才是给用户看的配对码。 */
+  .pip-fixed { position:fixed; left:0; bottom:0; width:2px; height:2px;
+    opacity:.02; overflow:hidden; pointer-events:none; z-index:0; }
+  .pip-fixed video, .pip-fixed canvas { width:2px; height:2px; display:block; }
 
   button.action {
     appearance:none; border:none; background:var(--card); color:var(--text);
@@ -2146,10 +2150,9 @@
     <h2>配对码</h2>
     <div class="pair-code" id="pair-code">------</div>
     <p class="muted" id="pair-hint">在系统配对窗口按提示输入此配对码，然后返回安装器。</p>
-    <video class="pip" id="pip-video" muted playsinline></video>
-    <canvas class="pip-source" id="pip-canvas" width="640" height="360"></canvas>
     <button class="action primary" id="pip-button" type="button">开启画中画</button>
     <p class="muted" id="pip-note"></p>
+    <p class="muted">开发者模式里一直没有 Pair with Seal Installer 开头的选项，先确认：设置 → 隐私与安全性 → 本地网络 → a-Shell 已打开（关着时广播会被系统静默丢弃）；Wi-Fi 已连接、回环 VPN 已连接。</p>
   </section>
 
   <section class="card hidden" id="question-card">
@@ -4370,12 +4373,46 @@ function ensurePipStream() {
   }
   video.muted = true;
 }
+let keepaliveAudio = null;
+function startKeepaliveAudio() {
+  /* 静音循环声保活：上游真机验证的是静音声+画中画一起才让
+     a-Shell 在设置页前台时不被挂起；只有画中画时 muted 视频
+     切后台被 WebKit 暂停、进程挂起，广播在系统提问开着时
+     根本没发，开发者模式里永远没有选项。a-Shell 有后台音频
+     模式，极低增益振荡听不见但算音频播放。手势内启动。 */
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return;
+    if (!keepaliveAudio) {
+      const ctx = new Ctx();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.frequency.value = 30;
+      gain.gain.value = 0.0005;
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      keepaliveAudio = ctx;
+    }
+    if (keepaliveAudio.state === "suspended") {
+      const resumed = keepaliveAudio.resume();
+      if (resumed && resumed.catch) resumed.catch(() => {});
+    }
+  } catch (e) {}
+}
+function stopKeepaliveAudio() {
+  if (keepaliveAudio) {
+    try { keepaliveAudio.close(); } catch (e) {}
+    keepaliveAudio = null;
+  }
+}
 function startPip() {
   /* 已验证顺序：手势内先开画中画、再 play，全程同步。
      先 play 会弹全屏播放器，异步后再开 PiP 会丢用户手势被拒，
      小窗开不了 → 切设置 a-Shell 被挂起 → 广播停发 → 系统里
      没有配对选项。 */
   const video = $("pip-video");
+  startKeepaliveAudio();
   ensurePipStream();
   drawPipCanvas(lastPairCode, lastPairAttempt);
   try {
@@ -4411,11 +4448,16 @@ function startPip() {
         const played = $("pip-video").play();
         if (played && played.catch) played.catch(() => {});
       }
+      if (keepaliveAudio && keepaliveAudio.state === "suspended") {
+        const resumed = keepaliveAudio.resume();
+        if (resumed && resumed.catch) resumed.catch(() => {});
+      }
     }, 700);
   }
 }
 
 function stopPip() {
+  stopKeepaliveAudio();
   if (pipTimer) { clearInterval(pipTimer); pipTimer = null; }
   const video = $("pip-video");
   if (document.pictureInPictureElement === video && document.exitPictureInPicture) {
@@ -6558,5 +6600,6 @@ try {
 bootstrapSession();
 setInterval(poll, 800);
 </script>
+<div class="pip-fixed" aria-hidden="true"><video id="pip-video" muted playsinline></video><canvas id="pip-canvas" width="640" height="360"></canvas></div>
 </body>
 </html>

@@ -1035,5 +1035,104 @@ class FreshPairingIdentityTest(unittest.TestCase):
         self.assertIn("Pair with Seal Installer 开头", page)
 
 
+class QueryResponderKeepaliveTest(unittest.TestCase):
+    """新身份名+9路广播仍无选项：突破口是应答系统提问本身
+    （mDNSResponder 对自己提问的响应必收）+ 静音音频保活
+    （上游真机验证的是静音循环声+PiP，只 PiP 会被暂停挂起，
+    广播在设置页提问开着时根本没发）。"""
+
+    def _ann(self):
+        from seal_installer.vendor.baristore.pairing import announcer, mdns
+        ann = announcer.Announcer("/tmp", "Seal Installer AB12")
+        ann.ann = mdns.Announcement(
+            "_remotepairing-pairable-host._tcp.local",
+            "123E4567-E89B-12D3-A456-426614174000",
+            "seal-123e4567.local", ["192.168.1.127"], 50000,
+            [("name", "Seal Installer AB12")])
+        ann.ways = []
+        return ann
+
+    def _query(self, qname, qtype=12, qclass=1, qid=0):
+        import struct
+        from seal_installer.vendor.baristore.pairing import mdns
+        return (mdns.header(0, flags=0, questions=1)[:0]
+                + struct.pack(">HHHHHH", qid, 0, 1, 0, 0, 0)
+                + mdns.name(qname) + struct.pack(">HH", qtype, qclass))
+
+    def test_settings_browse_question_gets_immediate_reply(self):
+        from seal_installer.vendor.baristore.pairing import mdns
+        ann = self._ann()
+        sent = []
+        ann._send = lambda ttl: sent.append(ttl)
+        replies = ann._answer_query(
+            self._query("_remotepairing-pairable-host._tcp.local"),
+            ("192.168.1.127", 5353))
+        self.assertEqual(sent, [120])  # 提问开着的当下全路再发
+        self.assertEqual(len(replies), 1)
+        dest, packet = replies[0]
+        self.assertEqual(dest, ("192.168.1.127", 5353))
+        flags, questions, records = mdns.parse(packet)
+        self.assertEqual(flags, 0x8400)
+        self.assertEqual([r[2] for r in records], [12, 33, 16, 1])
+
+    def test_legacy_unicast_query_echoes_id_and_question(self):
+        # 源端口非 5353 的 legacy 单播提问：响应须回同 id 并
+        # 带回问题，否则提问方不认。
+        import struct
+        from seal_installer.vendor.baristore.pairing import mdns
+        ann = self._ann()
+        ann._send = lambda ttl: None
+        replies = ann._answer_query(
+            self._query("_remotepairing-pairable-host._tcp.local",
+                        qid=0xBEEF),
+            ("192.168.1.127", 54321))
+        dest, packet = replies[0]
+        self.assertEqual(dest, ("192.168.1.127", 54321))
+        self.assertEqual(struct.unpack(">H", packet[:2])[0], 0xBEEF)
+        flags, questions, records = mdns.parse(packet)
+        self.assertEqual(len(questions), 1)
+        self.assertEqual(questions[0][0],
+                         "_remotepairing-pairable-host._tcp.local")
+
+    def test_unrelated_and_response_packets_ignored(self):
+        ann = self._ann()
+        sent = []
+        ann._send = lambda ttl: sent.append(ttl)
+        self.assertEqual(ann._answer_query(
+            self._query("_http._tcp.local"), ("192.168.1.9", 5353)), [])
+        self.assertEqual(ann._answer_query(
+            ann.ann.packet(120), ("192.168.1.9", 5353)), [])
+        self.assertEqual(ann._answer_query(b"junk", ("192.168.1.9", 5353)), [])
+        self.assertEqual(sent, [])
+
+    def test_query_sockets_join_multicast_group(self):
+        # 监听组播提问：绑组播地址+加组，不绑通配抢单播包。
+        src = Path("seal_installer/vendor/baristore/pairing/"
+                   "announcer.py").read_text()
+        self.assertIn("224.0.0.251", src)
+        self.assertIn("IP_ADD_MEMBERSHIP", src)
+        self.assertIn("ff02::fb", src)
+
+    def test_page_silent_audio_keepalive_and_rendered_video(self):
+        page = Path("seal_installer/page.html").read_text()
+        # 静音音频保活（上游真机验证形态），点配对手势内启动
+        self.assertIn("startKeepaliveAudio", page)
+        self.assertIn("AudioContext", page)
+        start = page.index("function startPip() {")
+        body = page[start:page.index("function stopPip() {")]
+        self.assertIn("startKeepaliveAudio();", body)
+        self.assertNotIn("await ", body)
+        # video/canvas 常渲染在抽屉外：display:none/隐藏容器里
+        # WebKit 停帧、PiP 变黑、保活失效（上游规则 5）
+        self.assertNotIn("canvas.pip-source { display:none; }", page)
+        self.assertIn('class="pip-fixed"', page)
+        pair_card = page[page.index('id="pair-card"'):]
+        pair_card = pair_card[:pair_card.index("</section>")]
+        self.assertNotIn('id="pip-video"', pair_card)
+        # 本地网络权限引导：权限被拒广播被静默丢弃，页面须明说
+        self.assertIn("本地网络", pair_card)
+        self.assertIn("a-Shell", pair_card)
+
+
 if __name__ == "__main__":
     unittest.main()

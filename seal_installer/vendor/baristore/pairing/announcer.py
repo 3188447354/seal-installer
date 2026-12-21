@@ -26,6 +26,7 @@ before it was a rule; PAIRING.md tells the whole story):
 
 import json
 import os
+import struct
 import random
 import select
 import socket
@@ -93,6 +94,10 @@ class Announcer:
         self.record = None
         self.error = ""
         self.ways = []
+        self.query_socks = []
+        self.questions_seen = 0
+        self._last_answer = 0.0
+        self.net = None
         self.listener = None
         self.ann = None
         self.stop_flag = threading.Event()
@@ -110,6 +115,7 @@ class Announcer:
         self.sweep()
         info = self.info or netinfo.discover()
         net = ways.Net(info)
+        self.net = net
         if not net.ip:
             self.error = "no Wi-Fi IPv4 address: join Wi-Fi"
             self._set("failed", self.error)
@@ -125,6 +131,7 @@ class Announcer:
             self.error = "no way to announce on this network"
             self._set("failed", self.error)
             return False
+        self.query_socks = self._open_query_sockets(net)
         self.identity = identity.HostIdentity.generate()
         self.listener = listen()
         port = self.listener.getsockname()[1]
@@ -170,6 +177,106 @@ class Announcer:
                     except Exception:
                         pass
 
+    # -- answering Settings' own question ----------------------------------
+    # mDNSResponder 只在自己的提问开着时收非组播响应；每秒盲发
+    # 是在赌提问窗口。组播提问能收到（上游 lab 实测 bind 5353
+    # 加组听到设备提问）：提问一到立刻全路再发+单播回提问方，
+    # 响应落在提问开着的当下，必被收进缓存列出。绑组播地址
+    # 只收组播，不绑通配抢发往本机 5353 的单播包。
+
+    def _open_query_sockets(self, net):
+        socks = []
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+            except (AttributeError, OSError):
+                pass
+            s.bind(("224.0.0.251", mdns.PORT))
+            iface = socket.inet_aton(net.ip) if net.ip else socket.inet_aton("0.0.0.0")
+            s.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP,
+                         socket.inet_aton("224.0.0.251") + iface)
+            s.setblocking(False)
+            socks.append(s)
+        except OSError as e:
+            self.log("query listener v4 not used: %s" % ways.err_text(e))
+            try:
+                s.close()
+            except Exception:
+                pass
+        if net.ifindex:
+            try:
+                s6 = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
+                s6.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                try:
+                    s6.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+                except (AttributeError, OSError):
+                    pass
+                s6.bind(("ff02::fb", mdns.PORT, 0, net.ifindex))
+                s6.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_JOIN_GROUP,
+                              socket.inet_pton(socket.AF_INET6, "ff02::fb")
+                              + struct.pack("I", net.ifindex))
+                s6.setblocking(False)
+                socks.append(s6)
+            except OSError as e:
+                self.log("query listener v6 not used: %s" % ways.err_text(e))
+                try:
+                    s6.close()
+                except Exception:
+                    pass
+        if socks:
+            self.log("listening for Settings' mDNS question on %d socket(s)"
+                     % len(socks))
+        return socks
+
+    def _answer_query(self, data, addr):
+        """[(dest, packet)] unicast replies; also re-announces
+        through every way at once. [] when not Settings asking
+        for pairable hosts (or for us)."""
+        try:
+            flags, questions, _records = mdns.parse(data)
+        except Exception:
+            return []
+        if flags & 0x8000 or not questions or self.ann is None:
+            return []
+        mine = {self.ann.service.lower(), self.ann.full.lower(),
+                self.ann.host.lower()}
+        relevant = [q for q in questions
+                    if q[0].lower() in mine
+                    or q[0].lower().endswith("." + self.ann.service.lower())]
+        if not relevant:
+            return []
+        self.questions_seen += 1
+        if self.questions_seen == 1 or self.questions_seen % 20 == 0:
+            self.log("Settings asked for pairable hosts (%d question(s) seen); "
+                     "answering at once" % self.questions_seen)
+        now = time.time()
+        if now - self._last_answer >= 0.2:
+            self._last_answer = now
+            self._send(self.ttl)
+        if addr[1] != mdns.PORT:
+            # legacy 单播提问：回同 id+带回问题，提问方才认
+            packet = self.ann.packet(self.ttl, msg_id=mdns.query_id(data),
+                                     questions=relevant)
+        else:
+            packet = self.ann.packet(self.ttl)
+        return [(addr, packet)]
+
+    def _drain_queries(self, sock):
+        for _ in range(32):
+            try:
+                data, addr = sock.recvfrom(9000)
+            except (BlockingIOError, InterruptedError):
+                return
+            except OSError:
+                return
+            for dest, packet in self._answer_query(data, addr):
+                try:
+                    sock.sendto(packet, dest)
+                except OSError:
+                    pass
+
     def _loop(self):
         due = 0.0
         try:
@@ -187,7 +294,12 @@ class Announcer:
                             for w in self.ways))
                 for w in self.ways:
                     w.drain()
-                if not select.select([self.listener], [], [], 0.2)[0]:
+                ready = select.select(
+                    [self.listener] + self.query_socks, [], [], 0.2)[0]
+                for sock in ready:
+                    if sock is not self.listener:
+                        self._drain_queries(sock)
+                if self.listener not in ready:
                     continue
                 try:
                     conn, addr = self.listener.accept()
@@ -257,6 +369,12 @@ class Announcer:
             self._send(0)
         for w in self.ways:
             w.close()
+        for sock in self.query_socks:
+            try:
+                sock.close()
+            except OSError:
+                pass
+        self.query_socks = []
         try:
             self.listener.close()
         except OSError:

@@ -26,8 +26,12 @@ def record(owner, kind, rdata, ttl, unique=False):
     return name(owner) + struct.pack(">HHIH", kind, 1 | (0x8000 if unique else 0), ttl, len(rdata)) + rdata
 
 
-def header(answers, additional=0, flags=0x8400, questions=0):
-    return struct.pack(">HHHHHH", 0, flags, questions, answers, 0, additional)
+def header(answers, additional=0, flags=0x8400, questions=0, msg_id=0):
+    return struct.pack(">HHHHHH", msg_id, flags, questions, answers, 0, additional)
+
+
+def query_id(p):
+    return struct.unpack(">H", p[:2])[0] if len(p) >= 2 else 0
 
 
 class Announcement:
@@ -44,8 +48,10 @@ class Announcement:
     def full(self):
         return "%s.%s" % (self.instance, self.service)
 
-    def packet(self, ttl):
-        """The response datagram. TTL 0 is the goodbye."""
+    def packet(self, ttl, msg_id=0, questions=()):
+        """The response datagram. TTL 0 is the goodbye. A legacy
+        unicast query (source port not 5353) is answered with its
+        id and its questions echoed, or the querier ignores it."""
         full = self.full
         txt = b""
         for k, v in self.txt:
@@ -59,7 +65,10 @@ class Announcement:
         records += [record(self.host, A, socket.inet_aton(ip), ttl, True) for ip in self.addresses]
         records += [record(self.host, AAAA, socket.inet_pton(socket.AF_INET6, ip), ttl, True)
                     for ip in self.addresses6]
-        return header(len(records)) + b"".join(records)
+        asked = b"".join(name(q[0]) + struct.pack(">HH", q[1], q[2] & 0x7FFF)
+                          for q in questions)
+        return (header(len(records), questions=len(questions), msg_id=msg_id)
+                + asked + b"".join(records))
 
 
 def _read_name(p, i):
