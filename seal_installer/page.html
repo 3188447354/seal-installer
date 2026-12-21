@@ -1065,7 +1065,11 @@
   .chev-icon { width:18px; height:18px; }
   .row-chev { display:grid; place-items:center; flex:none;
     width:20px; height:24px; color:var(--faint); line-height:0; }
-  .refresh-icon { width:15px; height:15px; }
+  .refresh-icon { width:18px; height:18px; }
+  /* 一键续签全部：已安装页显著全宽主入口，简洁只此一钮 */
+  button.refresh-all { display:flex; align-items:center;
+    justify-content:center; gap:8px; margin:0 0 12px; }
+  button.refresh-all.hidden { display:none; }
   .pill { display:inline-flex; align-items:center; justify-content:center; gap:5px;
     min-width:104px; min-height:32px; }
   .hero-info { width:36px; height:36px; padding:0; }
@@ -2019,10 +2023,8 @@
           <div class="list" id="list-pending"></div>
         </div>
         <div class="pager-pane">
-          <div class="section-head">
-            <h2>已安装应用</h2>
-            <button class="pill reserve-hidden" id="refresh-all" type="button"><svg class="refresh-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 3v4h-4"/></svg><span>续签全部</span></button>
-          </div>
+          <div class="section-head"><h2>已安装应用</h2></div>
+          <button class="big refresh-all hidden" id="refresh-all" type="button"><svg class="refresh-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 3v4h-4"/></svg><span id="refresh-all-label">一键续签全部</span></button>
           <p class="group-note reserve-hidden" id="reconcile-note"></p>
           <div class="list" id="list-installed"></div>
         </div>
@@ -3129,9 +3131,17 @@ function renderApps(state) {
   setText($("count-pending"), String(apps.pending.length));
   setText($("count-installed"), String(apps.installed.length));
   const refreshAll = $("refresh-all");
-  refreshAll.classList.toggle(
-    "reserve-hidden", !(apps.installed.length > 0));
+  refreshAll.classList.toggle("hidden", !(apps.installed.length > 0));
   refreshAll.disabled = state.phase === "running";
+  const refreshAllLabel = $("refresh-all-label");
+  if (refreshAllLabel) {
+    const queueRunning = state.phase === "running" &&
+      state.queue_total > 1;
+    setText(refreshAllLabel, queueRunning
+      ? "正在续签全部 " + state.queue_position + "/" +
+        state.queue_total
+      : "一键续签全部（" + apps.installed.length + " 个）");
+  }
   $("upload-button").classList.toggle("disabled", state.phase === "running");
   syncPager();
   if (pagerDragging) return;  /* 跟手滑动中不重建列表，免得跳 */
@@ -3343,7 +3353,8 @@ function setDrawerOpen(open) {
 function closeDrawer() {
   if (lastState && lastState.phase === "running" &&
       drawerKind !== "action" && drawerKind !== "sign") {
-    drawerSuppressedFor = lastState.running_app_id || drawerAppId;
+    drawerSuppressedFor = lastState.queue_total > 1
+      ? "queue" : (lastState.running_app_id || drawerAppId);
     if (drawerKind === "pair" || drawerKind === "login" || drawerKind === "check") {
       suppressedTaskMode = drawerKind;
     }
@@ -3780,7 +3791,12 @@ function buildDrawerSkeleton() {
                 account_email: lastInstallAccount}, lastInstallOptions));
       } else if (drawerKind === "refresh" && app) {
         openProgressDrawer(app, "refresh");
-        action({action: "refresh_app", app_id: app.id});
+        /* 队列失败重试仍是一键续签全部，不只重试抽屉里那个 */
+        if (lastState && lastState.queue_total > 1) {
+          action({action: "refresh_all"});
+        } else {
+          action({action: "refresh_app", app_id: app.id});
+        }
       } else if (drawerKind === "check") {
         openTaskDrawer("check");
         action({action: "check_connection"});
@@ -4311,21 +4327,31 @@ function renderDrawer(state) {
 
   /* 进度抽屉：正在签名 / 正在续签 */
   const kind = drawerKind;
+  const queueTotal = state ? (state.queue_total || 0) : 0;
   setText($("drawer-title"), done
-    ? (kind === "refresh" ? "续签完成" : "签名完成")
+    ? (queueTotal > 1 ? "全部续签完成"
+      : kind === "refresh" ? "续签完成" : "签名完成")
     : failed
       ? (phase === "cancelled" ? "已取消"
+        : queueTotal > 1 ? "续签全部未完成"
         : (kind === "refresh" ? "续签失败" : "签名失败"))
-      : (kind === "refresh" ? "正在续签" : "正在签名") +
-        (state && state.queue_total > 1
-          ? " " + state.queue_position + "/" + state.queue_total : ""));
+      : queueTotal > 1
+        ? "一键续签全部 " + state.queue_position + "/" + queueTotal
+        : (kind === "refresh" ? "正在续签" : "正在签名"));
   setStageTitle(nodes.stageTitle, done
-    ? (kind === "refresh" ? "续签成功" : "签名并安装成功")
+    ? (queueTotal > 1 ? "全部续签成功"
+      : kind === "refresh" ? "续签成功" : "签名并安装成功")
     : failed
       ? ((state && state.error && state.error.title) || "失败")
       : stageTitle(step, kind));
   setText(nodes.tip, running
-    ? "请保持页面打开，不要锁屏或切换 App。"
+    ? (queueTotal > 1
+      ? "正在续签 " + (state.running_app_name || app.name || "") +
+        "，已完成 " + (state.queue_done || 0) + "/" + queueTotal +
+        "。请保持页面打开。"
+      : "请保持页面打开，不要锁屏或切换 App。")
+    : done && state && state.result && state.result.summary
+      ? state.result.summary
     : done && state && state.result
       ? "有效期至 " + fmtExpiry(state.result.expires) + "。"
       : failed && state && state.error
@@ -5745,7 +5771,8 @@ function render(state) {
     const mustShow = !!(state.question || state.pairing ||
       state.current_step === "pair");
     if (app && (!drawerOpen || drawerAppId !== app.id) &&
-        (mustShow || drawerSuppressedFor !== app.id)) {
+        (mustShow || (drawerSuppressedFor !== app.id &&
+                      drawerSuppressedFor !== "queue"))) {
       openProgressDrawer(app, state.mode === "refresh" ? "refresh" : "install");
     }
   }
@@ -5776,7 +5803,10 @@ function render(state) {
       step.status, step.progress, step.message,
       state.pairing && state.pairing.code, state.pair_force,
       accountOf(state).email, state.error && state.error.message,
-      state.result && state.result.expires].join("|");
+      state.result && state.result.expires,
+      state.result && state.result.summary,
+      state.running_app_id, state.queue_position, state.queue_total,
+      state.queue_done, state.queue_failed].join("|");
     if (sig !== render.lastDrawerSig) {
       render.lastDrawerSig = sig;
       safeRender("抽屉", () => renderDrawer(state));
@@ -5836,9 +5866,10 @@ function render(state) {
       ? new Date(state.result.expires * 1000).toLocaleDateString()
       : "7 天后";
     const name = state.result.app_name || "Seal";
-    const text = (state.result.profile_only ? "续签完成" : "安装完成") +
+    const text = state.result.summary ||
+      ((state.result.profile_only ? "续签完成" : "安装完成") +
       "：" + name + " " + (state.result.version || "") +
-      " 可用到 " + until + "。";
+      " 可用到 " + until + "。");
     if (outcomeShownSig !== text) {
       outcomeShownSig = text;
       toast(text);

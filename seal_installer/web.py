@@ -224,6 +224,7 @@ class GuideBridge:
         self.running_app_id = ""
         self.running_app_name = ""
         self.queue_position = self.queue_total = 0
+        self.queue_done = self.queue_failed = 0
         self.extra_provider = None  # () -> dict，应用列表/账号状态
 
     # ---------- 状态 ----------
@@ -234,13 +235,15 @@ class GuideBridge:
             return self._phase
 
     def begin(self, mode: str, app_id: str = "", app_name: str = "",
-              pair_force: bool = False) -> bool:
+              pair_force: bool = False, queue_total: int = 0) -> bool:
         with self._lock:
             if self._phase == "running":
                 return False
             self.mode = mode
             self.pair_force = pair_force is True
-            self.queue_position = self.queue_total = 0
+            self.queue_total = max(0, int(queue_total or 0))
+            self.queue_position = 1 if self.queue_total else 0
+            self.queue_done = self.queue_failed = 0
             self.running_app_id = app_id
             self.running_app_name = app_name
             self.cancelled = threading.Event()
@@ -258,7 +261,7 @@ class GuideBridge:
             self._started_at = time.monotonic()
             return True
 
-    def finish(self, result: Any) -> None:
+    def finish(self, result: Any, summary: str = "") -> None:
         with self._lock:
             self._phase = "done"
             self._outcome_seq += 1
@@ -268,6 +271,8 @@ class GuideBridge:
             self._pairing = None
             self._question = None
             self._result = _result_snapshot(result)
+            if summary:
+                self._result["summary"] = redact_text(summary)
 
     def fail(self, step: str, message: str, *, cancelled: bool = False) -> None:
         with self._lock:
@@ -323,6 +328,8 @@ class GuideBridge:
                 "running_app_name": self.running_app_name,
                 "queue_position": self.queue_position,
                 "queue_total": self.queue_total,
+                "queue_done": self.queue_done,
+                "queue_failed": self.queue_failed,
                 "outcome_seq": self._outcome_seq,
                 "outcome_at": self._outcome_at,
                 **self._extra(),
@@ -979,6 +986,7 @@ class GuideServer:
             str(getattr(first_app, "id", "") or ""),
             str(getattr(first_app, "name", "") or ""),
             pair_force=bool((first_options or {}).get("force_pair")),
+            queue_total=len(jobs) if len(jobs) > 1 else 0,
         ):
             return False
         cancelled = self.bridge.cancelled
@@ -986,6 +994,7 @@ class GuideServer:
 
         def run() -> None:
             failures: list[str] = []
+            successes = 0
             last_result = None
             for position, (job_mode, job_app, job_options) in enumerate(jobs, 1):
                 if cancelled.is_set():
@@ -1017,8 +1026,14 @@ class GuideServer:
                         job_mode, callbacks, cancelled, job_app, job_options
                     )
                 except CancelledError as exc:
+                    message = exc.message
+                    if len(jobs) > 1:
+                        message = (f"已取消，已续签 {successes}/{len(jobs)}。"
+                                   + (f"失败 {len(failures)} 个："
+                                      + "；".join(failures)
+                                      if failures else ""))
                     self.bridge.fail(
-                        exc.step or job_mode, exc.message, cancelled=True
+                        exc.step or job_mode, message, cancelled=True
                     )
                     return
                 except StepError as exc:
@@ -1028,6 +1043,7 @@ class GuideServer:
                     failures.append(
                         f"{getattr(job_app, 'name', '应用')}：{exc.message}"
                     )
+                    self.bridge.queue_failed = len(failures)
                     continue
                 except Exception as exc:  # 不把异常原文（含秘密）给页面
                     if len(jobs) == 1:
@@ -1038,8 +1054,11 @@ class GuideServer:
                     failures.append(
                         f"{getattr(job_app, 'name', '应用')}：{redact_text(exc)}"
                     )
+                    self.bridge.queue_failed = len(failures)
                     continue
                 last_result = result
+                successes += 1
+                self.bridge.queue_done = successes
                 if self.app_service is not None and job_app is not None:
                     try:
                         self.app_service.on_installed(
@@ -1061,14 +1080,21 @@ class GuideServer:
                             "registry: expiry sync failed: "
                             + redact_text(exc))
             if cancelled.is_set():
-                self.bridge.fail(first_mode, "已取消。", cancelled=True)
+                message = "已取消。"
+                if len(jobs) > 1:
+                    message = f"已取消，已续签 {successes}/{len(jobs)}。"
+                self.bridge.fail(first_mode, message, cancelled=True)
             elif failures:
                 self.bridge.fail(
                     first_mode,
-                    "有应用没续签成功：" + "；".join(failures),
+                    f"成功 {successes}/{len(jobs)}，失败 {len(failures)} 个："
+                    + "；".join(failures),
                 )
             else:
-                self.bridge.finish(last_result)
+                summary = ""
+                if len(jobs) > 1:
+                    summary = f"{len(jobs)} 个应用已全部续签成功。"
+                self.bridge.finish(last_result, summary=summary)
 
         self._runner_thread = threading.Thread(
             target=run, name="seal-guide-runner", daemon=True
@@ -2574,13 +2600,16 @@ class AppService:
         return record
 
     def refresh_jobs(self) -> list:
+        # 一键续签全部：全部已安装应用都进队列（包不在也进，
+        # 编排层明确报重新上传，不静默跳过）；快到期的先续。
+        records = [r for r in self.registry.records() if r.installed]
+        records.sort(key=lambda r: (getattr(r, "expires", 0) or 0,
+                                    getattr(r, "name", "") or ""))
         jobs = []
-        for record in self.registry.records():
-            if not record.installed:
-                continue
+        for record in records:
             prepared = self.prepare(record.id, "refresh")
-            if prepared is not None:
-                jobs.append(("refresh", prepared))
+            jobs.append(("refresh", prepared if prepared is not None
+                         else record))
         return jobs
 
     def select_account(self, email: str) -> bool:
