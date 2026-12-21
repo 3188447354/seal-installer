@@ -283,6 +283,39 @@ def install_profile(session, profile):
         raise ServiceError("the device refused the profile (status %r)" % (status,))
 
 
+def installed_profiles(session):
+    """Raw provisioning profiles the device actually holds (misagent
+    CopyAll, as idevice's MIT client; older stacks answer Copy)."""
+    for message in ("CopyAll", "Copy"):
+        s = ServiceConn.open(session, MISAGENT)
+        try:
+            reply = s.request({"MessageType": message,
+                               "ProfileType": "Provisioning"})
+        finally:
+            s.close()
+        payload = reply.get("Payload")
+        if isinstance(payload, list):
+            return [bytes(p) for p in payload
+                    if isinstance(p, (bytes, bytearray))]
+    raise ServiceError("the device did not list its profiles")
+
+
+def remove_profile(session, profile_id):
+    """Removes a provisioning profile by UUID (misagent Remove)."""
+    s = ServiceConn.open(session, MISAGENT)
+    try:
+        reply = s.request({"MessageType": "Remove",
+                           "ProfileID": str(profile_id),
+                           "ProfileType": "Provisioning"})
+    finally:
+        s.close()
+    status = reply.get("Status")
+    if status != 0:
+        raise ServiceError(
+            "the device refused to remove the profile (status %r)"
+            % (status,))
+
+
 def installed_apps(session):
     """User apps: bundle id, names, version, signer."""
     s = ServiceConn.open(session, INSTALL)

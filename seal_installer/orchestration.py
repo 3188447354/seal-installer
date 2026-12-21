@@ -449,7 +449,8 @@ class Installer:
                 else (
                     ctx.package.main.version
                     if ctx.package
-                    else str(ctx.record.get("version") or "")
+                    else str(ctx.app_record.get("version")
+                             or ctx.record.get("version") or "")
                 )
             )
             if mode == "pair":
@@ -2594,6 +2595,46 @@ class VendorCore:
             )
         portal.revoke(team_id, serials[labels.index(pick)])
 
+    def _profile_on_device(self, ctx: Context, services: Any,
+                           info: Any) -> bool:
+        """回读设备实际持有的描述文件：同 UUID 且到期不早于
+        新描述文件、应用标识对得上，才算真装上生效。
+        misagent 回 Status 0 不等于桌面应用有效期已更新。"""
+        from .vendor.baristore.sign import bundle as bundle_mod
+
+        for wait in (0, 0.5, 1):
+            if wait:
+                time.sleep(wait)
+            ctx.check_cancelled("portal")
+            try:
+                held = services.installed_profiles(ctx.session)
+            except Exception as exc:
+                _log("portal: cannot read device profiles: %s"
+                     % _redact_text(str(exc)))
+                return False
+            for raw in held:
+                try:
+                    plist = bundle_mod.profile_plist(raw)
+                except Exception:
+                    continue
+                if info.uuid and str(plist.get("UUID") or "") != info.uuid:
+                    continue
+                entitlements = plist.get("Entitlements") or {}
+                if entitlements.get("application-identifier") != \
+                        f"{ctx.team.id}.{ctx.main_id}":
+                    continue
+                expires = plist.get("ExpirationDate")
+                stamp = 0
+                if isinstance(expires, datetime):
+                    # plist 日期是 UTC；naive 时按 UTC 算，
+                    # 与 validate_profile 的 _unix 同口径。
+                    if expires.tzinfo is None:
+                        expires = expires.replace(tzinfo=timezone.utc)
+                    stamp = int(expires.timestamp())
+                if stamp >= info.expires:
+                    return True
+        return False
+
     def _try_profile_refresh(self, ctx: Context, portal: Any) -> bool:
         """续签只更新描述文件：同证书同身份时下载新描述文件装上
         即收尾（misagent），不重签名、不重装、不读安装包。
@@ -2666,6 +2707,19 @@ class VendorCore:
                 # 打不开；退回完整重装去门户重新请求 capability。
                 return False
             services.install_profile(ctx.session, profile)
+            if not self._profile_on_device(ctx, services, info):
+                # 设备静默不收同 UUID 的新描述文件时桌面应用
+                # 有效期纹丝不动（MJ 实测报成功没变化）：删掉
+                # 旧的再装一次，回读确认新到期才算续签成功。
+                _log("portal: device kept the old profile, "
+                     "removing it and reinstalling")
+                if info.uuid:
+                    services.remove_profile(ctx.session, info.uuid)
+                services.install_profile(ctx.session, profile)
+                if not self._profile_on_device(ctx, services, info):
+                    _log("portal: new profile not on device after "
+                         "reinstall, falling back to full reinstall")
+                    return False
         except Exception as exc:
             _log("portal: profile refresh failed: %s"
                  % _redact_text(str(exc)))
@@ -2677,6 +2731,10 @@ class VendorCore:
             ctx.record["expires"] = info.expires
             ctx.record["portal_app_id"] = portal_app_id
             self._save_record(ctx)
+        else:
+            # 有效期同步进登记，结果回写列表靠它显示新到期。
+            ctx.app_record["expires"] = info.expires
+            ctx.app_record["portal_app_id"] = portal_app_id
         ctx.event(
             "portal",
             "info",

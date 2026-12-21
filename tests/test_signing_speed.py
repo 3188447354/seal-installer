@@ -119,11 +119,29 @@ class RefreshProfileOnlyTest(unittest.TestCase):
         ctx.preset_ipa_path = Path(tmp) / "gone.ipa"  # 包不在也不影响
         return ctx, cert_der
 
-    def _run(self, ctx, cert_der, *, profile_error=None):
+    def _profile_bytes(self, cert_der, expires):
+        return plistlib.dumps({
+            "TeamIdentifier": [TEAM],
+            "Entitlements": {
+                "application-identifier":
+                    f"{TEAM}.com.example.demo.{TEAM}",
+                "com.apple.developer.team-identifier": TEAM,
+                "get-task-allow": True,
+            },
+            "ExpirationDate": expires,
+            "DeveloperCertificates": [cert_der],
+            "ProvisionedDevices": ["udid"],
+            "UUID": "profile-uuid",
+        })
+
+    def _run(self, ctx, cert_der, *, profile_error=None,
+             device_profiles=None, ignore_same_uuid=False,
+             install_noop=False, direct=False):
         from seal_installer.vendor.baristore.apple import portal as portal_mod
         from seal_installer.vendor.baristore.device import services
 
         calls = []
+        profile_bytes = self._profile_bytes
 
         class FakePortal:
             def __init__(self, gs, account):
@@ -159,24 +177,37 @@ class RefreshProfileOnlyTest(unittest.TestCase):
                 calls.append(("profile", app.id, app.identifier))
                 if profile_error:
                     raise profile_error
-                return plistlib.dumps({
-                    "TeamIdentifier": [TEAM],
-                    "Entitlements": {
-                        "application-identifier":
-                            f"{TEAM}.com.example.demo.{TEAM}",
-                        "com.apple.developer.team-identifier": TEAM,
-                        "get-task-allow": True,
-                    },
-                    "ExpirationDate": datetime.datetime(
-                        2027, 1, 1, tzinfo=datetime.timezone.utc),
-                    "DeveloperCertificates": [cert_der],
-                    "ProvisionedDevices": ["udid"],
-                    "UUID": "profile-uuid",
-                })
+                return profile_bytes(
+                    cert_der, datetime.datetime(
+                        2027, 1, 1, tzinfo=datetime.timezone.utc))
 
         core = VendorCore()
         core._guard = lambda c: contextmanager(lambda: (yield))()
         installed_profiles = []
+        device = list(device_profiles or [])
+        removed = []
+
+        def fake_install(session, profile):
+            installed_profiles.append(profile)
+            if install_noop:
+                return
+            uuid = plistlib.loads(profile).get("UUID")
+            if ignore_same_uuid and any(
+                    plistlib.loads(p).get("UUID") == uuid
+                    for p in device):
+                return  # 设备静默不收同 UUID 的新描述文件
+            device[:] = [
+                p for p in device
+                if plistlib.loads(p).get("UUID") != uuid]
+            device.append(profile)
+
+        def fake_remove(session, uuid):
+            removed.append(uuid)
+            device[:] = [
+                p for p in device
+                if plistlib.loads(p).get("UUID") != uuid]
+
+        outcome = None
         with mock.patch.object(portal_mod, "Portal", FakePortal), \
                 mock.patch.object(
                     services, "installed_apps",
@@ -184,16 +215,30 @@ class RefreshProfileOnlyTest(unittest.TestCase):
                         "CFBundleIdentifier":
                             f"com.example.demo.{TEAM}"}]), \
                 mock.patch.object(
-                    services, "install_profile",
-                    lambda session, profile:
-                        installed_profiles.append(profile)):
-            core.portal(ctx)
-        return calls, installed_profiles
+                    services, "install_profile", fake_install), \
+                mock.patch.object(
+                    services, "installed_profiles",
+                    lambda session: list(device), create=True), \
+                mock.patch.object(
+                    services, "remove_profile", fake_remove,
+                    create=True):
+            if direct:
+                ctx.team = SimpleNamespace(
+                    id=TEAM, name="Team", free=True)
+                ctx.cert = core._local_certificate(ctx)
+                ctx.main_id = f"com.example.demo.{TEAM}"
+                outcome = core._try_profile_refresh(
+                    ctx, FakePortal(None, None))
+            else:
+                core.portal(ctx)
+        ctx._device_profiles = device
+        ctx._removed_profiles = removed
+        return calls, installed_profiles, outcome
 
     def test_refresh_only_downloads_and_installs_profile(self):
         with tempfile.TemporaryDirectory() as tmp:
             ctx, cert_der = self._ctx(tmp)
-            calls, installed = self._run(ctx, cert_der)
+            calls, installed, _ = self._run(ctx, cert_der)
             self.assertTrue(ctx.profile_refreshed)
             self.assertEqual(len(installed), 1)
             # 只取描述文件：不查 Team/设备/证书/App ID 列表、不注册
@@ -205,13 +250,53 @@ class RefreshProfileOnlyTest(unittest.TestCase):
     def test_refresh_without_cached_portal_id_lists_once(self):
         with tempfile.TemporaryDirectory() as tmp:
             ctx, cert_der = self._ctx(tmp, portal_app_id="")
-            calls, installed = self._run(ctx, cert_der)
+            calls, installed, _ = self._run(ctx, cert_der)
             self.assertTrue(ctx.profile_refreshed)
             self.assertEqual(ctx.portal_app_id, "42")
             self.assertIn("app_id_inventory", calls)
             self.assertNotIn("teams", calls)
             self.assertNotIn("certificates", calls)
             self.assertNotIn("ensure_device", calls)
+
+    def test_refresh_verifies_new_profile_on_device(self):
+        # 设备上已有同 UUID 旧描述文件且静默不收新装的：
+        # 必须回读发现、删旧重装、再回读确认新到期才报成功，
+        # 有效期同步进登记（列表显示靠它）。
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx, cert_der = self._ctx(tmp)
+            old = self._profile_bytes(
+                cert_der, datetime.datetime(
+                    2026, 6, 1, tzinfo=datetime.timezone.utc))
+            calls, installed, outcome = self._run(
+                ctx, cert_der, device_profiles=[old],
+                ignore_same_uuid=True, direct=True)
+            self.assertTrue(outcome)
+            self.assertTrue(ctx.profile_refreshed)
+            self.assertEqual(ctx._removed_profiles, ["profile-uuid"])
+            on_device = [
+                plistlib.loads(p) for p in ctx._device_profiles]
+            self.assertEqual(len(on_device), 1)
+            self.assertEqual(
+                on_device[0]["ExpirationDate"],
+                datetime.datetime(2027, 1, 1))
+            expected = int(datetime.datetime(
+                2027, 1, 1, tzinfo=datetime.timezone.utc).timestamp())
+            self.assertEqual(ctx.expires, expected)
+            self.assertEqual(ctx.app_record.get("expires"), expected)
+
+    def test_refresh_not_success_when_device_keeps_old_profile(self):
+        # 装完回读不到新描述文件：不许报续签成功，
+        # 返回 False 走完整重装兜底。
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx, cert_der = self._ctx(tmp)
+            old = self._profile_bytes(
+                cert_der, datetime.datetime(
+                    2026, 6, 1, tzinfo=datetime.timezone.utc))
+            calls, installed, outcome = self._run(
+                ctx, cert_der, device_profiles=[old],
+                install_noop=True, direct=True)
+            self.assertFalse(outcome)
+            self.assertFalse(ctx.profile_refreshed)
 
 
 class InstallPortalTrimTest(unittest.TestCase):

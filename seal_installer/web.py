@@ -104,6 +104,15 @@ def redact_text(text: Any) -> str:
     return out
 
 
+def _log_line(text: str) -> None:
+    try:
+        from .vendor.baristore.log import line
+
+        line(text)
+    except Exception:
+        pass
+
+
 def _disk_version() -> str:
     try:
         from .selfupdate import disk_version
@@ -1041,10 +1050,16 @@ class GuideServer:
                         # 旧签名兼容（测试替身）
                         try:
                             self.app_service.on_installed(job_app, result)
-                        except Exception:
-                            pass
-                    except Exception:
-                        pass
+                        except Exception as exc:
+                            _log_line(
+                                "registry: expiry sync failed: "
+                                + redact_text(exc))
+                    except Exception as exc:
+                        # 有效期回写失败不许静默：列表会停在旧到期，
+                        # 日志里要能查到。
+                        _log_line(
+                            "registry: expiry sync failed: "
+                            + redact_text(exc))
             if cancelled.is_set():
                 self.bridge.fail(first_mode, "已取消。", cancelled=True)
             elif failures:
