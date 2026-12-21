@@ -138,6 +138,94 @@ class PairingRouteTest(unittest.TestCase):
                 sm.route = original
 
 
+class PairStepVerifyFirstTest(unittest.TestCase):
+    """已配对绝不重广播：有记录先验证，通了直接 done。
+
+    回归：页面已配对时点配对发 force=True，旧代码见 force 就跳过
+    验证直接广播等配对（pair-verify 明明 ok 还等系统配对）。
+    """
+
+    def _run_pair(self, tmp, vault, open_session, force=True,
+                  forbid_broadcast=False):
+        from seal_installer.vendor.baristore.device import session as sm
+        from seal_installer.vendor.baristore.pairing import flow
+
+        broadcasts = []
+
+        def fake_flow_run(on_event, cancelled):
+            if forbid_broadcast:
+                raise AssertionError("不该广播等配对")
+            broadcasts.append(True)
+            return identity.PairingRecord.from_bytes(pairing_bytes())
+
+        class Core(VendorCore):
+            def _open_session(self, ctx, record):
+                open_session(ctx, record)
+
+        ctx = Context(
+            config=InstallerConfig(
+                state_dir=Path(tmp), offline_doctor=True,
+                ios_version="27.0",
+            ),
+            callbacks=Callbacks(),
+            vault=vault,
+            mode="pair",
+            force_pair=force,
+        )
+        original_route, original_run = sm.route, flow.run
+        sm.route = lambda: None
+        flow.run = fake_flow_run
+        try:
+            Core().pair(ctx)
+        finally:
+            sm.route, flow.run = original_route, original_run
+        return ctx, broadcasts
+
+    def test_paired_and_verified_never_broadcasts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = FakeVault()
+            vault.set(secret_store.PAIRING_RECORD, pairing_bytes())
+            ctx, broadcasts = self._run_pair(
+                tmp, vault, lambda ctx, record: None)
+            self.assertEqual(broadcasts, [])
+            self.assertIsNotNone(ctx.pairing_record)
+
+    def test_stale_record_broadcasts_after_verify_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = FakeVault()
+            vault.set(secret_store.PAIRING_RECORD, pairing_bytes())
+            attempts = []
+
+            def open_session(ctx, record):
+                attempts.append(True)
+                if len(attempts) == 1:
+                    raise StepError("pair", "设备不认这个配对")
+
+            ctx, broadcasts = self._run_pair(tmp, vault, open_session)
+            self.assertEqual(broadcasts, [True])
+            self.assertEqual(len(attempts), 2)
+            self.assertIsNotNone(ctx.pairing_record)
+
+    def test_generic_verify_failure_never_broadcasts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = FakeVault()
+            vault.set(secret_store.PAIRING_RECORD, pairing_bytes())
+
+            def open_session(ctx, record):
+                raise StepError("pair", "连接设备失败：boom")
+
+            with self.assertRaisesRegex(StepError, "连接设备失败"):
+                self._run_pair(tmp, vault, open_session,
+                               forbid_broadcast=True)
+
+    def test_no_record_broadcasts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx, broadcasts = self._run_pair(
+                tmp, FakeVault(), lambda ctx, record: None, force=False)
+            self.assertEqual(broadcasts, [True])
+            self.assertIsNotNone(ctx.pairing_record)
+
+
 class PairingFileTest(unittest.TestCase):
     def test_valid_remote_pairing_file(self):
         normalized = parse_pairing_file(pairing_bytes())
