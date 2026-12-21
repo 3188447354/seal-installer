@@ -15,8 +15,10 @@ before it was a rule; PAIRING.md tells the whole story):
 * Goodbyes (TTL 0) through every way when it ends, and at the next start for
   whatever the last one left announced (`live.json`), so no entry points at a
   closed port.
-* The code is made when the device sends pair-setup M1 (after the tap), as
-  Seal always did; a wrong code means a new one at the next try.
+* The code is made when announcing starts, before any device connection,
+  so the page and Picture in Picture show it up front; the same code is
+  reused across reconnects and repeated M1s (the user types the code they
+  saw), and a wrong code immediately issues a fresh one for the next try.
 * a-Shell must keep running while Settings is in front: that is the page's
   job (a silent sound and Picture in Picture, PAIRING.md); a second that took
   much longer than a second is reported as a suspension.
@@ -35,6 +37,7 @@ from . import host, identity, mdns, netinfo, ways
 # 每秒发满全程：mDNSResponder 只在 Settings 开发者页提问开着时收，
 # 用户可能 30 秒后才进到那页，3 秒间隔会让入口迟迟不出现。
 FAST_FOR = float("inf")
+MAX_TRIES = 3
 SERVICE = identity.SERVICE_TYPE + ".local"
 
 
@@ -69,8 +72,9 @@ def listen():
 
 
 class Announcer:
-    """state: starting → announcing → connected → code → paired, or failed /
-    stopped. Callbacks: on_state(state, text), on_log(text)."""
+    """state: starting → announcing → connected → paired, or failed /
+    stopped; "code"/"wrong" are events, not states. Callbacks:
+    on_state(state, text), on_log(text)."""
 
     def __init__(self, data_dir, name="Seal Installer", way_ids=ways.DEFAULT, ttl=120, interval=3.0,
                  on_state=None, on_log=None, net_info=None):
@@ -132,6 +136,10 @@ class Announcer:
         self.log("announcing “%s” on port %d through %s; A %s, TTL %d s" % (
             self.name, port, ", ".join(w.id for w in self.ways), net.ip, self.ttl))
         self._set("announcing")
+        # 配对码提前生成并立刻发出：不等系统连接/M1，页面与
+        # 画中画先显示，用户去设置里照着输；系统连进来用同
+        # 一个码，重连/重复 M1 不换码。
+        self._issue()
         self.thread = threading.Thread(target=self._loop, daemon=True)
         self.thread.start()
         threading.Thread(target=self._watch, daemon=True).start()
@@ -191,10 +199,12 @@ class Announcer:
             self._close()
 
     def _issue(self):
+        if self.code:
+            return self.code
         self.code = new_code()
         self.tries += 1
         self.log("pairing code made (try %d)" % self.tries)
-        self._set("code", self.code)
+        self.on_state("code", self.code)
         return self.code
 
     def _session(self, conn):
@@ -204,8 +214,14 @@ class Announcer:
         try:
             peer = h.accept(self._issue)
         except host.WrongCode:
-            self.log("wrong code typed on the device; the next try gets a new one")
+            self.log("wrong code typed on the device; issuing a new one")
+            self.code = ""
             self._set("wrong")
+            if self.tries < MAX_TRIES:
+                # 立刻换新码并发出：页面/PiP 先更新，用户再点
+                # Pair 时输的是新码，不对着旧码发呆。
+                self._issue()
+                self._set("announcing")
         except (host.PairError, OSError, ValueError) as e:
             self.log("connection ended: %s" % e)
             if self.state in ("connected", "code"):

@@ -16,8 +16,8 @@ else
   DOCS="$HOME/Documents"
   # 发布时由发布流程注入固定版本地址与哈希；生产环境不接受环境变量覆盖。
   BASE="https://3188447354.github.io/seal-installer"
-  TARBALL="https://github.com/3188447354/seal-installer/releases/download/v0.1.57/seal-installer.tar.gz"
-  EXPECTED_SHA="67000cddb37c1f9b50ff4dcf7e11f9dd557503b620e0b89ab34774d1f966131e"
+  TARBALL="https://github.com/3188447354/seal-installer/releases/download/v0.1.58/seal-installer.tar.gz"
+  EXPECTED_SHA="d6ed8415fe60bc56aa28d02b86ce6bca0c6066a72ea8b8bccc6ff96fe7226478"
   APP="$DOCS/.seal/app"
   WORK="$DOCS/.seal/install"
   ok=1

@@ -128,8 +128,8 @@ class PairableHost:
     # -- the conversation -----------------------------------------------------
 
     def accept(self, issue):
-        """Runs it all. `issue()` makes the setup code once the device starts
-        pair-setup (M1), which is when Settings asks for it. Returns a Peer."""
+        """Runs it all. `issue()` returns the setup code (made when
+        announcing started, stable across reconnects). Returns a Peer."""
         self.handshake()
         self.recv_tlv(1)
         return self.pair_setup(issue())

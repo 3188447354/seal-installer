@@ -2790,13 +2790,23 @@ function adoptSession(data) {
 }
 async function sessionRequest(path, body) {
   try {
-    const response = await fetch(path, {
-      method: "POST",
-      credentials: "same-origin",
-      headers: {"Content-Type": "application/json",
-                "X-Seal-Request": "1"},
-      body: JSON.stringify(body)
-    });
+    const controller = window.AbortController
+      ? new AbortController() : null;
+    const timer = controller
+      ? setTimeout(() => controller.abort(), 8000) : null;
+    let response;
+    try {
+      response = await fetch(path, {
+        method: "POST",
+        credentials: "same-origin",
+        signal: controller ? controller.signal : undefined,
+        headers: {"Content-Type": "application/json",
+                  "X-Seal-Request": "1"},
+        body: JSON.stringify(body)
+      });
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
     let data = {};
     try { data = await response.json(); } catch (e) { data = {}; }
     return {status: response.status, data: data};
@@ -2883,12 +2893,27 @@ async function recoverSession(forcePrompt) {
 }
 
 async function api(path, options, retried) {
-  const opts = options || {};
+  const opts = Object.assign({}, options || {});
+  const timeoutMs = opts.timeoutMs;
+  delete opts.timeoutMs;
   opts.credentials = "same-origin";
   opts.headers = Object.assign({}, opts.headers || {},
     {"X-Seal-Request": "1", "X-Seal-CSRF": csrf,
      "X-Seal-Session": sessionToken});
-  const response = await fetch(path, opts);
+  /* 无超时的 fetch 切后台挂起后会一直占着连接，轮询堆满
+     连接上限后返回前台全排队没反应。给请求设超时 abort。 */
+  let timer = null;
+  if (timeoutMs && window.AbortController && !opts.signal) {
+    const controller = new AbortController();
+    opts.signal = controller.signal;
+    timer = setTimeout(() => controller.abort(), timeoutMs);
+  }
+  let response;
+  try {
+    response = await fetch(path, opts);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
   let data = {};
   try { data = await response.json(); } catch (e) { data = {}; }
   if (response.status === 401 && !retried) {
@@ -2902,6 +2927,7 @@ async function api(path, options, retried) {
 async function action(payload) {
   const result = await api("/api/action", {
     method: "POST",
+    timeoutMs: 30000,
     headers: {"Content-Type": "application/json"},
     body: JSON.stringify(payload)
   });
@@ -3757,11 +3783,9 @@ function buildDrawerSkeleton() {
         openTaskDrawer("check");
         action({action: "check_connection"});
       } else if (drawerKind === "pair") {
-        /* 重试沿用上次意图：重新配对的重试仍真广播，
-           开始配对的重试不冒充重新配对。 */
-        openTaskDrawer("pair");
-        startPip();
-        action({action: "pair_only", force: lastPairForce});
+        /* 重试沿用上次意图（服务端 pair_force 已同步回
+           lastPairForce）：重新配对的重试仍真广播。 */
+        startPairing(lastPairForce);
       }
     });
     foot.appendChild(nodes.retryButton);
@@ -4262,7 +4286,10 @@ function renderDrawer(state) {
         : stageTitle(step, drawerKind === "login" ? "refresh" : "install"));
     setText(nodes.tip, running
       ? (drawerKind === "pair"
-        ? "在系统配对窗口按提示输入此配对码，然后返回安装器。"
+        ? (state && state.pairing && state.pairing.code
+          ? "配对码 " + state.pairing.code +
+            "：去设置 → 隐私与安全性 → 开发者模式，点 Pair with Seal Installer 输入。"
+          : (step.message || "正在准备配对…"))
         : "请保持页面打开，不要锁屏或切换 App。")
       : done ? ""
         : (failed && state && state.error)
@@ -4466,22 +4493,18 @@ function fadeInCard(card) {
 let pairAlertSig = "";
 function renderPairing(pairing, state) {
   const card = $("pair-card");
-  const pairedNow = !!(state && accountOf(state).paired);
-  /* 已配对时自动 pair 步只是验证，绝不弹配对卡；只有主动
-     重新配对（lastPairForce 且配对任务运行中）或已生成新
-     配对码时才显示配对卡。 */
-  const explicitRepair = lastPairForce && state &&
-    state.mode === "pair" && state.phase === "running";
-  if (pairedNow && !(pairing && pairing.code) && !explicitRepair) {
-    if (lastPairCode) stopPip();
-    lastPairCode = "";
-    pairAlertSig = "";
-    fadeOutCard(card);
-    return;
+  /* 主动重新配对意图以服务端 pair_force 为准：页面重载后
+     内存里的 lastPairForce 会归零，靠它藏卡会让返回前台的
+     用户只剩转圈、看不到配对码。 */
+  if (state && state.mode === "pair" &&
+      typeof state.pair_force === "boolean") {
+    lastPairForce = state.pair_force;
   }
-  /* 续签/签名中需要配对：弹窗明说，不藏抽屉底部让人下滑找 */
-  if (!pairedNow && state && state.phase === "running" &&
-      state.current_step === "pair" &&
+  const running = !!(state && state.phase === "running");
+  const broadcasting = !!(pairing && (pairing.code || pairing.waiting));
+  /* 签名/续签中真广播配对：弹窗明说，不藏抽屉底部让人下滑找。
+     只是验证已有配对时服务端不发 pairing，不弹。 */
+  if (running && broadcasting &&
       (state.mode === "refresh" || state.mode === "install")) {
     const sig = (pairing && pairing.code) || "waiting";
     if (sig !== pairAlertSig) {
@@ -4497,27 +4520,31 @@ function renderPairing(pairing, state) {
           {label: "在这里配对", role: "default"}
         ]});
     }
-  } else if (!state || state.current_step !== "pair") {
+  } else if (!broadcasting) {
     pairAlertSig = "";
   }
-  if (!pairing || !pairing.code) {
-    if (state && state.current_step === "pair" && state.phase === "running") {
-      fadeInCard(card);
-      setText($("pair-code"), "------");
-      setText($("pair-hint"),
-        "设置 → 隐私与安全性 → 开发者模式，点 Pair with Seal Installer。");
-      if (lastPairCode !== "waiting") {
-        lastPairCode = "waiting";
-        drawPipCanvas("------", 1);
-      }
-      return;
-    }
+  /* 配对任务运行中（主动重新配对或还没配对）先把卡亮出来等码；
+     已配对的自动验证不亮卡。真广播后 pairing 有码必显示，
+     不看已配对状态、不看页面内存意图。 */
+  const showWaiting = running && state.mode === "pair" &&
+    (state.pair_force === true || !accountOf(state).paired);
+  if (!broadcasting && !showWaiting) {
     if (lastPairCode) stopPip();
     lastPairCode = "";
     fadeOutCard(card);
     return;
   }
   fadeInCard(card);
+  if (!pairing || !pairing.code) {
+    setText($("pair-code"), "------");
+    setText($("pair-hint"),
+      "正在准备配对码…随后去设置 → 隐私与安全性 → 开发者模式，点 Pair with Seal Installer。");
+    if (lastPairCode !== "waiting") {
+      lastPairCode = "waiting";
+      drawPipCanvas("------", 1);
+    }
+    return;
+  }
   setText($("pair-code"), pairing.code);
   setText($("pair-hint"),
     "在系统配对窗口按提示输入此配对码，然后返回安装器。" +
@@ -5693,7 +5720,8 @@ function render(state) {
        会让转圈和进度轨道动画跳帧。 */
     const step = currentStep(state);
     const sig = [drawerKind, drawerAppId, state.phase, step.id,
-      step.status, step.progress,
+      step.status, step.progress, step.message,
+      state.pairing && state.pairing.code, state.pair_force,
       accountOf(state).email, state.error && state.error.message,
       state.result && state.result.expires].join("|");
     if (sig !== render.lastDrawerSig) {
@@ -5768,10 +5796,19 @@ function render(state) {
 }
 
 let logDrawerOpen = false;
+let logInFlight = false;
 async function refreshLog() {
   const pre = $("log");
-  if (!logDrawerOpen) return;
-  const result = await api("/api/log");
+  if (!logDrawerOpen || logInFlight) return;
+  logInFlight = true;
+  let result;
+  try {
+    result = await api("/api/log", {timeoutMs: 5000});
+  } catch (e) {
+    return;
+  } finally {
+    logInFlight = false;
+  }
   const lines = (result.data && result.data.lines) || [];
   const text = lines.join("\n");
   if (pre.textContent === text) return;
@@ -5781,9 +5818,27 @@ async function refreshLog() {
   if (nearBottom) pre.scrollTop = pre.scrollHeight;
 }
 
-async function poll() {
+let pollInFlight = false;
+let pollAbort = null;
+async function poll(force) {
+  /* 单飞：上一轮没回来不叠新请求。切后台挂起的请求靠超时
+     abort；回前台 force 先 abort 旧的再立刻重查，状态不卡死。 */
+  if (pollInFlight) {
+    if (force && pollAbort) {
+      pollAbort.abort();
+      setTimeout(() => poll(), 60);
+    }
+    return;
+  }
+  pollInFlight = true;
+  const controller = window.AbortController
+    ? new AbortController() : null;
+  pollAbort = controller;
+  const timer = controller
+    ? setTimeout(() => controller.abort(), 5000) : null;
   try {
-    const result = await api("/api/state");
+    const result = await api("/api/state",
+      controller ? {signal: controller.signal} : {});
     refreshLog();
     if (result.status === 200 && result.data.state) {
       render(result.data.state);
@@ -5792,6 +5847,10 @@ async function poll() {
        恢复不了也不弹死路提示，下一轮轮询继续试。 */
   } catch (e) {
     // a-Shell 被挂起或页面切后台时请求会失败，回到前台自动恢复。
+  } finally {
+    if (timer) clearTimeout(timer);
+    if (pollAbort === controller) pollAbort = null;
+    pollInFlight = false;
   }
 }
 
@@ -5953,6 +6012,9 @@ function startPairing(force) {
   /* force=true 只来自「重新配对」按钮：真广播重新配对。
      「开始设备配对」force=false：已有记录先验证不广播。 */
   lastPairForce = force === true;
+  lastPairCode = "";
+  lastPairAttempt = 1;
+  setText($("pair-code"), "------");
   openTaskDrawer("pair");
   /* 点配对的手势内直接开画中画小窗：系统要求用户手势，
      配对码还没出来先开窗，码到后小窗自动更新。
@@ -6455,10 +6517,10 @@ document.addEventListener("visibilitychange", () => {
   /* 切后台前同步存页面/页签（keepalive 补发服务端），
      回来停在原处并刷新数据，不回已安装 */
   if (document.hidden) persistUi(true);
-  else { syncPager(); poll(); }
+  else { syncPager(); poll(true); }
 });
 window.addEventListener("pagehide", () => persistUi(true));
-window.addEventListener("pageshow", () => { syncPager(); poll(); });
+window.addEventListener("pageshow", () => { syncPager(); poll(true); });
 
 async function bootstrapSession() {
   /* 有存的令牌先直接用，失效时 api() 自动恢复；

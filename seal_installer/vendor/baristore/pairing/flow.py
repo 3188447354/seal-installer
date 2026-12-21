@@ -1,10 +1,10 @@
 """One pairing run in a-Shell: announce Seal as a pairable host through
 the ways a-Shell has (announcer.py; docs/pairing.md) and wait for Settings to
-connect. The code is made when the device asks for it (after "Pair with
-Seal" and the passcode), as Open Minis and rootshell did, and shown in
-the page's Picture in Picture over Settings: a-Shell posts no notifications,
-and the Picture in Picture is also what keeps a-Shell running behind
-Settings. Up to three tries, each with a new code."""
+connect. The code is made as soon as announcing starts and shown in the
+page and its Picture in Picture over Settings before the user leaves for
+Settings: a-Shell posts no notifications, and the Picture in Picture is
+also what keeps a-Shell running behind Settings. The same code serves
+reconnects; a wrong code issues a fresh one. Up to three tries."""
 
 import os
 import threading
@@ -15,7 +15,7 @@ from ..log import line as log
 from . import announcer, identity, mdns, netinfo, ways
 
 DISPLAY_NAME = "Seal Installer"
-TRIES = 3
+TRIES = announcer.MAX_TRIES
 WAIT_FOR_DEVICE = 10 * 60
 # The first sends happen with a-Shell in front (the tap on Pair), where iOS
 # asks for Local Network access; nothing sent by then means it was refused.
@@ -42,7 +42,8 @@ class Failed(Exception):
 
 
 def run(on_event, cancelled=None):
-    """Pairs; the PairingRecord. `on_event(kind, value)`: ("waiting", None),
+    """Pairs; the PairingRecord. `on_event(kind, value)`:
+    ("waiting", (code, attempt)), ("connected", (code, attempt)),
     ("code", (code, attempt)), ("wrong", tries_left), ("paired", name).
     `cancelled` (an Event): the page's Cancel, within a second."""
     done = threading.Event()
@@ -50,7 +51,9 @@ def run(on_event, cancelled=None):
 
     def on_state(st, text):
         if st == "announcing":
-            on_event("waiting", None)
+            on_event("waiting", (ann.code, ann.tries))
+        elif st == "connected":
+            on_event("connected", (ann.code, ann.tries))
         elif st == "code":
             on_event("code", (text, ann.tries))
         elif st == "wrong":

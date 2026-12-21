@@ -204,6 +204,7 @@ class GuideBridge:
         }
         self._messages: list[str] = []
         self._pairing: dict | None = None
+        self.pair_force = False  # 主动重新配对意图，页面重载后靠它恢复
         self._question: _Question | None = None
         self._result: dict | None = None
         self._error: dict | None = None
@@ -222,11 +223,13 @@ class GuideBridge:
         with self._lock:
             return self._phase
 
-    def begin(self, mode: str, app_id: str = "", app_name: str = "") -> bool:
+    def begin(self, mode: str, app_id: str = "", app_name: str = "",
+              pair_force: bool = False) -> bool:
         with self._lock:
             if self._phase == "running":
                 return False
             self.mode = mode
+            self.pair_force = pair_force is True
             self.queue_position = self.queue_total = 0
             self.running_app_id = app_id
             self.running_app_name = app_name
@@ -298,6 +301,7 @@ class GuideBridge:
                 ],
                 "messages": list(self._messages),
                 "pairing": dict(self._pairing) if self._pairing else None,
+                "pair_force": self.pair_force,
                 "question": self._question.snapshot() if self._question else None,
                 "result": dict(self._result) if self._result else None,
                 "error": dict(self._error) if self._error else None,
@@ -957,11 +961,12 @@ class GuideServer:
         ]
         if not jobs or any(m not in RUN_MODES for m, _a, _o in jobs):
             return False
-        first_mode, first_app, _first_options = jobs[0]
+        first_mode, first_app, first_options = jobs[0]
         if not self.bridge.begin(
             first_mode,
             str(getattr(first_app, "id", "") or ""),
             str(getattr(first_app, "name", "") or ""),
+            pair_force=bool((first_options or {}).get("force_pair")),
         ):
             return False
         cancelled = self.bridge.cancelled
@@ -976,6 +981,8 @@ class GuideServer:
                 if len(jobs) > 1:
                     # 续签全部：逐个跑，单个失败不挡后面的。
                     self.bridge.mode = job_mode
+                    self.bridge.pair_force = bool(
+                        (job_options or {}).get("force_pair"))
                     self.bridge.queue_position = position
                     self.bridge.queue_total = len(jobs)
                     self.bridge.running_app_id = str(

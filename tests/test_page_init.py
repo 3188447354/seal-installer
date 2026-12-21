@@ -565,16 +565,16 @@ class PageInitTest(unittest.TestCase):
             self.assertIn(marker, html)
 
     def test_paired_never_reprompts_pairing(self):
-        # 已配对自动 pair 步只是验证，不许再弹「需要设备配对」；
-        # 只有主动重新配对运行中才显示配对卡。
+        # 已配对自动 pair 步只是验证：服务端不发 pairing，
+        # 不弹「需要设备配对」、不亮配对卡。真广播时 pairing
+        # 有码必显示，不靠页面内存意图（重载后归零会藏卡，
+        # 返回前台只剩转圈）；主动重新配对意图以服务端
+        # pair_force 为准恢复。
         html = (ROOT / "seal_installer" / "page.html").read_text()
-        self.assertIn(
-            "if (pairedNow && !(pairing && pairing.code)"
-            " && !explicitRepair)", html)
-        self.assertIn("const explicitRepair = lastPairForce", html)
-        self.assertIn(
-            'if (!pairedNow && state && state.phase === "running"',
-            html)
+        self.assertIn("const broadcasting = !!(pairing &&", html)
+        self.assertIn("state.pair_force === true", html)
+        self.assertIn("lastPairForce = state.pair_force", html)
+        self.assertNotIn("explicitRepair", html)
 
     def test_broken_snapshot_does_not_kill_page(self):
         out = self.run_page(BROKEN_SNAPSHOT)

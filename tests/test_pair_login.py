@@ -873,6 +873,107 @@ class AnnouncerVisibilityTest(unittest.TestCase):
         self.assertNotIn('id="pip-video" muted autoplay', page)
 
 
+class PairingCodeEarlyTest(unittest.TestCase):
+    """配对码提前生成并稳定：不等系统 M1 才有码，页面/PiP 先显示，
+    系统连接/重连用同一个码；错码立刻换新码显示。"""
+
+    def _announcer(self, events):
+        from seal_installer.vendor.baristore.pairing import announcer
+        return announcer.Announcer(
+            "/tmp", "Seal Installer",
+            on_state=lambda st, text: events.append((st, text)))
+
+    def test_code_issued_once_and_stable_across_reconnects(self):
+        events = []
+        ann = self._announcer(events)
+        first = ann._issue()
+        self.assertRegex(first, r"^\d{6}$")
+        # 系统重连/重复 M1 不许换码：用户输的是页面上那个
+        self.assertEqual(ann._issue(), first)
+        self.assertEqual(ann.tries, 1)
+        self.assertEqual([e for e in events if e[0] == "code"],
+                         [("code", first)])
+
+    def test_start_emits_code_before_any_device_connection(self):
+        from seal_installer.vendor.baristore.pairing import announcer
+        events = []
+        ann = announcer.Announcer(
+            tempfile.mkdtemp(), "Seal Installer",
+            way_ids=("uni-wifi",),
+            on_state=lambda st, text: events.append((st, text)),
+            net_info={"wifi": {"addr": "127.0.0.1",
+                               "broadcast": "127.255.255.255",
+                               "iface": "en0", "ifindex": 1},
+                      "v6": None, "inet6s": []})
+        try:
+            self.assertTrue(ann.start())
+            # 还没有任何系统连接，码已经生成并发出给页面
+            codes = [text for st, text in events if st == "code"]
+            self.assertEqual(len(codes), 1)
+            self.assertRegex(codes[0], r"^\d{6}$")
+            self.assertEqual(ann.code, codes[0])
+            self.assertEqual(ann._issue(), codes[0])
+        finally:
+            ann.stop()
+
+    def test_wrong_code_immediately_issues_fresh_code(self):
+        from seal_installer.vendor.baristore.pairing import host
+        events = []
+        ann = self._announcer(events)
+        ann.identity = identity.HostIdentity.generate()
+        old = ann._issue()
+        events.clear()
+
+        class FakeHost:
+            def __init__(self, conn, ident, name, log):
+                pass
+
+            def accept(self, issue):
+                raise host.WrongCode("nope")
+
+        original = host.PairableHost
+        host.PairableHost = FakeHost
+        try:
+            import socket as _socket
+            left, right = _socket.socketpair()
+            try:
+                ann._session(left)
+            finally:
+                right.close()
+        finally:
+            host.PairableHost = original
+        states = [st for st, _ in events]
+        self.assertEqual(states[:2], ["wrong", "code"])
+        self.assertNotEqual(ann.code, old)
+        self.assertEqual(ann.tries, 2)
+        self.assertEqual(events[1][1], ann.code)
+
+    def test_page_pairing_card_not_hidden_by_reload_intent_loss(self):
+        # 页面重载后 lastPairForce 归零、已配对状态还在：只要服务端
+        # 说正在广播配对（pairing 有码），卡必须显示，不靠内存意图。
+        page = Path("seal_installer/page.html").read_text()
+        start = page.index("function renderPairing(pairing, state) {")
+        body = page[start:page.index("async function submitAnswer")]
+        self.assertNotIn("explicitRepair", body)
+        self.assertNotIn("pairedNow", body)
+        self.assertIn("pairing.code", body)
+
+    def test_page_poll_has_timeout_and_inflight_guard(self):
+        # 切后台挂起的 fetch 无超时会堆满连接，返回前台轮询/取消
+        # 全排队没反应。轮询必须单飞+超时，回前台 abort 旧请求。
+        page = Path("seal_installer/page.html").read_text()
+        self.assertIn("pollInFlight", page)
+        self.assertIn("AbortController", page)
+        self.assertIn("timeoutMs", page)
+        self.assertIn("poll(true)", page)
+
+    def test_drawer_tip_and_sig_follow_pairing_code(self):
+        page = Path("seal_installer/page.html").read_text()
+        # 没码时不许说「输入此配对码」；抽屉重绘签名含码与步消息
+        self.assertIn("state.pairing && state.pairing.code", page)
+        self.assertIn("step.message", page)
+        self.assertIn("pair_force", page)
+
 
 if __name__ == "__main__":
     unittest.main()
