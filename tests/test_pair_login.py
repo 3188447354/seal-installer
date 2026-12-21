@@ -43,7 +43,7 @@ def pairing_bytes() -> bytes:
 class ModeStepsTest(unittest.TestCase):
     def test_pair_login_check_step_subsets(self):
         for mode, expected in (
-            ("pair", ["doctor", "pair"]),
+            ("pair", ["pair"]),
             ("login", ["login"]),
             ("check", ["doctor"]),
         ):

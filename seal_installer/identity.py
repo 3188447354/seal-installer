@@ -12,17 +12,6 @@ import re
 CANONICAL_BUNDLE_ID = "com.mjorb.seal"
 _TEAM_RE = re.compile(r"^[A-Za-z0-9]{6,12}$")
 
-# 参与描述文件拓扑判断时忽略的能力：它们由签名流程本身生成，
-# 不代表扩展需要独立描述文件。与原生 Seal 的
-# AppExtensionProfileStrategy.profileTopologyEntitlements 一致。
-_TOPOLOGY_IGNORED = {
-    "application-identifier",
-    "com.apple.developer.team-identifier",
-    "keychain-access-groups",
-    "get-task-allow",
-}
-
-
 def seal_bundle_id(team_id: str) -> str:
     team = team_id.strip()
     if not _TEAM_RE.match(team):
@@ -48,22 +37,12 @@ def independent_extensions(
     main_entitlements: set[str] | None,
     extension_entitlements: dict[str, set[str] | None],
 ) -> set[str]:
-    """返回不能安全共用主描述文件的扩展 Bundle ID 集合。
+    """扩展一律共享主应用描述文件，不单独注册 App ID、不占名额。
 
-    规则与原生 Seal 一致：扩展能力读不出来（None）保守走独立；
-    扩展请求了主 App 未声明的能力走独立；其余共享主描述文件，
-    少耗 App ID 名额。
-    """
-    main = (main_entitlements or set()) - _TOPOLOGY_IGNORED
-    result: set[str] = set()
-    for bundle_id, entitlements in extension_entitlements.items():
-        if entitlements is None:
-            result.add(bundle_id)
-            continue
-        extra = (entitlements - _TOPOLOGY_IGNORED) - main
-        if extra:
-            result.add(bundle_id)
-    return result
+    扩展请求了主描述文件没授权的能力时签名降级去掉该能力
+    （见 seal_package.bundle_entitlements 的 shared 处理），
+    不再为扩展单独走门户注册/取描述文件。"""
+    return set()
 
 
 _BUNDLE_LABEL_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$")

@@ -723,7 +723,8 @@ class PortalMemoryTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             ctx, registry = self._ctx(tmp, memory_limit="on")
             calls = self._run_portal(ctx)
-            self.assertEqual(calls["add_memory"], 1)
+            # 描述文件已带内存能力：不重复向门户请求
+            self.assertEqual(calls["add_memory"], 0)
             account = registry.get("a@example.com")
             # 已有 2 个 + 新注册主 App 1 个
             self.assertEqual(account["appid_used"], 3)
@@ -775,7 +776,8 @@ class PortalMemoryTest(unittest.TestCase):
             ctx, _registry = self._ctx(tmp, memory_limit="on")
             with self.assertRaises(StepError) as caught:
                 self._run_portal(
-                    ctx, add_memory_error="Apple refused (HTTP 403)")
+                    ctx, profile_memory=False,
+                    add_memory_error="Apple refused (HTTP 403)")
             self.assertIn("increased-memory-limit", caught.exception.message)
 
     def test_memory_on_profile_ungranted_stops(self):

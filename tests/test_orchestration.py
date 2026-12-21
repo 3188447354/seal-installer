@@ -135,7 +135,7 @@ class OrchestrationTest(unittest.TestCase):
             core, events = FakeCore(fail_at="login"), []
             with self.assertRaises(StepError) as caught:
                 make_installer(tmp, core, events).run("install")
-            self.assertEqual(core.calls, ["doctor", "pair", "login"])
+            self.assertEqual(core.calls, ["pair", "login"])
             self.assertEqual(caught.exception.step, "login")
             self.assertNotIn("user@example.com", caught.exception.message)
             self.assertNotIn("00008110", caught.exception.message)
@@ -146,15 +146,13 @@ class OrchestrationTest(unittest.TestCase):
             core, events = FakeCore(cancel_at="pair"), []
             with self.assertRaises(CancelledError):
                 make_installer(tmp, core, events).run("install")
-            self.assertEqual(core.calls, ["doctor", "pair"])
+            self.assertEqual(core.calls, ["pair"])
 
     def test_profile_only_refresh_skips_sign_install_handoff(self):
         with tempfile.TemporaryDirectory() as tmp:
             core, events = FakeCore(profile_only=True), []
             result = make_installer(tmp, core, events).run("refresh")
-            self.assertEqual(
-                core.calls, ["doctor", "pair", "login", "download", "portal", "open"]
-            )
+            self.assertEqual(core.calls, ["pair", "login", "portal"])
             self.assertTrue(result.profile_only)
             skipped = [e.step for e in events if e.status == "skipped"]
             self.assertEqual(skipped, ["sign", "install", "handoff"])
@@ -488,7 +486,7 @@ class RefreshCancelPairNetworkTest(unittest.TestCase):
     def test_cancel_checks_inside_steps(self):
         import inspect
         from seal_installer import orchestration
-        for name in ("pair", "_open_session", "portal", "download"):
+        for name in ("pair", "_open_session", "portal", "_prepare_package"):
             src = inspect.getsource(getattr(orchestration.VendorCore, name))
             self.assertIn("check_cancelled", src, name)
         src = inspect.getsource(orchestration.VendorCore.install)

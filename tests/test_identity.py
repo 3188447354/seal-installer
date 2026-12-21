@@ -38,6 +38,7 @@ class ExtensionBundleIDTests(unittest.TestCase):
 
 
 class IndependentExtensionsTests(unittest.TestCase):
+    # 扩展一律共享主描述文件，不占 App ID 名额
     def test_shared_when_subset(self):
         result = independent_extensions(
             {"com.apple.security.application-groups"},
@@ -45,16 +46,16 @@ class IndependentExtensionsTests(unittest.TestCase):
         )
         self.assertEqual(result, set())
 
-    def test_independent_when_extra_entitlement(self):
+    def test_shared_even_with_extra_entitlement(self):
         result = independent_extensions(
             set(),
             {"ext.a": {"com.apple.developer.kernel.increased-memory-limit"}},
         )
-        self.assertEqual(result, {"ext.a"})
+        self.assertEqual(result, set())
 
-    def test_independent_when_unreadable(self):
+    def test_shared_even_when_unreadable(self):
         result = independent_extensions(set(), {"ext.a": None})
-        self.assertEqual(result, {"ext.a"})
+        self.assertEqual(result, set())
 
     def test_topology_ignored_entitlements(self):
         result = independent_extensions(

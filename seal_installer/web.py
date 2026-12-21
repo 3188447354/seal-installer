@@ -39,7 +39,7 @@ from typing import Any, Callable
 from urllib.parse import urlsplit
 
 from .orchestration import Callbacks, CancelledError, Event, StepError
-from .plan import INSTALL_STEPS
+from .plan import DOCTOR_STEP, INSTALL_STEPS
 
 HOST = "127.0.0.1"
 BOOTSTRAP_TTL = 5 * 60  # 引导码有效期（秒）
@@ -68,12 +68,12 @@ COOKIE_NAME = "seal_session"
 DEFAULT_PORT = 18765
 SESSION_INVALID = "会话已断开，输入保险库口令即可继续，不用重新运行 seal"
 
-_STEP_TITLES = {step.step_id: step.title for step in INSTALL_STEPS}
+_STEP_TITLES = {step.step_id: step.title
+                for step in (*INSTALL_STEPS, DOCTOR_STEP)}
 _STEP_FIXES = {
     "doctor": "连接 Wi-Fi 并开启回环隧道后重试。",
     "pair": "确认开发者模式、Wi-Fi 与回环 VPN 后重试；iOS 27 以下导入配对文件。",
     "login": "确认账号密码后重试，不要反复试密码。",
-    "download": "检查网络后重试。",
     "portal": "按提示处理证书或 App ID 名额。",
     "sign": "重新运行安装。",
     "install": "删掉一个不用的自签 App 后重试。",
@@ -201,7 +201,7 @@ class GuideBridge:
         self._current_step = ""
         self._steps = {
             step.step_id: {"status": "pending", "message": "", "progress": None}
-            for step in INSTALL_STEPS
+            for step in (*INSTALL_STEPS, DOCTOR_STEP)
         }
         self._messages: list[str] = []
         self._pairing: dict | None = None
@@ -239,7 +239,7 @@ class GuideBridge:
             self._current_step = ""
             self._steps = {
                 step.step_id: {"status": "pending", "message": "", "progress": None}
-                for step in INSTALL_STEPS
+                for step in (*INSTALL_STEPS, DOCTOR_STEP)
             }
             self._messages = []
             self._pairing = None
@@ -298,7 +298,9 @@ class GuideBridge:
                         "message": self._steps[step.step_id]["message"],
                         "progress": self._steps[step.step_id]["progress"],
                     }
-                    for step in INSTALL_STEPS
+                    for step in (
+                        (DOCTOR_STEP,) if self.mode == "check"
+                        else INSTALL_STEPS)
                 ],
                 "messages": list(self._messages),
                 "pairing": dict(self._pairing) if self._pairing else None,
@@ -999,7 +1001,7 @@ class GuideServer:
                                 "message": "",
                                 "progress": None,
                             }
-                            for step in INSTALL_STEPS
+                            for step in (*INSTALL_STEPS, DOCTOR_STEP)
                         }
                 try:
                     result = self._call_runner(
@@ -2722,8 +2724,11 @@ def install_page(
     保险库首次解锁由 cli 负责；会话断开且引导码失效时，
     页面在原页弹口令框恢复（记住口令开着则静默恢复）。
     """
-    from .orchestration import Installer
+    from .orchestration import Installer, VendorCore
 
+    # 同一页面进程共用一个核心：续签全部复用配对会话与登录。
+    if core is None:
+        core = VendorCore()
     app_service = AppService(config, vault)
     # 内置 Seal 已去掉：清单拉取停用（refresh_manifest_version 代码
     # 保留，恢复内置包时重新启动此线程即可）。

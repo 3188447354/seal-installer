@@ -255,6 +255,7 @@ class AccountRegistry:
         now = int(time.time())
         for account in data["accounts"]:
             if normalize_email(account.get("email")) == email:
+                changed = False
                 for key, value in meta.items():
                     # 空字符串/None 不覆盖旧值（调用方常传空占位）；
                     # 0 是真值（名额为 0）要能写。名额三字段例外：
@@ -262,14 +263,23 @@ class AccountRegistry:
                     # 出现即刷新名额时间戳（同一次门户查询）。
                     if key in ("appid_used", "appid_available",
                                "appid_max"):
-                        account[key] = value
-                        account["appid_used_at"] = now
+                        if account.get(key) != value:
+                            account[key] = value
+                            changed = True
+                        if account.get("appid_used_at") != now:
+                            account["appid_used_at"] = now
+                            changed = True
                     elif key == "cert_expires" and not value:
                         pass  # 解析不到到期（0）不覆盖已记录的真实值
                     elif value is not None and value != "":
-                        account[key] = value
-                account["last_login_at"] = now
-                self._save()
+                        if account.get(key) != value:
+                            account[key] = value
+                            changed = True
+                # 无变化不写保险库：登录恢复/门户步反复 upsert
+                # 同一份 meta 时不再整文件重写。
+                if changed:
+                    account["last_login_at"] = now
+                    self._save()
                 return dict(account)
         account = {
             "email": email,
@@ -284,6 +294,8 @@ class AccountRegistry:
             "appid_used_at": now if any(
                 key in meta for key in
                 ("appid_used", "appid_available", "appid_max")) else 0,
+            "team_free": meta.get("team_free"),
+            "device_udid": str(meta.get("device_udid") or ""),
             "added_at": now,
             "last_login_at": now,
         }
@@ -315,8 +327,9 @@ class AccountRegistry:
         email = normalize_email(email)
         if not self.get(email):
             return False
-        self._load()["current"] = email
-        self._save()
+        if normalize_email(self._load().get("current")) != email:
+            self._load()["current"] = email
+            self._save()
         return True
 
     def delete(self, email: str) -> bool:

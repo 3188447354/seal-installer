@@ -22,7 +22,6 @@ from .identity import (
     CANONICAL_BUNDLE_ID,
     custom_extension_id,
     extension_bundle_id,
-    independent_extensions,
     mapped_bundle_id,
     mapped_extension_id,
     seal_bundle_id,
@@ -240,12 +239,8 @@ def mapped_ids(
 
 
 def independent_extension_dirs(package: PackageInfo) -> set[str]:
-    """不能共享主描述文件的扩展 dir 集合（与原生 Seal 策略一致）。"""
-    by_id = independent_extensions(
-        set(package.main.entitlements.keys()),
-        {ext.original_id: set(ext.entitlements.keys()) for ext in package.extensions},
-    )
-    return {ext.dir for ext in package.extensions if ext.original_id in by_id}
+    """扩展一律共享主描述文件：没有独立扩展，不占 App ID 名额。"""
+    return set()
 
 
 def rewrite_info(
@@ -331,11 +326,14 @@ def bundle_entitlements(
     seal: bool = True,
     is_main: bool = False,
     memory_limit: str = "auto",
+    shared: bool = False,
 ) -> dict:
     """签名 entitlements：三项基础 + 扩展真正请求且 profile 授权的能力。
 
     不写 App Group / keychain-access-groups（Seal 本体没有）。
-    请求了 profile 没授权的能力时 fail-closed，不静默丢弃。
+    主 App 请求了 profile 没授权的能力时 fail-closed；共享主
+    描述文件的扩展（shared）未授权能力降级去掉，不阻断签名、
+    不为扩展单独注册 App ID。
 
     memory_limit 只作用于主 App：on 必须 profile 已授权
     increased-memory-limit 才写 true，没授权明确报错不假装；
@@ -352,7 +350,7 @@ def bundle_entitlements(
         requested.discard(MEMORY_LIMIT_ENTITLEMENT)
     for key in sorted(requested):
         if key not in profile_entitlements:
-            if seal:
+            if seal and not shared:
                 raise PackageError(
                     f"{bundle.name} 请求了描述文件未授权的能力 {key}，已停止签名"
                 )
@@ -567,8 +565,8 @@ def sign_ipa(
 ) -> SignResult:
     """签名 IPA。Seal 按固定身份；任意应用原 ID+TeamID 或自定义 ID。
 
-    `profiles` 以 bundle dir 为键：主 App 必有；独立扩展各有自己的；
-    共享扩展不在其中，复用主 profile（application-identifier 指向主 App）。
+    `profiles` 只含主 App 一份：全部扩展共享主 profile
+    （application-identifier 指向主 App），不占 App ID 名额。
 
     app_name/icon_png/memory_limit 是安装抽屉的自定义选项，只作用于
     主 App；Seal 官方包拒绝三者（改名/图标/内存能力会影响交接与
@@ -636,6 +634,7 @@ def sign_ipa(
             seal=seal,
             is_main=info.dir == package.main.dir,
             memory_limit=memory_mode,
+            shared=info.dir not in profiles,
         )
         plan_bundles[info.dir] = bundle_mod.Signing(ids[info.dir], profile, entitlements)
 

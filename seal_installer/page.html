@@ -2992,9 +2992,9 @@ function currentStep(state) {
   return {id: "", title: "准备中", progress: null, done: done, total: steps.length};
 }
 
-/* 九步 → 客户端五段轨道（wd SigningProgressView 分段进度） */
+/* 七步 → 五段轨道 */
 const STEP_SEGMENT = {
-  doctor: 0, pair: 0, login: 1, download: 2, portal: 2,
+  pair: 0, login: 1, portal: 2,
   sign: 3, install: 4, handoff: 4, open: 4
 };
 function stageTitle(step, kind) {
@@ -3002,7 +3002,9 @@ function stageTitle(step, kind) {
   if (step.id === "login") {
     return kind === "refresh" ? "正在验证 Apple ID" : "登录 Apple ID";
   }
-  if (step.id === "download") return "准备安装包";
+  if (step.id === "portal") {
+    return kind === "refresh" ? "更新描述文件" : "准备证书";
+  }
   if (step.id === "sign") return kind === "refresh" ? "正在签名" : "签名";
   if (step.id === "install") return "安装到手机";
   return step.title || "准备中";
@@ -3764,11 +3766,7 @@ function buildDrawerSkeleton() {
     nodes.tip = progress.tip;
     nodes.segments = progress.segments;
     body.appendChild(progress.card);
-    if (!isTask) {
-      const meta = buildMetaCard(["签名账户", "证书序列号", "Bundle ID"]);
-      nodes.metaVals = meta.vals;
-      body.appendChild(meta.card);
-    }
+    /* 进度抽屉只留进度卡：账户/证书/Bundle ID 在应用操作页看 */
     /* wd 失败态 footer 有重试入口（primaryRecoveryTitle/重试） */
     nodes.retryButton = el("button",
       "big retry-reserve " + (isTask ? "hidden" : "reserve-hidden"), "重试");
@@ -4314,7 +4312,7 @@ function renderDrawer(state) {
         (state && state.queue_total > 1
           ? " " + state.queue_position + "/" + state.queue_total : ""));
   setStageTitle(nodes.stageTitle, done
-    ? (kind === "refresh" ? "续签并安装成功" : "签名并安装成功")
+    ? (kind === "refresh" ? "续签成功" : "签名并安装成功")
     : failed
       ? ((state && state.error && state.error.title) || "失败")
       : stageTitle(step, kind));
@@ -4327,12 +4325,6 @@ function renderDrawer(state) {
           (state.error.fix ? " " + state.error.fix : "")
         : "请保持页面打开，不要锁屏或切换 App。");
   updateSegments(nodes.segments, state, step, phase);
-  updateMeta(nodes.metaVals, [
-    ["签名账户", app.signing_email || account.email || "未登录"],
-    ["证书序列号", app.cert_serial || "—"],
-    ["Bundle ID", (kind === "install" && lastInstallBundleId) ||
-      app.signed_id || app.default_bundle_id || app.bundle_id || "—"]
-  ]);
 }
 
 $("sub-scrim").addEventListener("click", () => closeSubDrawer());

@@ -170,6 +170,10 @@ class PortalMainIDTest(unittest.TestCase):
         core._capture_anisette_identity = lambda c, gs: None
         core._save_session = lambda c: None
         core._try_profile_refresh = lambda c, p: True
+        core._saved_team = lambda c: SimpleNamespace(
+            id="ABC1234567", name="Team", free=True)
+        core._local_certificate = lambda c: SimpleNamespace(
+            serial="01", der=b"", key=None, machine_id="")
         original = portal_mod.Portal
         portal_mod.Portal = FakePortal
         try:

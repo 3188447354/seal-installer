@@ -1,5 +1,5 @@
-"""安装编排层：doctor → pair → login → download → portal → sign →
-install → handoff → open 的状态机。
+"""安装编排层：pair → login → portal → sign → install →
+handoff → open 的状态机。续签只更新描述文件时 portal 步即收尾。
 
 编排层是 Seal 自有代码，只调用 vendor 下层协议核心（配对/设备通道/
 Apple 登录门户/IPA 签名）。秘密只进加密保险库或内存：vendor 核心
@@ -222,7 +222,6 @@ class Core(Protocol):
     def doctor(self, ctx: Context) -> None: ...
     def pair(self, ctx: Context) -> None: ...
     def login(self, ctx: Context) -> None: ...
-    def download(self, ctx: Context) -> None: ...
     def portal(self, ctx: Context) -> None: ...
     def sign(self, ctx: Context) -> None: ...
     def install(self, ctx: Context) -> None: ...
@@ -249,9 +248,12 @@ class InstallResult:
 #: 各模式实际执行的步骤。pair/login/check 是「我的」页独立入口，
 #: 只跑对应步，不装应用。
 MODE_STEPS: dict[str, tuple[str, ...]] = {
+    # 签名/续签不跑 doctor：配对步的 Wi-Fi+回环硬门槛已把关，
+    # doctor 的重复探测只拖时间；准备安装包并入 portal 步，
+    # 续签只更新描述文件时不读包。续签不自动打开应用。
     "install": STEP_IDS,
-    "refresh": STEP_IDS,
-    "pair": ("doctor", "pair"),
+    "refresh": ("pair", "login", "portal", "sign", "install", "handoff"),
+    "pair": ("pair",),
     "login": ("login",),
     "check": ("doctor",),
 }
@@ -384,6 +386,7 @@ class Installer:
                 "signing_email": getattr(app, "signing_email", ""),
                 "expires": getattr(app, "expires", 0),
                 "version": getattr(app, "version", ""),
+                "portal_app_id": getattr(app, "portal_app_id", ""),
             }
             preset = getattr(app, "ipa_path", None)
             ctx.preset_ipa_path = Path(preset) if preset else None
@@ -773,7 +776,16 @@ def parse_pairing_file(data: bytes) -> bytes:
     return identity.PairingRecord(host, peer).to_xml()
 
 class VendorCore:
-    """用 vendor 下层核心实现每一步；秘密经 secret_store 守卫进保险库。"""
+    """用 vendor 下层核心实现每一步；秘密经 secret_store 守卫进保险库。
+
+    同一页面进程内复用刚建立的配对会话与登录（续签全部逐个跑时
+    不重复找端口/握手/恢复登录）；复用前做健康检查，失效即重连。
+    """
+
+    _SHARED_TTL = 180.0
+
+    def __init__(self):
+        self._shared: dict[str, Any] = {}
 
     # -- 通用 -----------------------------------------------------------
 
@@ -794,10 +806,11 @@ class VendorCore:
 
     def close(self, ctx: Context) -> None:
         if ctx.session is not None:
-            try:
-                ctx.session.close()
-            except Exception:
-                pass
+            if ctx.session is not self._shared.get("session"):
+                try:
+                    ctx.session.close()
+                except Exception:
+                    pass
             ctx.session = None
 
     def _save_record(self, ctx: Context) -> None:
@@ -838,6 +851,30 @@ class VendorCore:
             route_error = session_mod.route()
             if route_error:
                 raise StepError("pair", _route_message(route_error))
+            if not ctx.force_pair and not ctx.candidate_pairing:
+                shared = self._shared
+                session = shared.get("session")
+                if session is not None and time.monotonic() - float(
+                        shared.get("at") or 0) < self._SHARED_TTL:
+                    try:
+                        alive = services.developer_mode(session)
+                    except Exception:
+                        alive = None
+                    if alive:
+                        ctx.session = session
+                        ctx.pairing_record = shared.get("pairing_record")
+                        ctx.udid = str(shared.get("udid") or "")
+                        ctx.device_name = str(
+                            shared.get("device_name") or "")
+                        ctx.ios_version = str(
+                            shared.get("ios_version") or "")
+                        ctx.event("pair", "info", "已配对，连接正常。")
+                        return
+                    self._shared = {}
+                    try:
+                        session.close()
+                    except Exception:
+                        pass
             if ctx.candidate_pairing:
                 # 导入配对文件：先真实连一次，成功才存；失败旧配对原样保留。
                 candidate = identity.PairingRecord.from_bytes(ctx.candidate_pairing)
@@ -991,6 +1028,14 @@ class VendorCore:
         except Exception:
             pass
         _log("pair: session open, developer mode %s" % dev_mode)
+        self._shared.update({
+            "session": ctx.session,
+            "pairing_record": record,
+            "udid": ctx.udid,
+            "device_name": ctx.device_name,
+            "ios_version": ctx.ios_version,
+            "at": time.monotonic(),
+        })
 
     # -- login -----------------------------------------------------------
 
@@ -1004,6 +1049,27 @@ class VendorCore:
             )
             if target:
                 ctx.target_email = target
+            shared = self._shared
+            account = shared.get("account")
+            if (
+                not ctx.force_login and account is not None
+                and accounts_mod.normalize_email(
+                    getattr(account, "email", "")) == target
+                and time.monotonic() - float(shared.get("login_at") or 0)
+                < self._SHARED_TTL
+                and account.token_fresh()
+            ):
+                ctx.gs = shared.get("gs")
+                ctx.account = account
+                ctx.email = account.email
+                ctx.anisette_server = str(
+                    shared.get("anisette_server") or "")
+                ctx.event(
+                    "login", "info",
+                    f"已恢复登录：{bootstrap_package.mask_email(account.email)}")
+                if ctx.mode == "login":
+                    self._capture_team(ctx)
+                return
             if not ctx.force_login and self._resume_session(ctx):
                 if ctx.mode == "login":
                     self._capture_team(ctx)
@@ -1408,6 +1474,10 @@ class VendorCore:
         ctx.gs, ctx.account = gs, account
         ctx.email = account.email
         ctx.anisette_server = server
+        self._shared.update({
+            "gs": gs, "account": account,
+            "anisette_server": server, "login_at": time.monotonic(),
+        })
         self._capture_anisette_identity(ctx, gs)
         self._save_session(ctx)
         ctx.event("login", "info", f"已恢复登录：{bootstrap_package.mask_email(account.email)}")
@@ -1498,6 +1568,11 @@ class VendorCore:
                     continue
                 ctx.gs, ctx.account = gs, account
                 ctx.anisette_server = server
+                self._shared.update({
+                    "gs": gs, "account": account,
+                    "anisette_server": server,
+                    "login_at": time.monotonic(),
+                })
                 secret_store.vault_set_json(
                     ctx.vault,
                     accounts_mod.route_entry(account.email),
@@ -1524,10 +1599,11 @@ class VendorCore:
         ctx.target_email = email
         registry = self._registry(ctx)
         registry.upsert(email)
-        secret_store.vault_set_json(
-            ctx.vault, accounts_mod.session_entry(email),
-            _account_to_json(ctx.account),
-        )
+        session_json = _account_to_json(ctx.account)
+        if secret_store.vault_get_json(
+                ctx.vault, accounts_mod.session_entry(email)) != session_json:
+            secret_store.vault_set_json(
+                ctx.vault, accounts_mod.session_entry(email), session_json)
         # 添加/重新验证后该账号成为当前；续签非当前账号不抢当前选中。
         if ctx.mode == "login" or not registry.current_email():
             registry.set_current(email)
@@ -1562,7 +1638,9 @@ class VendorCore:
                     },
                     fmt=plistlib.FMT_XML,
                 )
-                ctx.vault.set(secret_store.ANISETTE_IDENTITY_PREFIX + filename, raw)
+                entry = secret_store.ANISETTE_IDENTITY_PREFIX + filename
+                if ctx.vault.get(entry) != raw:
+                    ctx.vault.set(entry, raw)
         except Exception:
             pass
 
@@ -1573,20 +1651,24 @@ class VendorCore:
         except Exception:
             pass
 
-    # -- download ----------------------------------------------------------
+    # -- 准备安装包 ------------------------------------------------------
 
-    def download(self, ctx: Context) -> None:
+    def _prepare_package(self, ctx: Context) -> None:
+        """准备安装包（原 download 步并入门户步）：上传包直接校验，
+        Seal 包拉清单下载。续签只更新描述文件时不调用。"""
+        if ctx.package is not None:
+            return
         if not ctx.is_seal:
             if ctx.preset_ipa_path is None or not ctx.preset_ipa_path.exists():
                 if ctx.mode == "refresh":
                     ctx.download_skipped = True
                     ctx.event(
-                        "download", "info",
+                        "portal", "info",
                         "安装包不在了，先尝试只刷新描述文件",
                     )
                     return
                 raise StepError(
-                    "download",
+                    "portal",
                     "上传的安装包不在了，请重新上传。",
                     retryable=False,
                 )
@@ -1594,9 +1676,9 @@ class VendorCore:
             try:
                 ctx.package = inspect_any_ipa(ctx.ipa_path)
             except PackageError as exc:
-                raise StepError("download", str(exc), retryable=False) from exc
+                raise StepError("portal", str(exc), retryable=False) from exc
             ctx.event(
-                "download",
+                "portal",
                 "info",
                 f"{ctx.app_name} {ctx.package.main.version}，安装包已就绪",
             )
@@ -1607,40 +1689,40 @@ class VendorCore:
             if cached is None:
                 ctx.download_skipped = True
                 ctx.event(
-                    "download",
+                    "portal",
                     "info",
                     "发布清单未配置且无缓存安装包，先尝试只刷新描述文件",
                 )
                 return
             ctx.release, ctx.ipa_path = cached
             ctx.package = inspect_ipa(ctx.ipa_path, ctx.release)
-            ctx.event("download", "info", f"使用缓存的 Seal {ctx.release.version}（已校验哈希）")
+            ctx.event("portal", "info", f"使用缓存的 Seal {ctx.release.version}（已校验哈希）")
             return
 
-        ctx.check_cancelled("download")
+        ctx.check_cancelled("portal")
         manifest = self._fetch_manifest(ctx)
-        ctx.check_cancelled("download")
+        ctx.check_cancelled("portal")
         ios_version = (
             ctx.config.ios_version or ctx.ios_version or _device_ios_version() or ""
         )
         if not ios_version:
-            ctx.event("download", "info", "读不到 iOS 版本")
+            ctx.event("portal", "info", "读不到 iOS 版本")
         try:
             release = select_release(parse_manifest(manifest), ios_version)
         except ManifestError as exc:
-            raise StepError("download", str(exc), retryable=False) from exc
+            raise StepError("portal", str(exc), retryable=False) from exc
         ctx.event(
-            "download", "progress", f"下载 Seal {release.version}（{release.size // 1000000} MB）…"
+            "portal", "progress", f"下载 Seal {release.version}（{release.size // 1000000} MB）…"
         )
         try:
             path = download_release(release, cache_dir, timeout=60.0)
         except ManifestError as exc:
-            raise StepError("download", str(exc)) from exc
+            raise StepError("portal", str(exc)) from exc
         ctx.release, ctx.ipa_path = release, path
         try:
             ctx.package = inspect_ipa(path, release)
         except PackageError as exc:
-            raise StepError("download", str(exc), retryable=False) from exc
+            raise StepError("portal", str(exc), retryable=False) from exc
         ctx.record.update(
             {
                 "version": release.version,
@@ -1700,68 +1782,118 @@ class VendorCore:
                 self._save_record(ctx)
             return manifest
         raise StepError(
-            "download",
+            "portal",
             "Seal 发布清单获取或验签失败，已停止：" + "；".join(errors),
             retryable=False,
         )
 
     # -- portal ------------------------------------------------------------
 
+    # -- portal ------------------------------------------------------------
+
+    def _account_meta(self, ctx: Context) -> dict:
+        try:
+            return self._registry(ctx).get(
+                ctx.email or ctx.target_email) or {}
+        except Exception:
+            return {}
+
+    def _local_certificate(self, ctx: Context) -> Any | None:
+        """本机保险库里的证书+私钥：未过期且配对就直接用，
+        不查门户证书列表。证书被撤销时描述文件校验会发现，
+        调用方再走门户列表兜底。"""
+        from .vendor.baristore import crypto, der
+        from .vendor.baristore.apple import portal as portal_mod
+
+        email = accounts_mod.normalize_email(ctx.email or ctx.target_email)
+        if not email:
+            return None
+        try:
+            cert_der = ctx.vault.get(accounts_mod.cert_entry(email))
+            raw_key = ctx.vault.get(accounts_mod.key_entry(email))
+        except Exception:
+            return None
+        if not cert_der or not raw_key:
+            return None
+        try:
+            info = der.cert_info(bytes(cert_der))
+            key = crypto.rsa_from_der(bytes(raw_key))
+        except Exception:
+            return None
+        if info.not_after and info.not_after < time.time():
+            return None
+        if not portal_mod.spki_matches(
+                info.spki, crypto.rsa_public_pkcs1(key)):
+            return None
+        serial = str(self._account_meta(ctx).get("cert_serial") or "")
+        if ctx.mode == "refresh":
+            saved = str(
+                (ctx.record.get("cert_serial") if ctx.is_seal else "")
+                or ctx.app_record.get("cert_serial") or "")
+            if saved and serial and saved.lower() != serial.lower():
+                return None
+        cert = portal_mod.DevCert(bytes(cert_der), key, serial, "")
+        return cert
+
+    def _saved_team(self, ctx: Context) -> Any | None:
+        """续签快路用登记的 Team，不查 listTeams。登记 Team 与
+        应用登记不一致时不用（换账号续签走完整路径）。"""
+        from .vendor.baristore.apple import portal as portal_mod
+
+        meta = self._account_meta(ctx)
+        team_id = str(meta.get("team_id") or "")
+        saved_team = str(
+            (ctx.record.get("team_id") if ctx.is_seal else "")
+            or ctx.app_record.get("team_id") or "")
+        if not team_id or (saved_team and saved_team != team_id):
+            return None
+        free = meta.get("team_free")
+        if free is None:
+            free = ctx.record.get("is_free_team", True)
+        return portal_mod.Team(
+            team_id, str(meta.get("team_name") or ""), "", bool(free))
+
+    def _main_id(self, ctx: Context, team_id: str) -> str:
+        if ctx.custom_bundle_id:
+            return ctx.custom_bundle_id
+        if ctx.mode == "refresh" and (
+            ctx.app_record.get("signed_id")
+            or (ctx.is_seal and ctx.record.get("main_id"))
+        ):
+            # 续签沿用登记的实际签名身份（含自定义），不重置为默认。
+            return str(
+                ctx.app_record.get("signed_id") or ctx.record["main_id"])
+        if ctx.is_seal:
+            return seal_bundle_id(team_id)
+        if ctx.package is not None:
+            return mapped_bundle_id(ctx.package.main.original_id, team_id)
+        return str(ctx.app_record.get("signed_id") or "")
+
     def portal(self, ctx: Context) -> None:
         from .vendor.baristore.apple import portal as portal_mod
         from .vendor.baristore.device import services
+        from .seal_package import mapped_ids, validate_profile
 
         with self._guard(ctx):
             portal = portal_mod.Portal(ctx.gs, ctx.account)
+            # 续签只更新描述文件：登记齐全时不查 Team/设备/证书/
+            # App ID 列表、不读安装包，只下载新描述文件装上。
+            if ctx.mode == "refresh":
+                team = self._saved_team(ctx)
+                cert = self._local_certificate(ctx)
+                if team is not None and cert is not None:
+                    ctx.team, ctx.cert = team, cert
+                    ctx.main_id = self._main_id(ctx, team.id)
+                    if self._try_profile_refresh(ctx, portal):
+                        return
+                    ctx.event(
+                        "portal", "info",
+                        "只更新描述文件不成功，改为完整重装")
             ctx.team = self._select_team(ctx, portal)
             team_id = ctx.team.id
-            if ctx.custom_bundle_id:
-                ctx.main_id = ctx.custom_bundle_id
-            elif ctx.mode == "refresh" and (
-                ctx.app_record.get("signed_id")
-                or (ctx.is_seal and ctx.record.get("main_id"))
-            ):
-                # 续签沿用登记的实际签名身份（含自定义），不重置为默认。
-                ctx.main_id = str(
-                    ctx.app_record.get("signed_id") or ctx.record["main_id"]
-                )
-            elif ctx.is_seal:
-                ctx.main_id = seal_bundle_id(team_id)
-            elif ctx.package is not None:
-                ctx.main_id = mapped_bundle_id(
-                    ctx.package.main.original_id, team_id
-                )
-            else:
-                ctx.main_id = str(ctx.app_record.get("signed_id") or "")
+            ctx.main_id = self._main_id(ctx, team_id)
             ctx.check_cancelled("portal")
-            try:
-                portal.ensure_device(team_id, ctx.udid, ctx.device_name)
-            except Exception as exc:
-                raise StepError(
-                    "portal", f"向 Apple 注册这台设备失败：{_redact_text(str(exc))}"
-                ) from exc
-            ctx.check_cancelled("portal")
-            ctx.cert = self._certificate(ctx, portal, team_id)
-            ctx.check_cancelled("portal")
-            try:
-                ctx.vault.set(
-                    accounts_mod.cert_entry(ctx.email), ctx.cert.der)
-            except Exception:
-                pass
-            cert_name, cert_expires = self._cert_name_expires(ctx.cert.der)
-            self._registry(ctx).update_meta(
-                ctx.email,
-                team_id=team_id,
-                team_name=str(getattr(ctx.team, "name", "") or ""),
-                cert_serial=str(getattr(ctx.cert, "serial", "") or ""),
-                cert_name=cert_name,
-                cert_expires=cert_expires,
-            )
-            self._capture_anisette_identity(ctx, ctx.gs)
-            self._save_session(ctx)
-
-            if ctx.mode == "refresh" and self._try_profile_refresh(ctx, portal):
-                return
+            self._prepare_package(ctx)
             if ctx.package is None:
                 raise StepError(
                     "portal",
@@ -1769,12 +1901,49 @@ class VendorCore:
                     + ("配置发布清单后运行 seal install。" if ctx.is_seal else "请重新上传安装包。"),
                     retryable=False,
                 )
+            saved_id = str(
+                ctx.app_record.get("signed_id")
+                or (ctx.record.get("main_id") if ctx.is_seal else "")
+                or "")
+            if ctx.mode == "install" or ctx.main_id != saved_id:
+                # 名额满在签名之前就拦，不白签一遍；续签同身份
+                # 已占名额，不重复查桌面。
+                self._check_app_slots(ctx, services)
+            # 设备已在该账号登记过就不重复查/注册。
+            if self._account_meta(ctx).get("device_udid") != ctx.udid:
+                try:
+                    portal.ensure_device(team_id, ctx.udid, ctx.device_name)
+                except Exception as exc:
+                    raise StepError(
+                        "portal",
+                        f"向 Apple 注册这台设备失败：{_redact_text(str(exc))}",
+                    ) from exc
+            ctx.check_cancelled("portal")
+            cert_local = self._local_certificate(ctx)
+            ctx.cert = cert_local or self._certificate(ctx, portal, team_id)
+            ctx.check_cancelled("portal")
+            try:
+                if ctx.vault.get(
+                        accounts_mod.cert_entry(ctx.email)) != ctx.cert.der:
+                    ctx.vault.set(
+                        accounts_mod.cert_entry(ctx.email), ctx.cert.der)
+            except Exception:
+                pass
+            cert_name, cert_expires = self._cert_name_expires(ctx.cert.der)
+            self._registry(ctx).update_meta(
+                ctx.email,
+                team_id=team_id,
+                team_name=str(getattr(ctx.team, "name", "") or ""),
+                team_free=bool(getattr(ctx.team, "free", True)),
+                device_udid=ctx.udid,
+                cert_serial=str(getattr(ctx.cert, "serial", "") or ""),
+                cert_name=cert_name,
+                cert_expires=cert_expires,
+            )
 
-            from .seal_package import independent_extension_dirs, mapped_ids
-
-            # 换账号签名：登记身份带的是别的 Team 后缀，当前账号
-            # 注册必撞 9401（已被别的 Team 占用）。非自定义身份
-            # 直接换当前 Team 后缀，明确告知会装成新应用。
+            # 换账号签名：登记身份带别的 Team 后缀，当前账号注册
+            # 必撞 9401。非自定义身份直接换当前 Team 后缀，
+            # 明确告知会装成新应用。
             if not ctx.custom_bundle_id and _is_other_team_suffix(
                     ctx.main_id, team_id):
                 old_main = ctx.main_id
@@ -1788,10 +1957,9 @@ class VendorCore:
                 main_id_override=ctx.main_id,
             )
             ctx.ids = ids
-            independent = independent_extension_dirs(ctx.package)
-            own_dirs = [ctx.package.main.dir] + [
-                ext.dir for ext in ctx.package.extensions if ext.dir in independent
-            ]
+            # 扩展全部共享主描述文件：只注册主 App 一个 App ID。
+            main_dir = ctx.package.main.dir
+            identifier = ids[main_dir]
             try:
                 inventory = fetch_app_id_inventory(portal, team_id)
                 existing = inventory.app_ids
@@ -1799,121 +1967,90 @@ class VendorCore:
                 raise StepError(
                     "portal", f"读取 App ID 列表失败：{_redact_text(str(exc))}"
                 ) from exc
-            # Bundle ID 大小写不敏感匹配，避免已有 ID 被当缺失重注册
             by_identifier = {
                 a.identifier.lower(): a for a in existing
                 if getattr(a, "identifier", "")}
             self._record_appid_quota(ctx, inventory)
-            missing = [d for d in own_dirs
-                       if ids[d].lower() not in by_identifier]
-            # wd ApplePortalAppIDQuotaPolicy：只有 Apple 本次回复
-            # 明确给出 availableQuantity 才预检拦截；没给就交给
-            # addAppId 裁决。需求=本次要新注册的全部 App ID
-            # （主应用+独立扩展；共享 profile 的扩展不注册不占）。
-            available = getattr(inventory, "available_quantity", None)
-            if missing and available is not None \
-                    and len(missing) > available:
-                raise StepError(
-                    "portal",
-                    f"Apple 当前仅允许新建 {available} 个 App ID，"
-                    f"但本次签名还需要 {len(missing)} 个。"
-                    "等待 Apple 恢复可用名额后再试，或签名已注册的应用。",
-                    retryable=False,
-                )
-            names = {ctx.package.main.dir: ctx.app_name}
-            for ext in ctx.package.extensions:
-                names[ext.dir] = (
-                    ctx.app_name + " " + ext.original_id.rsplit(".", 1)[-1]
-                )
-            profiles: dict[str, tuple[bytes, ProfileInfo]] = {}
-            app_id_identifiers: list[str] = []
-            for directory in own_dirs:
-                ctx.check_cancelled("portal")
-                identifier = ids[directory]
-                app_id = by_identifier.get(identifier.lower())
-                if app_id is None:
-                    ctx.event("portal", "progress", f"注册 App ID：{identifier}")
+            app_id = by_identifier.get(identifier.lower())
+            newly_registered = 0
+            if app_id is None:
+                # wd 口径：只有 Apple 明确给出 availableQuantity
+                # 才预检拦截；没给就交给 addAppId 裁决。
+                available = getattr(inventory, "available_quantity", None)
+                if available is not None and available < 1:
+                    raise StepError(
+                        "portal",
+                        f"Apple 当前仅允许新建 {available} 个 App ID，"
+                        "但本次签名还需要 1 个。"
+                        "等待 Apple 恢复可用名额后再试，或签名已注册的应用。",
+                        retryable=False,
+                    )
+                ctx.event("portal", "progress", f"注册 App ID：{identifier}")
+                try:
+                    app_id = portal.add_app_id(
+                        team_id, identifier, ctx.app_name)
+                    newly_registered = 1
+                except Exception as exc:
+                    text = str(exc)
+                    if "9401" not in text and "not available" not in text:
+                        raise StepError(
+                            "portal",
+                            f"注册 App ID {identifier} 失败："
+                            f"{_redact_text(text)}",
+                        ) from exc
+                    # 9401：先重查列表，已在本账号名下就复用；
+                    # 不在则属别的 Team，非自定义换后缀重试一次。
                     try:
-                        app_id = portal.add_app_id(team_id, identifier, names[directory])
-                    except Exception as exc:
-                        text = str(exc)
-                        if "9401" not in text and "not available" not in text:
+                        fresh = fetch_app_id_inventory(portal, team_id)
+                        for entry in fresh.app_ids:
+                            if getattr(entry, "identifier", ""):
+                                by_identifier[
+                                    entry.identifier.lower()] = entry
+                    except Exception:
+                        pass
+                    app_id = by_identifier.get(identifier.lower())
+                    if app_id is None:
+                        if ctx.custom_bundle_id:
                             raise StepError(
                                 "portal",
-                                f"注册 App ID {identifier} 失败：{_redact_text(text)}",
+                                f"Bundle ID {identifier} 已被别的"
+                                " Team 占用（Apple 9401），换一个"
+                                " Bundle ID 再签。",
+                                retryable=False,
                             ) from exc
-                        # 9401：先重查列表，已在本账号名下就复用
-                        # （列表滞后/并发注册）；不在则属别的 Team，
-                        # 非自定义身份换当前 Team 后缀重试一次。
-                        try:
-                            fresh = fetch_app_id_inventory(portal, team_id)
-                            for entry in fresh.app_ids:
-                                if getattr(entry, "identifier", ""):
-                                    by_identifier[
-                                        entry.identifier.lower()] = entry
-                        except Exception:
-                            pass
+                        new_identifier = _remap_to_team(identifier, team_id)
+                        if new_identifier.lower() == identifier.lower():
+                            new_identifier = mapped_bundle_id(
+                                identifier + ".seal", team_id)
+                        ctx.event(
+                            "portal", "info",
+                            f"{identifier} 已被别的 Team 占用，"
+                            f"改用 {new_identifier}")
+                        identifier = new_identifier
+                        ctx.main_id = identifier
+                        ids = mapped_ids(
+                            ctx.package, team_id, seal=ctx.is_seal,
+                            main_id_override=identifier)
+                        ctx.ids = ids
                         app_id = by_identifier.get(identifier.lower())
                         if app_id is None:
-                            if ctx.custom_bundle_id:
+                            try:
+                                app_id = portal.add_app_id(
+                                    team_id, identifier, ctx.app_name)
+                                newly_registered = 1
+                            except Exception as exc2:
                                 raise StepError(
                                     "portal",
-                                    f"Bundle ID {identifier} 已被别的"
-                                    " Team 占用（Apple 9401），换一个"
-                                    " Bundle ID 再签。",
-                                    retryable=False,
-                                ) from exc
-                            if directory == ctx.package.main.dir:
-                                new_identifier = _remap_to_team(
-                                    identifier, team_id)
-                                if new_identifier.lower() == \
-                                        identifier.lower():
-                                    new_identifier = mapped_bundle_id(
-                                        identifier + ".seal", team_id)
-                            else:
-                                # 扩展必须挂主 ID 之下：取末段
-                                # （去掉别的 Team 后缀）拼到主 ID
-                                tail = identifier.rsplit(".", 1)[-1]
-                                if _is_other_team_suffix(
-                                        identifier, team_id):
-                                    tail = identifier.rsplit(
-                                        ".", 2)[-2]
-                                new_identifier = (
-                                    ctx.main_id + "." + tail + "."
-                                    + team_id)
-                            ctx.event(
-                                "portal", "info",
-                                f"{identifier} 已被别的 Team 占用，"
-                                f"改用 {new_identifier}")
-                            identifier = new_identifier
-                            ids[directory] = identifier
-                            if directory == ctx.package.main.dir:
-                                ctx.main_id = identifier
-                                # 扩展身份同步挂到新主 ID 之下
-                                ids.update(mapped_ids(
-                                    ctx.package, team_id,
-                                    seal=ctx.is_seal,
-                                    main_id_override=identifier))
-                            app_id = by_identifier.get(identifier.lower())
-                            if app_id is None:
-                                try:
-                                    app_id = portal.add_app_id(
-                                        team_id, identifier,
-                                        names[directory])
-                                except Exception as exc2:
-                                    raise StepError(
-                                        "portal",
-                                        f"注册 App ID {identifier} "
-                                        f"失败：{_redact_text(str(exc2))}",
-                                    ) from exc2
-                    by_identifier[identifier.lower()] = app_id
-                app_id_identifiers.append(identifier)
-                if not ctx.is_seal and directory == ctx.package.main.dir:
-                    self._register_app_groups(
-                        ctx, portal, team_id, by_identifier, ids
-                    )
-                    self._ensure_memory_capability(ctx, portal, team_id, app_id)
-                ctx.event("portal", "progress", f"获取描述文件：{identifier}")
+                                    f"注册 App ID {identifier} "
+                                    f"失败：{_redact_text(str(exc2))}",
+                                ) from exc2
+                by_identifier[identifier.lower()] = app_id
+            if not ctx.is_seal:
+                self._register_app_groups(
+                    ctx, portal, team_id, by_identifier, ids)
+            ctx.event("portal", "progress", f"获取描述文件：{identifier}")
+
+            def fetch_profile() -> tuple[bytes, ProfileInfo]:
                 try:
                     profile = portal.profile(team_id, app_id)
                 except Exception as exc:
@@ -1921,8 +2058,6 @@ class VendorCore:
                         "portal",
                         f"获取描述文件失败：{_redact_text(str(exc))}",
                     ) from exc
-                from .seal_package import validate_profile
-
                 try:
                     info = validate_profile(
                         profile,
@@ -1933,42 +2068,65 @@ class VendorCore:
                         udid=ctx.udid,
                     )
                 except PackageError as exc:
-                    raise StepError("portal", str(exc), retryable=False) from exc
-                if (
-                    directory == ctx.package.main.dir
-                    and ctx.memory_limit == "on"
-                    and MEMORY_LIMIT_ENTITLEMENT not in info.entitlements
-                ):
                     raise StepError(
-                        "portal",
-                        "Apple 给的描述文件没有授权 increased-memory-limit"
-                        "（内存限制解除），已停止：这个账号开不了该能力，"
-                        "或门户请求还没生效，稍后重试。",
-                        retryable=False,
-                    )
-                profiles[directory] = (profile, info)
+                        "portal", str(exc), retryable=False) from exc
+                return profile, info
+
+            try:
+                profile, info = fetch_profile()
+            except StepError as exc:
+                # 本机证书已被撤销、或设备不在描述文件里：补齐
+                # 状态后重取一次，不直接失败。
+                if cert_local is not None and "证书" in exc.message:
+                    ctx.cert = self._certificate(ctx, portal, team_id)
+                    profile, info = fetch_profile()
+                elif "这台设备" in exc.message:
+                    portal.ensure_device(
+                        team_id, ctx.udid, ctx.device_name)
+                    self._registry(ctx).update_meta(
+                        ctx.email, device_udid=ctx.udid)
+                    profile, info = fetch_profile()
+                else:
+                    raise
+            if MEMORY_LIMIT_ENTITLEMENT not in info.entitlements:
+                # 描述文件没带内存能力才向门户请求，再取一次；
+                # 已带就不重复请求。
+                if self._ensure_memory_capability(
+                        ctx, portal, team_id, app_id):
+                    profile, info = fetch_profile()
+            if (
+                ctx.memory_limit == "on"
+                and MEMORY_LIMIT_ENTITLEMENT not in info.entitlements
+            ):
+                raise StepError(
+                    "portal",
+                    "Apple 给的描述文件没有授权 increased-memory-limit"
+                    "（内存限制解除），已停止：这个账号开不了该能力，"
+                    "或门户请求还没生效，稍后重试。",
+                    retryable=False,
+                )
             self._record_appid_quota(
-                ctx, inventory, newly_registered=len(missing))
-            main_portal = by_identifier.get(
-                ids[ctx.package.main.dir].lower())
-            if main_portal is not None:
-                ctx.portal_app_id = str(
-                    getattr(main_portal, "id", "") or "")
-            ctx.profiles = profiles
-            ctx.app_id_identifiers = app_id_identifiers
-            ctx.expires = min(info.expires for _, info in profiles.values())
+                ctx, inventory, newly_registered=newly_registered)
+            ctx.portal_app_id = str(getattr(app_id, "id", "") or "")
+            ctx.profiles = {main_dir: (profile, info)}
+            ctx.app_id_identifiers = [identifier]
+            ctx.expires = info.expires
             if ctx.is_seal:
                 ctx.record.update(
                     {
                         "team_id": team_id,
                         "team_name": ctx.team.name,
-                        "is_free_team": bool(getattr(ctx.team, "free", True)),
+                        "is_free_team": bool(
+                            getattr(ctx.team, "free", True)),
                         "main_id": ctx.main_id,
                         "cert_serial": ctx.cert.serial,
-                        "signing_email": accounts_mod.normalize_email(ctx.email),
+                        "portal_app_id": ctx.portal_app_id,
+                        "signing_email": accounts_mod.normalize_email(
+                            ctx.email),
                     }
                 )
                 self._save_record(ctx)
+
 
     def _register_app_groups(self, ctx, portal, team_id, by_identifier, ids) -> None:
         """上传应用带 App Group 时尽量注册并绑定；失败只降级不阻断安装。"""
@@ -1984,6 +2142,9 @@ class VendorCore:
         main_app_id = by_identifier.get(ids[ctx.package.main.dir].lower())
         if main_app_id is None:
             return
+        features = getattr(main_app_id, "features", {}) or {}
+        if features.get("APG3427HIY") is True:
+            return  # 共享容器已开，不重复查/绑定
         mapped_group = "group." + ctx.main_id
         try:
             group_id = portal.group_id(team_id, mapped_group)
@@ -1998,14 +2159,13 @@ class VendorCore:
             _log("portal: app group failed: %s" % _redact_text(str(exc)))
 
     def _ensure_memory_capability(self, ctx, portal, team_id, app_id) -> None:
-        """主 App 需要 increased-memory-limit 时向门户请求 capability
-        （vendor portal.add_increased_memory，免费 Team 可用），必须在
-        取描述文件之前，profile 才会带该 entitlement。
+        """描述文件没带 increased-memory-limit 时才向门户请求
+        capability（已带不重复请求）。返回 True 表示请求成功、
+        调用方应重取描述文件。
 
         memory_limit=on：请求失败明确报错停下，不假装成功。
         auto 且包本身带该 entitlement：同样请求以保留原能力，失败
-        只降级（签名时丢掉该项，与原有未授权能力处理一致）。
-        off/auto 且包不带：不请求。
+        只降级。off/auto 且包不带：不请求。
         """
         wants = ctx.memory_limit == "on" or (
             ctx.memory_limit == "auto"
@@ -2013,10 +2173,11 @@ class VendorCore:
             and MEMORY_LIMIT_ENTITLEMENT in ctx.package.main.entitlements
         )
         if not wants:
-            return
+            return False
         try:
             portal.add_increased_memory(team_id, app_id)
             ctx.event("portal", "info", "已为这个应用开启内存限制解除")
+            return True
         except Exception as exc:
             if ctx.memory_limit == "on":
                 raise StepError(
@@ -2029,6 +2190,7 @@ class VendorCore:
                 "portal", "info",
                 "这个账号开不了内存限制解除，应用将按普通内存上限运行",
             )
+            return False
 
     def _select_team(self, ctx: Context, portal: Any) -> Any:
         try:
@@ -2340,45 +2502,61 @@ class VendorCore:
         portal.revoke(team_id, serials[labels.index(pick)])
 
     def _try_profile_refresh(self, ctx: Context, portal: Any) -> bool:
-        """refresh 快捷路径：同证书同身份只换描述文件（misagent）。"""
+        """续签只更新描述文件：同证书同身份时下载新描述文件装上
+        即收尾（misagent），不重签名、不重装、不读安装包。
+
+        门户 App ID 用登记的 portal_app_id 直取，不查 App ID
+        列表；登记缺失时查一次列表并记下，下次直取。任何一步
+        不成立返回 False，调用方走完整重装兜底。"""
+        from types import SimpleNamespace
+
         from .vendor.baristore.device import services
         from .seal_package import validate_profile
 
         if ctx.is_seal:
-            record = ctx.record
-            saved_main = record.get("main_id")
-            saved_serial = record.get("cert_serial")
-            saved_team = record.get("team_id")
+            saved_main = ctx.record.get("main_id")
+            saved_serial = ctx.record.get("cert_serial")
+            saved_team = ctx.record.get("team_id")
+            portal_app_id = str(ctx.record.get("portal_app_id") or "")
         else:
             saved_main = ctx.app_record.get("signed_id")
             saved_serial = ctx.app_record.get("cert_serial")
             saved_team = ctx.app_record.get("team_id")
+            portal_app_id = str(ctx.app_record.get("portal_app_id") or "")
         if (
             saved_main != ctx.main_id
-            or saved_serial != ctx.cert.serial
             or saved_team != ctx.team.id
+            or (saved_serial and ctx.cert is not None
+                and str(ctx.cert.serial).lower()
+                != str(saved_serial).lower())
         ):
             return False
         try:
             installed = services.installed_apps(ctx.session)
         except Exception:
             return False
-        if not any(a.get("CFBundleIdentifier") == ctx.main_id for a in installed):
+        if not any(a.get("CFBundleIdentifier") == ctx.main_id
+                   for a in installed):
             return False
+        if not portal_app_id:
+            try:
+                inventory = fetch_app_id_inventory(portal, ctx.team.id)
+            except Exception:
+                return False
+            self._record_appid_quota(ctx, inventory)
+            app_id = next(
+                (a for a in inventory.app_ids
+                 if a.identifier.lower() == ctx.main_id.lower()), None)
+            if app_id is None:
+                return False
+            portal_app_id = str(getattr(app_id, "id", "") or "")
+            if not portal_app_id:
+                return False
+        ctx.portal_app_id = portal_app_id
+        app_ref = SimpleNamespace(
+            id=portal_app_id, identifier=ctx.main_id)
         try:
-            inventory = fetch_app_id_inventory(portal, ctx.team.id)
-            app_ids = inventory.app_ids
-        except Exception:
-            return False
-        self._record_appid_quota(ctx, inventory)
-        app_id = next(
-            (a for a in app_ids
-             if a.identifier.lower() == ctx.main_id.lower()), None)
-        if app_id is None:
-            return False
-        ctx.portal_app_id = str(getattr(app_id, "id", "") or "")
-        try:
-            profile = portal.profile(ctx.team.id, app_id)
+            profile = portal.profile(ctx.team.id, app_ref)
             info = validate_profile(
                 profile,
                 team_id=ctx.team.id,
@@ -2391,31 +2569,25 @@ class VendorCore:
                 ctx.memory_limit == "on"
                 and MEMORY_LIMIT_ENTITLEMENT not in info.entitlements
             ):
-                # 已装应用带内存 entitlement、新 profile 没授权会装
-                # 上打不开；退回完整重装去门户重新请求 capability。
-                ctx.event(
-                    "portal", "info",
-                    "新描述文件没带内存限制解除，改为完整重装",
-                )
+                # 已装应用带内存 entitlement、新 profile 没授权会
+                # 打不开；退回完整重装去门户重新请求 capability。
                 return False
             services.install_profile(ctx.session, profile)
         except Exception as exc:
-            ctx.event(
-                "portal",
-                "info",
-                f"只刷新描述文件不成功（{_redact_text(str(exc))}），改为完整重装",
-            )
+            _log("portal: profile refresh failed: %s"
+                 % _redact_text(str(exc)))
             return False
         ctx.profile_refreshed = True
         ctx.profile_expires = info.expires
         ctx.expires = info.expires
         if ctx.is_seal:
             ctx.record["expires"] = info.expires
+            ctx.record["portal_app_id"] = portal_app_id
             self._save_record(ctx)
         ctx.event(
             "portal",
             "info",
-            f"描述文件已刷新，{ctx.app_name} 可继续使用到 "
+            f"描述文件已更新，{ctx.app_name} 可继续使用到 "
             + time.strftime("%Y-%m-%d", time.localtime(info.expires)),
         )
         return True
@@ -2427,12 +2599,7 @@ class VendorCore:
 
         if ctx.package is None or (ctx.is_seal and ctx.release is None):
             raise StepError("sign", "没有已校验的安装包。", retryable=False)
-        if ctx.is_seal and ctx.release is not None:
-            # 签名前再次校验下载文件未被替换。
-            try:
-                verify_file(ctx.package.path, ctx.release)
-            except ManifestError as exc:
-                raise StepError("sign", str(exc), retryable=False) from exc
+        # 安装包在准备时已校验哈希/身份，签名不再整包重算哈希。
         out_name = "Seal-signed.ipa" if ctx.is_seal else "app-signed.ipa"
         out_path = ctx.config.state_dir / "work" / out_name
         ctx.signed_path = out_path
@@ -2498,8 +2665,6 @@ class VendorCore:
         if ctx.signed_path is None or not ctx.signed_path.exists():
             raise StepError("install", "签名包不存在。", retryable=False)
         with self._guard(ctx):
-            self._check_app_slots(ctx, services)
-
             def progress(stage, pct):
                 ctx.check_cancelled("install")
                 label = "发送到手机" if stage == "Sending" else "安装中"
