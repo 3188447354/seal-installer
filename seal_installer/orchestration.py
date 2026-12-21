@@ -54,6 +54,11 @@ from .state import default_state_dir
 STEP_IDS = tuple(step.step_id for step in INSTALL_STEPS)
 # 证书刚签发/pending 时门户列表滞后：重查间隔（秒），首查不等。
 CERT_POLL_WAITS = (0, 2, 4)
+# 交接写包总时限：桌面已装后交接只是锦上添花，超时对账确认
+# 已装就收尾成功，绝不无限转圈（此前问密码等 10 分钟）。
+HANDOFF_TIMEOUT = 30.0
+# 安装完成信号丢失/桌面列表滞后时对账轮询间隔。
+INSTALL_RECONCILE_WAITS = (0, 2, 4)
 
 
 def _is_other_team_suffix(identifier: str, team_id: str) -> bool:
@@ -1021,7 +1026,10 @@ class VendorCore:
             try:
                 self._fresh_login(ctx, ctx.email, password)
             finally:
-                ctx.password = None
+                # 安装/续签保留到交接步用（内存里，run 结束必清）；
+                # 交接步不再单独问密码卡住已装成功的流程。
+                if ctx.mode not in ("install", "refresh"):
+                    ctx.password = None
             if ctx.mode == "login":
                 self._capture_team(ctx)
                 password = ""
@@ -2461,6 +2469,29 @@ class VendorCore:
 
     # -- install -------------------------------------------------------------
 
+    def _device_has_app(self, ctx: Context, services: Any) -> bool | None:
+        """对账桌面已装列表：True 已装 / False 确认没装 / None 查不到。"""
+        try:
+            installed = services.installed_apps(ctx.session)
+        except Exception:
+            return None
+        if not installed:
+            return False
+        return any(
+            a.get("CFBundleIdentifier") == ctx.main_id for a in installed
+        )
+
+    def _reconcile_installed(self, ctx: Context, services: Any,
+                             step: str) -> bool:
+        """轮询对账：桌面出现目标应用立即判定已装成功。"""
+        for wait in INSTALL_RECONCILE_WAITS:
+            if wait:
+                time.sleep(wait)
+            ctx.check_cancelled(step)
+            if self._device_has_app(ctx, services):
+                return True
+        return False
+
     def install(self, ctx: Context) -> None:
         from .vendor.baristore.device import services
 
@@ -2479,19 +2510,26 @@ class VendorCore:
             except CancelledError:
                 raise
             except Exception as exc:
-                raise StepError(
-                    "install", _install_message(str(exc))
-                ) from exc
-            try:
-                installed = services.installed_apps(ctx.session)
-            except Exception:
-                installed = []
-            if installed and not any(
-                a.get("CFBundleIdentifier") == ctx.main_id for a in installed
-            ):
-                raise StepError(
-                    "install", f"安装完成但设备上找不到 {ctx.app_name}，请重试或看日志。"
-                )
+                # 完成信号可能丢了但桌面已装（MJ 实测）：先对账，
+                # 桌面有就判定成功收尾，不报失败、不无限等。
+                if self._reconcile_installed(ctx, services, "install"):
+                    ctx.event(
+                        "install", "info",
+                        f"设备已确认 {ctx.app_name} 安装完成。",
+                    )
+                else:
+                    raise StepError(
+                        "install", _install_message(str(exc))
+                    ) from exc
+            else:
+                present = self._device_has_app(ctx, services)
+                if present is False and not self._reconcile_installed(
+                    ctx, services, "install"
+                ):
+                    raise StepError(
+                        "install",
+                        f"安装完成但设备上找不到 {ctx.app_name}，请重试或看日志。",
+                    )
         if ctx.is_seal:
             ctx.record.update(
                 {
@@ -2539,11 +2577,10 @@ class VendorCore:
 
         if ctx.package is None or ctx.cert is None or ctx.pairing_record is None:
             raise StepError("handoff", "交接所需状态不完整。", retryable=False)
+        # 密码只用本次新鲜登录留在内存里的那份；会话恢复的续签
+        # 没有密码就无密码交接，绝不再弹提问等 10 分钟——桌面
+        # 已装好，却卡在交接转圈正是这么来的（MJ 实测）。
         password = ctx.password
-        if password is None:
-            password = ctx.callbacks.ask_text(
-                "Apple ID 密码（可留空）", True
-            ) or None
         now = datetime.now(timezone.utc)
         package_id = str(uuid.uuid4())
         record_id = str(ctx.record.get("account_record_id") or uuid.uuid4())
@@ -2606,33 +2643,66 @@ class VendorCore:
         )
         envelope, package_id, key = bootstrap_package.encrypt_package(payload, now=now)
         ctx.bootstrap_url = bootstrap_package.bootstrap_url(package_id, key)
-        with self._guard(ctx):
-            afc = services.app_container(ctx.session, ctx.main_id, False)
-            try:
+
+        def write_package() -> None:
+            with self._guard(ctx):
+                afc = services.app_container(ctx.session, ctx.main_id, False)
                 try:
-                    afc.mkdir("/Documents")
-                except Exception:
-                    pass
-                afc.write_file(
-                    "/Documents/" + bootstrap_package.BOOTSTRAP_FILENAME,
-                    io.BytesIO(envelope),
-                    len(envelope),
+                    try:
+                        afc.mkdir("/Documents")
+                    except Exception:
+                        pass
+                    afc.write_file(
+                        "/Documents/" + bootstrap_package.BOOTSTRAP_FILENAME,
+                        io.BytesIO(envelope),
+                        len(envelope),
+                    )
+                finally:
+                    afc.close()
+
+        # 写包限时：AFC 卡住不许拖住已装成功的续签。超时/失败
+        # 先对账桌面，Seal 在桌面就成功收尾并明说交接没送达。
+        failure: list[BaseException] = []
+
+        def run_write() -> None:
+            try:
+                write_package()
+            except BaseException as exc:  # noqa: BLE001 - 回主线程判定
+                failure.append(exc)
+
+        worker = threading.Thread(
+            target=run_write, daemon=True, name="handoff-write",
+        )
+        worker.start()
+        worker.join(HANDOFF_TIMEOUT)
+        ctx.password = None
+        if worker.is_alive() or failure:
+            if self._device_has_app(ctx, services):
+                ctx.bootstrap_url = ""
+                ctx.event(
+                    "handoff", "info",
+                    "Seal 已安装，交接包没送达；手动打开 Seal 登录即可，"
+                    "下次续签会再交接。",
                 )
-            except Exception as exc:
+                self._save_record(ctx)
+                return
+            if worker.is_alive():
                 raise StepError(
                     "handoff",
-                    f"把交接包放进 Seal 失败：{_redact_text(str(exc))}。"
-                    "Seal 已安装，重新运行 seal refresh 可重试交接。",
-                ) from exc
-            finally:
-                afc.close()
+                    "把交接包放进 Seal 超时，且设备上没确认到 Seal，"
+                    "请重试或看日志。",
+                )
+            raise StepError(
+                "handoff",
+                f"把交接包放进 Seal 失败：{_redact_text(str(failure[0]))}。"
+                "Seal 已安装，重新运行 seal refresh 可重试交接。",
+            ) from failure[0]
         secret_store.vault_set_json(
             ctx.vault,
             secret_store.PENDING_BOOTSTRAP,
             {"package_id": package_id, "url": ctx.bootstrap_url},
         )
         self._save_record(ctx)
-        ctx.password = None
 
     # -- open ----------------------------------------------------------------
 
@@ -2655,10 +2725,9 @@ class VendorCore:
         except Exception:
             opened = False
         if not opened:
-            raise StepError(
-                "open",
-                "Seal 已安装，请手动打开。",
-            )
+            # 已装成功，自动打开失败不许把整轮变失败。
+            ctx.event("open", "info", "Seal 已安装，请手动打开。")
+            return
         ctx.vault.delete(secret_store.PENDING_BOOTSTRAP)
         ctx.record["handoff_opened_at"] = int(time.time())
         self._save_record(ctx)

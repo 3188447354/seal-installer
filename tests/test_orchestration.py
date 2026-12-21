@@ -514,3 +514,175 @@ class RefreshCancelPairNetworkTest(unittest.TestCase):
         self.assertIn("SSLEOFError", inspect.getsource(http.Client._send))
         self.assertEqual(portal.RETRY_WAITS, (1, 3, 6))
         self.assertIn("headers", inspect.getsource(portal.Portal.call))
+
+
+class HandoffReconcileTest(unittest.TestCase):
+    """桌面已装却卡交接：交接不许拖住已成功的安装/续签。"""
+
+    def _ctx(self, tmp, events):
+        from types import SimpleNamespace
+
+        from seal_installer.orchestration import Context, InstallerConfig
+
+        def ask_text(prompt, secret):
+            raise AssertionError("交接不许再问密码卡住流程")
+
+        ctx = Context(
+            config=InstallerConfig(state_dir=Path(tmp)),
+            callbacks=Callbacks(on_event=events.append, ask_text=ask_text),
+            vault=FakeVault(),
+            mode="refresh",
+        )
+        ctx.main_id = "com.mjorb.seal.CT8QZ7352B"
+        ctx.email = "mjorb@example.com"
+        ctx.udid = "00008110-001234567890ABCD"
+        ctx.package = SimpleNamespace(
+            extensions=[],
+            main=SimpleNamespace(dir="Payload/Seal.app", version="1.1.17",
+                                 build="1"),
+        )
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        from cryptography.x509.oid import NameOID
+
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Test")])
+        cert = (
+            x509.CertificateBuilder()
+            .subject_name(name).issuer_name(name)
+            .public_key(key.public_key()).serial_number(0xABC123)
+            .not_valid_before(datetime.now(timezone.utc))
+            .not_valid_after(
+                datetime.now(timezone.utc) + timedelta(days=7))
+            .sign(key, hashes.SHA256())
+        )
+        ctx.cert = SimpleNamespace(
+            der=cert.public_bytes(serialization.Encoding.DER), key=key,
+            serial="ABC123", machine_id="",
+        )
+        ctx.pairing_record = SimpleNamespace(
+            remote_only_xml=lambda: b"<plist/>",
+            host=SimpleNamespace(alt_irk=b"\x01" * 16),
+        )
+        ctx.account = SimpleNamespace(
+            email=ctx.email, adsid="123", xcode_token="token",
+        )
+        ctx.team = SimpleNamespace(id="CT8QZ7352B", name="Wan", free=True)
+        ctx.gs = SimpleNamespace(
+            anisette=SimpleNamespace(adi_pb=b"", keychain_id=b"",
+                                     info={}),
+        )
+        ctx.session = object()
+        return ctx
+
+    def _patch_services(self, **attrs):
+        from unittest import mock
+
+        from seal_installer.vendor.baristore.device import services
+
+        patchers = [
+            mock.patch.object(services, name, value)
+            for name, value in attrs.items()
+        ]
+        for patcher in patchers:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        return services
+
+    def test_handoff_afc_hang_times_out_and_reconciles_installed(self):
+        import time as time_mod
+        from unittest import mock
+
+        from seal_installer import orchestration
+
+        events = []
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx = self._ctx(tmp, events)
+
+            def hang_container(session, bundle_id, documents_only):
+                time_mod.sleep(5)
+                raise AssertionError("不应等到 AFC 自己醒")
+
+            self._patch_services(
+                app_container=hang_container,
+                installed_apps=lambda session: [
+                    {"CFBundleIdentifier": ctx.main_id},
+                ],
+            )
+            started = time_mod.monotonic()
+            with mock.patch.object(orchestration, "HANDOFF_TIMEOUT", 0.2):
+                orchestration.VendorCore().handoff(ctx)  # 不抛、不卡
+            self.assertLess(time_mod.monotonic() - started, 3)
+        self.assertTrue(any(
+            e.step == "handoff" and "已安装" in e.message for e in events
+        ))
+
+    def test_handoff_afc_failure_still_succeeds_when_installed(self):
+        from seal_installer import orchestration
+
+        events = []
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx = self._ctx(tmp, events)
+
+            def refuse(session, bundle_id, documents_only):
+                raise RuntimeError("house arrest refused")
+
+            self._patch_services(
+                app_container=refuse,
+                installed_apps=lambda session: [
+                    {"CFBundleIdentifier": ctx.main_id},
+                ],
+            )
+            orchestration.VendorCore().handoff(ctx)
+        self.assertTrue(any(
+            e.step == "handoff" and "已安装" in e.message for e in events
+        ))
+
+    def test_install_signal_lost_reconciles_desktop_installed(self):
+        from seal_installer import orchestration
+
+        events = []
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx = self._ctx(tmp, events)
+            ctx.signed_path = Path(tmp) / "signed.ipa"
+            ctx.signed_path.write_bytes(b"ipa")
+            ctx.expires = 1893456000
+
+            def lost(session, path, progress):
+                raise TimeoutError("no Complete reply")
+
+            self._patch_services(
+                install=lost,
+                installed_apps=lambda session: [
+                    {"CFBundleIdentifier": ctx.main_id},
+                ],
+            )
+            orchestration.VendorCore().install(ctx)  # 桌面已装即成功
+        self.assertEqual(ctx.record.get("main_id"), ctx.main_id)
+        self.assertTrue(any(
+            e.step == "install" and "已确认" in e.message for e in events
+        ))
+
+    def test_install_failure_not_installed_still_fails(self):
+        from seal_installer import orchestration
+
+        events = []
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx = self._ctx(tmp, events)
+            ctx.signed_path = Path(tmp) / "signed.ipa"
+            ctx.signed_path.write_bytes(b"ipa")
+
+            def lost(session, path, progress):
+                raise TimeoutError("no Complete reply")
+
+            self._patch_services(
+                install=lost,
+                installed_apps=lambda session: [],
+            )
+            from unittest import mock
+
+            with mock.patch.object(
+                orchestration, "INSTALL_RECONCILE_WAITS", (0,)
+            ), self.assertRaises(StepError):
+                orchestration.VendorCore().install(ctx)
