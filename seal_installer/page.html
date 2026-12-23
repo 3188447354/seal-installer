@@ -2377,6 +2377,7 @@ let drawerSuppressedFor = ""; // 用户关掉进度抽屉后，本轮不再自�
 let lastStageTitle = "";
 let prevPhase = "idle";
 let outcomeShownSig = ""; // 同一次失败/完成只弹一次，轮询不重复弹
+let certExportShownSeq = 0; // 导出证书弹窗同一次结果只弹一次
 let sawRunning = false; // 只提示本页见证的运行结果，刷新不重放旧结果
 let outcomeInDrawer = false; // 抽屉已显示结果，关抽屉不再 toast
 let outcomeBaseline = null; // 首开记结果序号基线，历史结果不弹
@@ -5900,6 +5901,23 @@ function render(state) {
   if (outcomeBaseline === null) {
     outcomeBaseline = state.phase === "running" ? oseq : oseq;
   }
+  /* 签/续签 Seal 成功自动弹导出证书（抽屉开着也弹，压在抽屉
+     上）；同一次结果只弹一次，取消/保存后不重复，签其他应用
+     后端不给 cert_export 标记不弹，刷新页面旧结果不重放。 */
+  if (state.phase === "done" && state.result &&
+      state.result.cert_export && sawRunning &&
+      oseq > outcomeBaseline && certExportShownSeq !== oseq) {
+    certExportShownSeq = oseq;
+    showAlert({
+      title: "导出证书给 Seal 使用",
+      message: "保存 p12 到文件夹，在 Seal 账号证书行点「导入开发证书」选它，密码留空。",
+      buttons: [
+        {label: "保存到文件夹", role: "default",
+         onClick: () => saveSealCertificate()},
+        {label: "取消", role: "cancel"}
+      ]
+    });
+  }
   if (!sawRunning || outcomeInDrawer || oseq <= outcomeBaseline) {
     setCancelVisible(!!(state.can_cancel && !drawerOpen));
     return;
@@ -5946,6 +5964,18 @@ function render(state) {
   }
 
   setCancelVisible(!!(state.can_cancel && !drawerOpen));
+}
+
+async function saveSealCertificate() {
+  const result = await action({action: "save_seal_certificate"});
+  if (result.status === 200) {
+    showAlert({
+      title: "已保存证书文件",
+      message: (result.data && result.data.saved) ||
+        "已保存到文件 App。",
+      buttons: [{label: "知道了", role: "default"}]
+    });
+  }
 }
 
 let logDrawerOpen = false;

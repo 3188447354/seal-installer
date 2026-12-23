@@ -58,6 +58,7 @@ ALLOWED_ACTIONS = frozenset({
     "select_account", "delete_account", "set_tab", "set_ui",
     "set_remember_passphrase", "refresh_list", "clear_log",
     "refresh_portal_apps", "export_certificate", "import_certificate",
+    "save_seal_certificate",
 })
 RUN_MODES = ("install", "refresh", "pair", "login", "check")
 UI_VIEWS = ("apps", "me", "device", "account", "cert",
@@ -217,6 +218,7 @@ class GuideBridge:
         self.pair_force = False  # 主动重新配对意图，页面重载后靠它恢复
         self._question: _Question | None = None
         self._result: dict | None = None
+        self._cert_export_offer: dict | None = None
         self._error: dict | None = None
         self._started_at = 0.0
         self._outcome_seq = 0  # 结果序号：页面首开记基线，旧结果不重放
@@ -258,11 +260,13 @@ class GuideBridge:
             self._pairing = None
             self._question = None
             self._result = None
+            self._cert_export_offer = None
             self._error = None
             self._started_at = time.monotonic()
             return True
 
-    def finish(self, result: Any, summary: str = "") -> None:
+    def finish(self, result: Any, summary: str = "",
+               cert_result: Any = None) -> None:
         with self._lock:
             self._phase = "done"
             self._outcome_seq += 1
@@ -274,6 +278,27 @@ class GuideBridge:
             self._result = _result_snapshot(result)
             if summary:
                 self._result["summary"] = redact_text(summary)
+            # 签/续签 Seal 成功才挂导出证书 offer：账号+本次签名
+            # 证书序列号只存服务端，页面只拿到 cert_export 标记，
+            # 保存时按序列号回读核对，导不出另一张证书。
+            source = cert_result if cert_result is not None else result
+            email = str(getattr(source, "account_email", "") or "")
+            serial = str(getattr(source, "cert_serial", "") or "")
+            if getattr(source, "is_seal", False) and email and serial:
+                self._cert_export_offer = {
+                    "email": email, "serial": serial}
+                self._result["cert_export"] = True
+            else:
+                self._cert_export_offer = None
+
+    def cert_export_offer(self) -> dict | None:
+        with self._lock:
+            return (dict(self._cert_export_offer)
+                    if self._cert_export_offer else None)
+
+    def clear_cert_export_offer(self) -> None:
+        with self._lock:
+            self._cert_export_offer = None
 
     def fail(self, step: str, message: str, *, cancelled: bool = False) -> None:
         with self._lock:
@@ -284,6 +309,7 @@ class GuideBridge:
             self.running_app_name = ""
             self._pairing = None
             self._question = None
+            self._cert_export_offer = None
             self._error = {
                 "step": step,
                 "title": _STEP_TITLES.get(step, "安装"),
@@ -590,6 +616,7 @@ def _result_snapshot(result: Any) -> dict:
         "version": redact_text(data.get("version") or ""),
         "expires": int(expires) if isinstance(expires, (int, float)) else 0,
         "profile_only": bool(data.get("profile_only")),
+        "cert_export": False,
     }
 
 
@@ -1192,6 +1219,7 @@ class GuideServer:
             failures: list[str] = []
             successes = 0
             last_result = None
+            seal_result = None
             for position, (job_mode, job_app, job_options) in enumerate(jobs, 1):
                 if cancelled.is_set():
                     break
@@ -1253,6 +1281,8 @@ class GuideServer:
                     self.bridge.queue_failed = len(failures)
                     continue
                 last_result = result
+                if getattr(result, "is_seal", False):
+                    seal_result = result
                 successes += 1
                 self.bridge.queue_done = successes
                 if self.app_service is not None and job_app is not None:
@@ -1290,7 +1320,8 @@ class GuideServer:
                 summary = ""
                 if len(jobs) > 1:
                     summary = f"{len(jobs)} 个应用已全部续签成功。"
-                self.bridge.finish(last_result, summary=summary)
+                self.bridge.finish(last_result, summary=summary,
+                                   cert_result=seal_result)
 
         self._runner_thread = threading.Thread(
             target=run, name="seal-guide-runner", daemon=True
@@ -1341,6 +1372,21 @@ class GuideServer:
                 return 500, {"ok": False,
                              "error": "清空日志失败，请重试。"}
             return 200, {"ok": True}
+        if action == "save_seal_certificate":
+            if self.app_service is None:
+                return 400, {"ok": False, "error": "账号列表未就绪"}
+            if self.bridge.phase == "running":
+                return 409, {"ok": False,
+                             "error": "正在签名或续签，完成后再导出证书"}
+            offer = self.bridge.cert_export_offer()
+            if not offer:
+                return 409, {"ok": False,
+                             "error": "没有可导出的证书，先签一次 Seal。"}
+            status, data = self.app_service.save_seal_certificate(
+                offer["email"], offer["serial"])
+            if status == 200:
+                self.bridge.clear_cert_export_offer()
+            return status, data
         if action in ("export_certificate", "import_certificate"):
             if self.app_service is None:
                 return 400, {"ok": False, "error": "账号列表未就绪"}
@@ -2999,6 +3045,52 @@ class AppService:
         return 200, {"ok": True, "saved":
                      "文件 App → 我的 iPhone → a-Shell → Seal → "
                      "SealCertificate.p12"}
+
+    def save_seal_certificate(self, email: str,
+                              expected_serial: str) -> tuple[int, dict]:
+        """签 Seal 成功后弹窗保存：无口令 p12 写文件 App 可见
+        文件夹，文件名带序列号后六位防混。回读核对与本次签名
+        证书同源（恰好一张证书一把私钥、本体/序列号/私钥配对
+        全对）才写，对不上取消不写文件。"""
+        from types import SimpleNamespace
+
+        from . import accounts as accounts_mod
+        from .orchestration import _verified_seed_p12
+        from .vendor.baristore import crypto
+        from .vendor.baristore import state as vendor_state
+
+        email = accounts_mod.normalize_email(email)
+        serial = str(expected_serial or "").strip().upper().lstrip("0")
+        cert_der = self.vault.get(accounts_mod.cert_entry(email)) \
+            if email else None
+        raw_key = self.vault.get(accounts_mod.key_entry(email)) \
+            if email else None
+        if not cert_der or not raw_key or not serial:
+            return 400, {"ok": False,
+                         "error": "本机还没有可导出的证书，先签一次 Seal。"}
+        try:
+            key = crypto.rsa_from_der(bytes(raw_key))
+        except Exception:
+            return 400, {"ok": False,
+                         "error": "本机签名私钥不可读，无法导出。"}
+        raw = _verified_seed_p12(SimpleNamespace(
+            der=bytes(cert_der), key=key, serial=serial))
+        if raw is None:
+            return 400, {"ok": False,
+                         "error": "证书与本次签名不一致，已取消导出："
+                                  "重新签一次 Seal 再保存。"}
+        filename = f"SealCertificate-{serial[-6:]}.p12"
+        folder = Path(self.config.state_dir).parent / "Seal"
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            vendor_state.write_private(str(folder / filename), raw)
+        except OSError:
+            return 500, {"ok": False,
+                         "error": "证书文件没有保存成功，请重试。"}
+        return 200, {"ok": True, "saved":
+                     "已保存到文件 App → 我的 iPhone → a-Shell → "
+                     f"Seal → {filename}，在 Seal 账号证书行点"
+                     "「导入开发证书」选它，密码留空。"}
 
     def import_certificate(self, email: str, data: bytes,
                            password: str) -> tuple[int, dict]:

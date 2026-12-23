@@ -374,6 +374,7 @@ class InstallResult:
     cert_serial: str = ""
     account_email: str = ""
     portal_app_id: str = ""
+    is_seal: bool = False  # 签的是 Seal 本体：成功后页面弹导出证书
     # 不进日志/快照脱敏文本；failed 时 error 明说没送达。
 
 
@@ -601,6 +602,8 @@ class Installer:
                 ),
                 account_email=accounts_mod.normalize_email(ctx.email),
                 portal_app_id=ctx.portal_app_id,
+                is_seal=bool(ctx.is_seal
+                             and mode in ("install", "refresh")),
             )
         except StepError as exc:
             ctx.event(exc.step or mode, "failed", exc.message)
