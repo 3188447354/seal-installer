@@ -19,6 +19,7 @@ import threading
 import time
 import urllib.request
 import uuid
+import zipfile
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -58,7 +59,7 @@ CERT_POLL_WAITS = (0, 2, 4)
 # 交接写包总时限：桌面已装后交接只是锦上添花，超时对账确认
 # 已装就收尾成功，绝不无限转圈（此前问密码等 10 分钟）。
 HANDOFF_TIMEOUT = 30.0
-# 安装完成信号丢失/桌面列表滞后时对账轮询间隔。
+# 收到安装完成信号后，等待设备列表同步的轮询间隔。
 INSTALL_RECONCILE_WAITS = (0, 2, 4)
 
 
@@ -456,7 +457,7 @@ class Installer:
                 main_id=ctx.main_id or str(ctx.record.get("main_id") or ""),
                 version=version,
                 expires=ctx.expires,
-                profile_only=mode == "refresh",
+                profile_only=False,
                 app_id=ctx.app_id,
                 app_name=ctx.app_name,
                 team_id=str(getattr(ctx.team, "id", "") or ctx.record.get("team_id") or ""),
@@ -1306,9 +1307,7 @@ class VendorCore:
                         .update_portal_app_ids(
                             email,
                             {a["identifier"]: a["id"] for a in app_ids
-                             if a["id"]},
-                            {a["identifier"]: a["expires"]
-                             for a in app_ids if a["expires"]})
+                             if a["id"]})
                 except Exception:
                     pass
                 quota = appid_quota_meta(inventory)
@@ -1430,10 +1429,6 @@ class VendorCore:
                     {a.identifier: a.id for a in portal_app_ids
                      if getattr(a, "identifier", "")
                      and getattr(a, "id", "")},
-                    {a.identifier: int(getattr(a, "expires", 0) or 0)
-                     for a in portal_app_ids
-                     if getattr(a, "identifier", "")
-                     and getattr(a, "expires", 0)},
                 )
             except Exception:
                 pass
@@ -1981,6 +1976,11 @@ class VendorCore:
             ctx.team = self._select_team(ctx, portal)
             team_id = ctx.team.id
             ctx.main_id = self._main_id(ctx, team_id)
+            if ctx.mode == "refresh":
+                original_team = ctx.app_record.get("team_id") or (
+                    ctx.record.get("team_id") if ctx.is_seal else "")
+                if original_team and original_team != team_id:
+                    raise StepError("portal", "签名团队已变化，请切回原签名账号后再续签。", retryable=False)
             ctx.check_cancelled("portal")
             self._prepare_package(ctx)
             if ctx.package is None:
@@ -2034,7 +2034,7 @@ class VendorCore:
             # 换账号签名：登记身份带别的 Team 后缀，当前账号注册
             # 必撞 9401。非自定义身份直接换当前 Team 后缀，
             # 明确告知会装成新应用。
-            if not ctx.custom_bundle_id and _is_other_team_suffix(
+            if ctx.mode != "refresh" and not ctx.custom_bundle_id and _is_other_team_suffix(
                     ctx.main_id, team_id):
                 old_main = ctx.main_id
                 ctx.main_id = _remap_to_team(ctx.main_id, team_id)
@@ -2100,6 +2100,8 @@ class VendorCore:
                         pass
                     app_id = by_identifier.get(identifier.lower())
                     if app_id is None:
+                        if ctx.mode == "refresh":
+                            raise StepError("portal", "原 Bundle ID 无法在当前团队使用，请核对原签名账号。", retryable=False) from exc
                         if ctx.custom_bundle_id:
                             raise StepError(
                                 "portal",
@@ -2293,6 +2295,9 @@ class VendorCore:
             raise StepError("portal", "这个 Apple ID 没有开发者 Team。", retryable=False)
         account = self._registry(ctx).get(ctx.email or ctx.target_email) or {}
         saved = str(account.get("team_id") or ctx.record.get("team_id") or "")
+        if ctx.mode == "refresh":
+            saved = str(ctx.app_record.get("team_id") or (
+                ctx.record.get("team_id") if ctx.is_seal else "") or saved)
         for team in teams:
             if saved and team.id == saved:
                 return team
@@ -2707,6 +2712,15 @@ class VendorCore:
 
         if ctx.package is None or (ctx.is_seal and ctx.release is None):
             raise StepError("sign", "没有已校验的安装包。", retryable=False)
+        if ctx.mode == "refresh":
+            previous = ctx.app_record.get("expires") or (
+                ctx.record.get("expires") if ctx.is_seal else 0)
+            if ctx.expires <= time.time():
+                raise StepError("portal", "Apple 返回的描述文件已过期，请重新获取。")
+            if previous and ctx.expires <= int(previous):
+                raise StepError(
+                    "portal", "Apple 返回的描述文件到期时间未超过上次记录，未覆盖安装。"
+                    "请稍后重试。如果旧记录有误，请用原 IPA、原账号和原 Bundle ID 覆盖安装。")
         # 安装包在准备时已校验哈希/身份，签名不再整包重算哈希。
         out_name = "Seal-signed.ipa" if ctx.is_seal else "app-signed.ipa"
         out_path = ctx.config.state_dir / "work" / out_name
@@ -2738,6 +2752,20 @@ class VendorCore:
         except PackageError as exc:
             out_path.unlink(missing_ok=True)
             raise StepError("sign", str(exc)) from exc
+        if ctx.mode == "refresh":
+            try:
+                if result.main_id != ctx.main_id or result.expires != ctx.expires:
+                    raise ValueError("签名身份或到期时间不符")
+                with zipfile.ZipFile(out_path) as archive:
+                    main = ctx.profiles[ctx.package.main.dir]
+                    for bundle in ctx.package.bundles:
+                        expected = ctx.profiles.get(bundle.dir, main)[0]
+                        path = bundle.dir + "/embedded.mobileprovision"
+                        if archive.getinfo(path).file_size != len(expected) or archive.read(path) != expected:
+                            raise ValueError("描述文件不符")
+            except (OSError, KeyError, ValueError, zipfile.BadZipFile) as exc:
+                out_path.unlink(missing_ok=True)
+                raise StepError("sign", "续签包的签名身份或内嵌描述文件核对失败，未安装。") from exc
         ctx.main_id = result.main_id
         ctx.ids = result.ids
         ctx.expires = result.expires
@@ -2783,26 +2811,17 @@ class VendorCore:
             except CancelledError:
                 raise
             except Exception as exc:
-                # 完成信号可能丢了但桌面已装（MJ 实测）：先对账，
-                # 桌面有就判定成功收尾，不报失败、不无限等。
-                if self._reconcile_installed(ctx, services, "install"):
-                    ctx.event(
-                        "install", "info",
-                        f"设备已确认 {ctx.app_name} 安装完成。",
-                    )
-                else:
-                    raise StepError(
-                        "install", _install_message(str(exc))
-                    ) from exc
-            else:
-                present = self._device_has_app(ctx, services)
-                if present is False and not self._reconcile_installed(
-                    ctx, services, "install"
-                ):
-                    raise StepError(
-                        "install",
-                        f"安装完成但设备上找不到 {ctx.app_name}，请重试或看日志。",
-                    )
+                # The previous build remains visible even when iOS rejects an upgrade.
+                # Only installation_proxy Complete acknowledges this request.
+                if isinstance(exc, (TimeoutError, ConnectionError, EOFError)):
+                    raise StepError("install", "未收到设备的安装完成确认，未更新有效期。请检查连接后重试。") from exc
+                raise StepError("install", _install_message(str(exc))) from exc
+            if ctx.mode == "refresh":
+                self._verify_renewal(ctx, services)
+            elif self._device_has_app(ctx, services) is False and not self._reconcile_installed(
+                ctx, services, "install"
+            ):
+                raise StepError("install", f"安装完成但设备上找不到 {ctx.app_name}，请重试或看日志。")
         if ctx.is_seal:
             ctx.record.update(
                 {
@@ -2813,6 +2832,36 @@ class VendorCore:
                 }
             )
             self._save_record(ctx)
+
+    def _verify_renewal(self, ctx: Context, services: Any) -> None:
+        """After Complete, verify the device listing before persisting the signed expiry."""
+        reason = "无法读取设备应用列表"
+        for wait in INSTALL_RECONCILE_WAITS:
+            if wait:
+                ctx.cancelled.wait(wait)
+            ctx.check_cancelled("install")
+            try:
+                apps = services.installed_apps(ctx.session)
+            except Exception:
+                reason = "无法读取设备应用列表"
+                continue
+            app = next((item for item in apps or []
+                        if item.get("CFBundleIdentifier") == ctx.main_id), None)
+            if not app:
+                reason = "设备上找不到原应用"
+                continue
+            if str(app.get("ProfileValidated")).lower() in ("false", "0", "no"):
+                reason = "设备未通过描述文件验证"
+                continue
+            main = ctx.package.main
+            if any(app.get(key) and expected and str(app[key]) != str(expected)
+                   for key, expected in (("CFBundleShortVersionString", main.version),
+                                         ("CFBundleVersion", main.build))):
+                reason = "设备上的版本与续签包不一致"
+                continue
+            ctx.event("install", "info", "设备已确认覆盖安装，已核对应用标识和可用的版本信息。")
+            return
+        raise StepError("install", reason + "，无法确认续签，未更新有效期。请检查设备后重试。")
 
     def _check_app_slots(self, ctx: Context, services: Any) -> None:
         if not getattr(ctx.team, "free", True):

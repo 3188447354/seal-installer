@@ -624,7 +624,7 @@ class AppRegistry:
             if size:
                 record.size = int(size)
             # 同一次/更旧安装的重复同步不许盖掉设备对账修正的
-            # 签名 ID 与门户回填的真实到期（旧保险库记录会把
+            # 签名 ID 与已安装包的到期时间（旧保险库记录会把
             # 已续签的新有效期盖回旧值）。
             if signed_id and (newer_install or not record.signed_id):
                 record.signed_id = signed_id
@@ -947,15 +947,9 @@ class AppRegistry:
 
     def update_portal_app_ids(self, email: str, mapping: dict,
                               expires_map: dict | None = None) -> None:
-        """门户 App ID 列表补记：{签名 Bundle ID: appIdId} 按
-        签名邮箱匹配已安装登记（旧记录没有时后台补真实值）；
-        expires_map 给门户 App ID 真实到期时同步有效期——
-        桌面 Seal 续签后安装器登记的旧到期靠它自愈。"""
+        """仅补门户 ID。兼容旧调用方的 expires_map，App ID 到期不证明已装包续签。"""
         wanted = {str(k).lower(): str(v) for k, v in mapping.items() if v}
-        expiries = {
-            str(k).lower(): int(v) for k, v in (expires_map or {}).items()
-            if isinstance(v, (int, float)) and v > 0}
-        if not wanted and not expiries:
+        if not wanted:
             return
         changed = False
         with self._lock:
@@ -968,10 +962,6 @@ class AppRegistry:
                 value = wanted.get(record.signed_id.lower(), "")
                 if value and record.portal_app_id != value:
                     record.portal_app_id = value
-                    changed = True
-                expires = expiries.get(record.signed_id.lower(), 0)
-                if expires and record.expires != expires:
-                    record.expires = expires
                     changed = True
             if changed:
                 self._save_locked()

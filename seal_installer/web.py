@@ -1942,7 +1942,7 @@ class AppService:
         with self._reconcile_lock:
             if self._reconciling:
                 return
-            if not force and _time.monotonic() - self._reconcile_at < 20:
+            if not force and self._reconcile_at and _time.monotonic() - self._reconcile_at < 20:
                 return
             self._reconciling = True
             self._reconcile_at = _time.monotonic()
@@ -2167,7 +2167,7 @@ class AppService:
         with self._cert_meta_lock:
             if self._cert_meta_running:
                 return
-            if time.monotonic() - self._cert_meta_at < 60:
+            if self._cert_meta_at and time.monotonic() - self._cert_meta_at < 60:
                 return
             self._cert_meta_running = True
             self._cert_meta_at = time.monotonic()

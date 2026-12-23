@@ -157,7 +157,7 @@ class OrchestrationTest(unittest.TestCase):
                 core.calls,
                 ["pair", "login", "portal", "sign", "install",
                  "handoff"])
-            self.assertTrue(result.profile_only)
+            self.assertFalse(result.profile_only)
             skipped = [e.step for e in events if e.status == "skipped"]
             self.assertEqual(skipped, [])
 
@@ -172,7 +172,7 @@ class OrchestrationTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             core, events = FakeCore(profile_only=True), []
             result = make_installer(tmp, core, events, configured=False).run("refresh")
-            self.assertTrue(result.profile_only)
+            self.assertFalse(result.profile_only)
 
 
 class SecretStoreTest(unittest.TestCase):
@@ -641,7 +641,7 @@ class HandoffReconcileTest(unittest.TestCase):
             e.step == "handoff" and "已安装" in e.message for e in events
         ))
 
-    def test_install_signal_lost_reconciles_desktop_installed(self):
+    def test_refresh_lost_complete_cannot_use_old_desktop_app(self):
         from seal_installer import orchestration
 
         events = []
@@ -660,11 +660,50 @@ class HandoffReconcileTest(unittest.TestCase):
                     {"CFBundleIdentifier": ctx.main_id},
                 ],
             )
-            orchestration.VendorCore().install(ctx)  # 桌面已装即成功
-        self.assertEqual(ctx.record.get("main_id"), ctx.main_id)
-        self.assertTrue(any(
-            e.step == "install" and "已确认" in e.message for e in events
-        ))
+            ctx.record["expires"] = 123
+            with self.assertRaisesRegex(StepError, "未收到设备"):
+                orchestration.VendorCore().install(ctx)
+            self.assertEqual(ctx.record["expires"], 123)
+
+    def test_refresh_explicit_rejection_leaves_expiry_unchanged(self):
+        from seal_installer import orchestration
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx = self._ctx(tmp, [])
+            ctx.signed_path = Path(tmp) / "signed.ipa"
+            ctx.signed_path.write_bytes(b"ipa")
+            ctx.record["expires"] = 123
+            ctx.expires = 1893456000
+            browse = Mock(return_value=[{"CFBundleIdentifier": ctx.main_id}])
+            self._patch_services(install=Mock(side_effect=RuntimeError("install failed: profile")),
+                                 installed_apps=browse)
+            with self.assertRaisesRegex(StepError, "设备拒绝"):
+                orchestration.VendorCore().install(ctx)
+            browse.assert_not_called()
+            self.assertEqual(ctx.record["expires"], 123)
+
+    def test_refresh_complete_but_device_disagrees(self):
+        from seal_installer import orchestration
+        from unittest.mock import Mock, patch
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx = self._ctx(tmp, [])
+            ctx.signed_path = Path(tmp) / "signed.ipa"
+            ctx.signed_path.write_bytes(b"ipa")
+            ctx.record["expires"] = 123
+            ctx.expires = 1893456000
+            browse = Mock()
+            self._patch_services(install=Mock(), installed_apps=browse)
+            for attrs in ({"ProfileValidated": False}, {"CFBundleVersion": "2"},
+                          {"CFBundleShortVersionString": "0.9"}, {"CFBundleIdentifier": "other"}):
+                browse.return_value = [{"CFBundleIdentifier": ctx.main_id, **attrs}]
+                with self.subTest(attrs=attrs), patch.object(
+                        orchestration, "INSTALL_RECONCILE_WAITS", (0,)), self.assertRaises(StepError):
+                    orchestration.VendorCore().install(ctx)
+                self.assertEqual(ctx.record["expires"], 123)
+            browse.side_effect = TimeoutError()
+            with patch.object(orchestration, "INSTALL_RECONCILE_WAITS", (0,)), self.assertRaises(StepError):
+                orchestration.VendorCore().install(ctx)
+            self.assertEqual(ctx.record["expires"], 123)
 
     def test_install_failure_not_installed_still_fails(self):
         from seal_installer import orchestration

@@ -4277,7 +4277,7 @@ function renderDrawer(state) {
         keyReady ? "ok" : "bad"],
       ["描述文件", !app.expires ? "—" : (expired ? "已过期" : "有效"),
         !app.expires ? "" : (expired ? "bad" : "ok")],
-      ["有效期至", app.expires ? fmtExpiry(app.expires) : "—",
+      ["签名到期", app.expires ? fmtExpiry(app.expires) : "—",
         !app.expires ? "" : (expired ? "bad" : "ok")],
       ["Bundle ID", app.signed_id || app.bundle_id || "—"]
     ]);
@@ -5867,7 +5867,7 @@ function render(state) {
       : "7 天后";
     const name = state.result.app_name || "Seal";
     const text = state.result.summary ||
-      ((state.result.profile_only ? "续签完成" : "安装完成") +
+      ((state.result.mode === "refresh" ? "续签完成" : "安装完成") +
       "：" + name + " " + (state.result.version || "") +
       " 可用到 " + until + "。");
     if (outcomeShownSig !== text) {

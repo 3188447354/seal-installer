@@ -671,16 +671,17 @@ class InstalledProofTest(unittest.TestCase):
             {"com.example.demo.ABC1234567": "WRONG00000"})
         self.assertEqual(
             registry.get(record.id).portal_app_id, "APPID99999")
-        # 门户真实到期同步有效期（桌面续签后自愈）
+        # 门户 App ID 的时间不能作为桌面续签成功的依据。
+        before = record.expires
         real_expires = int(time.time()) + 6 * 86400
         registry.update_portal_app_ids(
-            "a@example.com", {},
+            "a@example.com", {"com.example.demo.ABC1234567": "NEWID"},
             {"com.example.demo.ABC1234567": real_expires})
-        self.assertEqual(registry.get(record.id).expires, real_expires)
+        self.assertEqual(registry.get(record.id).portal_app_id, "NEWID")
+        self.assertEqual(AppRegistry(self.dir).get(record.id).expires, before)
 
-    def test_seal_sync_does_not_overwrite_corrected_expiry(self):
-        # 旧保险库记录重复同步不许把门户/设备修正的签名 ID
-        # 与真实到期盖回旧值
+    def test_seal_sync_ignores_portal_expiry(self):
+        # 后台同步只能沿用已安装包的到期时间。
         registry = AppRegistry(self.dir)
         installed_at = int(time.time())
         seal = registry.ensure_seal_official(
@@ -694,7 +695,7 @@ class InstalledProofTest(unittest.TestCase):
             signed_id="com.mjorb.seal.OLDTEAM123",
             expires=installed_at + 86400)
         self.assertEqual(
-            registry.get(seal.id).expires, installed_at + 6 * 86400)
+            registry.get(seal.id).expires, installed_at + 86400)
 
 
 class DeleteAppTest(unittest.TestCase):
