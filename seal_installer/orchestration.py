@@ -41,6 +41,7 @@ from .manifest import (
 from .plan import INSTALL_STEPS
 from .release import ReleaseError, verify_signed_manifest
 from .seal_package import (
+    APP_GROUPS_ENTITLEMENT,
     MEMORY_LIMIT_ENTITLEMENT,
     PackageError,
     PackageInfo,
@@ -49,6 +50,8 @@ from .seal_package import (
     clean_memory_limit,
     inspect_any_ipa,
     inspect_ipa,
+    mapped_app_groups,
+    requested_app_groups,
     validate_icon_png,
 )
 from .state import default_state_dir
@@ -2185,9 +2188,8 @@ class VendorCore:
                                     f"失败：{_redact_text(str(exc2))}",
                                 ) from exc2
                 by_identifier[identifier.lower()] = app_id
-            if not ctx.is_seal:
-                self._register_app_groups(
-                    ctx, portal, team_id, by_identifier, ids)
+            self._register_app_groups(
+                ctx, portal, team_id, by_identifier, ids)
             ctx.event("portal", "progress", f"获取描述文件：{identifier}")
 
             def fetch_profile() -> tuple[bytes, ProfileInfo]:
@@ -2245,6 +2247,21 @@ class VendorCore:
                     "或门户请求还没生效，稍后重试。",
                     retryable=False,
                 )
+            wanted_groups = mapped_app_groups(
+                requested_app_groups(ctx.package), team_id)
+            profile_groups = info.entitlements.get(
+                APP_GROUPS_ENTITLEMENT)
+            if wanted_groups and not set(wanted_groups).issubset(
+                    profile_groups if isinstance(profile_groups, list)
+                    else []):
+                raise StepError(
+                    "portal",
+                    "描述文件没有授权共享组 "
+                    + "、".join(wanted_groups)
+                    + "，已停止签名：签下去主应用与扩展共享不了"
+                    "容器。稍后重试，或换一个 Apple ID。",
+                    retryable=False,
+                )
             self._record_appid_quota(
                 ctx, inventory, newly_registered=newly_registered)
             ctx.portal_app_id = str(getattr(app_id, "id", "") or "")
@@ -2269,26 +2286,28 @@ class VendorCore:
 
 
     def _register_app_groups(self, ctx, portal, team_id, by_identifier, ids) -> None:
-        """上传应用带 App Group 时尽量注册并绑定；失败只降级不阻断安装。"""
-        wanted = set()
-        for bundle in ctx.package.bundles:
-            groups = bundle.entitlements.get(
-                "com.apple.security.application-groups"
-            )
-            if isinstance(groups, list):
-                wanted.update(g for g in groups if isinstance(g, str))
+        """包声明 App Group 时按 Seal 政策注册映射组并绑定主 App ID。
+
+        Seal 本体同样要（group.com.mjorb.seal.widgets.<TeamID>，
+        主应用与 SealLiveProcess 同组）；扩展共享主描述文件，
+        不单独注册。capability 已开也照样 assign——只开开关
+        没绑组时 profile 里没有组，签下去就降经典模式。
+        失败不在这里吞成成功：取 profile 后核对缺组明确停。"""
+        wanted = mapped_app_groups(
+            requested_app_groups(ctx.package), team_id)
         if not wanted:
             return
         main_app_id = by_identifier.get(ids[ctx.package.main.dir].lower())
         if main_app_id is None:
             return
-        features = getattr(main_app_id, "features", {}) or {}
-        if features.get("APG3427HIY") is True:
-            return  # 共享容器已开，不重复查/绑定
-        mapped_group = "group." + ctx.main_id
         try:
-            group_id = portal.group_id(team_id, mapped_group)
-            if group_id and portal.assign_group(team_id, main_app_id, group_id):
+            group_ids = []
+            for group in wanted:
+                group_id = portal.group_id(team_id, group)
+                if group_id:
+                    group_ids.append(group_id)
+            if len(group_ids) == len(wanted) and portal.assign_group(
+                    team_id, main_app_id, group_ids):
                 ctx.event("portal", "info", "已为这个应用准备共享容器")
             else:
                 ctx.event(
@@ -2726,6 +2745,15 @@ class VendorCore:
         except Exception as exc:
             _log("portal: fast refresh profile failed: %s"
                  % _redact_text(str(exc)))
+            return False
+        wanted_groups = mapped_app_groups(
+            requested_app_groups(ctx.package), ctx.team.id)
+        profile_groups = info.entitlements.get(APP_GROUPS_ENTITLEMENT)
+        if wanted_groups and not set(wanted_groups).issubset(
+                profile_groups if isinstance(profile_groups, list)
+                else []):
+            # 快路 profile 没授权共享组：退完整路径去门户
+            # 注册/绑定组再取 profile，不剥权限续签。
             return False
         if (
             ctx.memory_limit == "on"

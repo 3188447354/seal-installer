@@ -402,7 +402,8 @@ class Portal:
             except PortalError:
                 return False
         try:
-            self.call("assignApplicationGroupToAppId", team, {"appIdId": app.id, "applicationGroups": group_id})
+            ids = group_id if isinstance(group_id, list) else [group_id]
+            self.call("assignApplicationGroupToAppId", team, {"appIdId": app.id, "applicationGroups": ids})
             return True
         except PortalError:
             return False

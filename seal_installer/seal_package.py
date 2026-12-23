@@ -3,8 +3,8 @@
 身份与改写规则按 BOOTSTRAP.md「安装器签名时必须对齐的细节」：
 主 App `com.mjorb.seal.<TeamID>`，扩展在其下，扩展默认共享主描述文件；
 ALTBundleID / ALTDevicePairingString / URL scheme / UTI 标记齐全；
-entitlements 只保留 Seal 本体需要的三项加扩展真正请求且 profile
-授权的能力，无 App Group、无 keychain-access-groups。
+entitlements 保留三项基础、扩展真正请求且 profile 授权的能力，
+以及 profile 授权的 App Group（主应用与全部扩展同一共享组）。
 """
 
 from __future__ import annotations
@@ -243,9 +243,32 @@ def independent_extension_dirs(package: PackageInfo) -> set[str]:
     return set()
 
 
+APP_GROUPS_ENTITLEMENT = "com.apple.security.application-groups"
+
+
+def mapped_app_groups(groups, team_id: str) -> list[str]:
+    """Seal AppGroupIdentifierPolicy：原组名 + .<TeamID>（已带后缀不重复）。"""
+    suffix = "." + team_id
+    return sorted({
+        g if g.endswith(suffix) else g + suffix
+        for g in groups if isinstance(g, str) and g
+    })
+
+
+def requested_app_groups(package) -> list[str]:
+    """主应用与全部扩展声明的 App Group（原名，去重排序）。"""
+    wanted = set()
+    for bundle in package.bundles:
+        groups = bundle.entitlements.get(APP_GROUPS_ENTITLEMENT)
+        if isinstance(groups, list):
+            wanted.update(g for g in groups if isinstance(g, str) and g)
+    return sorted(wanted)
+
+
 def rewrite_info(
     info: dict, *, original_id: str, mapped_id: str, is_main: bool,
     seal: bool = True, app_name: str = "",
+    app_groups: list[str] | None = None,
 ) -> dict:
     """按原生 Seal 签名规则改写一份 Info.plist（不改 CFBundleIdentifier，
     那由签名计划的 Signing.new_id 负责；版本字段不改写）。
@@ -254,6 +277,10 @@ def rewrite_info(
     CFBundleName 一起写，扩展名不动）。"""
     out = dict(info)
     out["ALTBundleID"] = original_id
+    if app_groups:
+        # Seal Box 靠 ALTAppGroups 找共享容器，必须与签名
+        # entitlement 里的实际组名一致（映射后名字）。
+        out["ALTAppGroups"] = list(app_groups)
     out["ALTDevicePairingString"] = PAIRING_PLACEHOLDER
     out.pop("DTXcode", None)
     out.pop("DTXcodeBuild", None)
@@ -330,7 +357,8 @@ def bundle_entitlements(
 ) -> dict:
     """签名 entitlements：三项基础 + 扩展真正请求且 profile 授权的能力。
 
-    不写 App Group / keychain-access-groups（Seal 本体没有）。
+    profile 授权的 App Group 主应用与全部扩展都写同一组
+    （Seal 与 SealLiveProcess 靠它共享容器，剥掉就降经典模式）。
     主 App 请求了 profile 没授权的能力时 fail-closed；共享主
     描述文件的扩展（shared）未授权能力降级去掉，不阻断签名、
     不为扩展单独注册 App ID。
@@ -366,11 +394,9 @@ def bundle_entitlements(
                 "或门户请求还没生效，稍后重试。"
             )
         result[MEMORY_LIMIT_ENTITLEMENT] = True
-    if not seal:
-        # 描述文件实际授权的 App Group 带上（门户已注册时才有）。
-        groups = profile_entitlements.get("com.apple.security.application-groups")
-        if isinstance(groups, list) and groups:
-            result["com.apple.security.application-groups"] = groups
+    groups = profile_entitlements.get(APP_GROUPS_ENTITLEMENT)
+    if isinstance(groups, list) and groups:
+        result[APP_GROUPS_ENTITLEMENT] = list(groups)
     return result
 
 
@@ -601,6 +627,9 @@ def sign_ipa(
         if bundle is None:
             raise PackageError(f"安装包里找不到 {info.name}，已停止签名")
         is_main = info.dir == package.main.dir
+        profile_groups = (
+            profiles.get(info.dir, (main_profile, main_profile_info))[1]
+            .entitlements.get(APP_GROUPS_ENTITLEMENT))
         rewritten = rewrite_info(
             bundle.info,
             original_id=info.original_id,
@@ -608,6 +637,8 @@ def sign_ipa(
             is_main=is_main,
             seal=seal,
             app_name=custom_name if is_main else "",
+            app_groups=(list(profile_groups)
+                        if isinstance(profile_groups, list) else None),
         )
         if is_main and custom_icon:
             rewritten = _apply_icon(
