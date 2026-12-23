@@ -31,10 +31,20 @@ _VERSION_RE = re.compile(r"^\d+(\.\d+){1,3}$")
 
 
 @dataclass
+class StagedUpdate:
+    """已下载校验、暂存待换入的新版（签名进行中不换文件）。"""
+    version: str
+    staging: Path
+    app_dir: Path
+    bin_path: Path | None = None
+
+
+@dataclass
 class UpdateResult:
-    status: str  # updated / current / unavailable / failed
+    status: str  # updated / staged / current / unavailable / failed
     version: str = __version__
     message: str = ""
+    staged: StagedUpdate | None = None
 
 
 def _version_key(version: str) -> tuple[int, ...] | None:
@@ -158,13 +168,18 @@ def _swap_in(staging: Path, app_dir: Path, bin_path: Path | None) -> None:
             pass  # 命令启动器更新失败不回滚程序包
 
 
-def check_and_update(manifest_urls, public_key: bytes | None,
-                     min_sequence: int, *, timeout: float = 6.0,
-                     app_dir: Path | None = None,
-                     bin_path: Path | None = None,
-                     current_version: str = __version__,
-                     fetcher=None) -> UpdateResult:
-    """查新版并更新；任何失败都返回状态不抛错。"""
+def stage_update(manifest_urls, public_key: bytes | None,
+                 min_sequence: int, *, timeout: float = 6.0,
+                 app_dir: Path | None = None,
+                 bin_path: Path | None = None,
+                 current_version: str = __version__,
+                 fetcher=None) -> UpdateResult:
+    """查新版并下载校验暂存，不换入运行中的程序文件。
+
+    页面服务后台自动更新用：签名/续签进行中只暂存，等空闲再
+    apply_staged 换入并重启进程。任何失败都返回状态不抛错，
+    旧版原样保留。
+    """
     fetch = fetcher or _fetch
     info = fetch_installer_info(
         manifest_urls, public_key, min_sequence, timeout, fetcher)
@@ -183,32 +198,67 @@ def check_and_update(manifest_urls, public_key: bytes | None,
     size = info.get("tarball_size")
     if not url or len(expected) != 64:
         return UpdateResult("failed", current_version, "清单缺少安装包信息。")
+    staging = target.parent / ".update-staging"
     try:
         data = fetch(url, _MAX_TARBALL_BYTES, max(timeout, 20.0))
         if isinstance(size, int) and size > 0 and len(data) != size:
             raise ValueError("安装包大小不一致")
         if hashlib.sha256(data).hexdigest() != expected:
             raise ValueError("安装包校验失败（SHA-256 不一致）")
-        staging = target.parent / ".update-staging"
         shutil.rmtree(staging, ignore_errors=True)
         staging.mkdir(parents=True)
-        try:
-            _extract(data, staging)
-            # 包内版本必须与清单一致，防张冠李戴
-            init_text = (staging / "seal_installer" / "__init__.py").read_text(
-                encoding="utf-8", errors="replace")
-            if f'"{version}"' not in init_text:
-                raise ValueError("安装包版本与清单不一致")
-            if bin_path is None and app_dir is None:
-                candidate = Path.home() / "Documents" / "bin" / "seal"
-                bin_path = candidate if candidate.parent.is_dir() else None
-            _swap_in(staging, target, bin_path)
-        finally:
-            shutil.rmtree(staging, ignore_errors=True)
+        _extract(data, staging)
+        # 包内版本必须与清单一致，防张冠李戴
+        init_text = (staging / "seal_installer" / "__init__.py").read_text(
+            encoding="utf-8", errors="replace")
+        if f'"{version}"' not in init_text:
+            raise ValueError("安装包版本与清单不一致")
+        # 语法全检：坏包不许换入，防更新后进程起不来变砖
+        for py in (staging / "seal_installer").rglob("*.py"):
+            compile(py.read_text(encoding="utf-8"), str(py), "exec")
+        if bin_path is None and app_dir is None:
+            candidate = Path.home() / "Documents" / "bin" / "seal"
+            bin_path = candidate if candidate.parent.is_dir() else None
     except Exception as exc:
+        shutil.rmtree(staging, ignore_errors=True)
         return UpdateResult("failed", current_version,
                             f"更新失败（{exc}），用当前版打开。")
-    return UpdateResult("updated", version, f"已更新到 {version}。")
+    return UpdateResult(
+        "staged", version, f"新版 {version} 已下载校验。",
+        staged=StagedUpdate(version, staging, target, bin_path))
+
+
+def apply_staged(staged: StagedUpdate) -> UpdateResult:
+    """把暂存新版原子换入；失败回滚旧版（_swap_in 内保证）。"""
+    try:
+        _swap_in(staged.staging, staged.app_dir, staged.bin_path)
+    except Exception as exc:
+        return UpdateResult("failed", __version__,
+                            f"更新失败（{exc}），用当前版打开。")
+    shutil.rmtree(staged.staging, ignore_errors=True)
+    return UpdateResult("updated", staged.version,
+                        f"已更新到 {staged.version}。")
+
+
+def discard_staged(staged: StagedUpdate | None) -> None:
+    if staged is not None:
+        shutil.rmtree(staged.staging, ignore_errors=True)
+
+
+def check_and_update(manifest_urls, public_key: bytes | None,
+                     min_sequence: int, *, timeout: float = 6.0,
+                     app_dir: Path | None = None,
+                     bin_path: Path | None = None,
+                     current_version: str = __version__,
+                     fetcher=None) -> UpdateResult:
+    """查新版并立即更新（启动时用）；任何失败都返回状态不抛错。"""
+    result = stage_update(
+        manifest_urls, public_key, min_sequence, timeout=timeout,
+        app_dir=app_dir, bin_path=bin_path,
+        current_version=current_version, fetcher=fetcher)
+    if result.status != "staged" or result.staged is None:
+        return result
+    return apply_staged(result.staged)
 
 
 def disk_version(app_dir: Path | None = None) -> str:

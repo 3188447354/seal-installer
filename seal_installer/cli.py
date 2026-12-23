@@ -77,6 +77,14 @@ def _read_secret(prompt: str) -> str:
 def _open_vault(state_dir: Path) -> Vault | None:
     """创建或解锁保险库；口令隐藏输入，取消返回 None。"""
     vault_path = state_dir / "vault.json"
+    # 自动更新重启交接：口令经环境变量传入，读完即清，
+    # 不用重输、不进后续子进程。
+    handoff = os.environ.pop("SEAL_HANDOFF_PASSPHRASE", "")
+    if handoff and vault_path.exists():
+        try:
+            return Vault.unlock(vault_path, handoff)
+        except VaultError:
+            pass  # 交接口令失效走正常解锁流程
     try:
         if vault_path.exists():
             from . import remember
@@ -197,10 +205,19 @@ def _run_installer(mode: str, use_page: bool | None = None) -> int:
         # a-Shell 里默认页面引导（配对画中画保活）；开发机默认终端。
         use_page = os.environ.get("TERM_PROGRAM") == "a-Shell"
     if use_page:
-        from .web import install_page
+        from .web import DEFAULT_PORT, install_page
 
+        # 自动更新重启：同端口接管、不重开浏览器页面，
+        # 旧页面轮询自动恢复会话并刷新到新版。
+        handoff_port = os.environ.pop("SEAL_HANDOFF_PORT", "")
         try:
-            return install_page(config, vault, mode)
+            port = int(handoff_port) if handoff_port else DEFAULT_PORT
+        except ValueError:
+            port = DEFAULT_PORT
+        try:
+            return install_page(
+                config, vault, mode,
+                open_browser=not handoff_port, port=port)
         finally:
             vault.lock()
     cancelled = threading.Event()

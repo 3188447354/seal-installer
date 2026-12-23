@@ -659,6 +659,12 @@ class GuideServer:
         app_service: Any = None,
         update_checker: Callable[[], Any] | None = None,
         unlock_verifier: Callable[[str | None], bool] | None = None,
+        update_stager: Callable[[], Any] | None = None,
+        update_applier: Callable[[Any], Any] | None = None,
+        restart_handler: Callable[["GuideServer"], bool] | None = None,
+        update_initial_delay: float = 10.0,
+        update_interval: float = 60.0,
+        update_busy_wait: float = 5.0,
     ):
         if mode not in ("install", "refresh"):
             raise ValueError(f"未知模式：{mode}")
@@ -676,7 +682,11 @@ class GuideServer:
         self.log_clearer = log_clearer or (lambda: clear_log_files())
         self._requested_port = port
         self.port = port
-        self._bootstrap_code = secrets.token_urlsafe(32)
+        # 自动更新重启交接：沿用旧引导码，页面刷新后凭 URL 里的
+        # 旧码直接换新会话，不弹口令。环境变量读完即清，不进子进程。
+        self._bootstrap_code = (
+            os.environ.pop("SEAL_HANDOFF_BOOTSTRAP", "")
+            or secrets.token_urlsafe(32))
         self._bootstrap_digest = _digest(self._bootstrap_code)
         self._bootstrap_expires = time.monotonic() + SESSION_ABSOLUTE_TTL
         self._bootstrap_failures = 0
@@ -699,7 +709,18 @@ class GuideServer:
         )
         self._template_version = _disk_version()
         self.update_checker = update_checker
+        self.update_stager = update_stager
+        self.update_applier = update_applier
+        self.restart_handler = restart_handler
+        self._update_initial_delay = update_initial_delay
+        self._update_interval = update_interval
+        self._update_busy_wait = update_busy_wait
         self._update_thread: threading.Thread | None = None
+        # 更新门控：换入+重启与新任务启动互斥；重启决定后不再接新任务。
+        self._update_gate = threading.Lock()
+        self._restarting = False
+        self._active_posts = 0
+        self._active_posts_lock = threading.Lock()
 
     # ---------- 生命周期 ----------
 
@@ -736,25 +757,81 @@ class GuideServer:
             target=self._serve_loop, name="seal-guide-server", daemon=True
         )
         self._thread.start()
-        if self.update_checker is not None:
+        if self.update_checker is not None or self.update_stager is not None:
             self._update_thread = threading.Thread(
                 target=self._update_loop, name="seal-self-update",
                 daemon=True)
             self._update_thread.start()
         return self
 
+    def _idle_for_update(self) -> bool:
+        """空闲才换入重启：签名/续签/配对/登录进行中、上传等
+        POST 处理中都不打断，等空闲再更新。"""
+        if self.bridge._phase == "running":
+            return False
+        with self._active_posts_lock:
+            return self._active_posts == 0
+
     def _update_loop(self) -> None:
-        # 页面开着时后台查新版；更新完成磁盘版本变化，
-        # 快照版本号随之变化，页面自动刷新到新版。
-        if self._shutdown.wait(20):
+        # 后台自动更新：定期查签名清单 → 下载校验暂存（不换文件，
+        # 不打断进行中的签名）→ 空闲时原子换入并重启进程加载新
+        # 代码；页面盯版本号自动刷新，停留在当前页。失败保留旧版，
+        # 下个周期重试，绝不砖。
+        if self._shutdown.wait(self._update_initial_delay):
             return
+        staged = None
         while not self._shutdown.is_set():
-            if self.bridge._phase != "running":
+            if staged is None:
                 try:
-                    self.update_checker()
+                    if self.update_stager is not None:
+                        result = self.update_stager()
+                        if getattr(result, "status", "") == "staged":
+                            staged = result.staged
+                    elif self.bridge._phase != "running":
+                        self.update_checker()
                 except Exception:
-                    pass
-            if self._shutdown.wait(120):
+                    staged = None
+                if staged is None:
+                    if self._shutdown.wait(self._update_interval):
+                        return
+                    continue
+            if not self._idle_for_update():
+                if self._shutdown.wait(self._update_busy_wait):
+                    return
+                continue
+            with self._update_gate:
+                if not self._idle_for_update():
+                    continue
+                self._restarting = True
+                try:
+                    result = self.update_applier(staged)
+                except Exception:
+                    result = None
+                if getattr(result, "status", "") != "updated":
+                    # 换入失败已回滚旧版：清暂存，下个周期重新下载。
+                    self._restarting = False
+                    try:
+                        from .selfupdate import discard_staged
+
+                        discard_staged(staged)
+                    except Exception:
+                        pass
+                    staged = None
+                    if self._shutdown.wait(self._update_interval):
+                        return
+                    continue
+                _log_line(
+                    f"auto-update: applied {staged.version}, restarting")
+                staged = None
+                if self.restart_handler is not None:
+                    try:
+                        # 成功时 exec 换进程不返回；返回 False/抛错
+                        # 说明重启没成，旧进程继续服务（文件已是新版，
+                        # 页面刷新拿新页面，下次输 seal 加载新代码）。
+                        self.restart_handler(self)
+                    except Exception:
+                        pass
+                self._restarting = False
                 return
 
     def stop(self) -> None:
@@ -981,13 +1058,17 @@ class GuideServer:
         if not jobs or any(m not in RUN_MODES for m, _a, _o in jobs):
             return False
         first_mode, first_app, first_options = jobs[0]
-        if not self.bridge.begin(
-            first_mode,
-            str(getattr(first_app, "id", "") or ""),
-            str(getattr(first_app, "name", "") or ""),
-            pair_force=bool((first_options or {}).get("force_pair")),
-            queue_total=len(jobs) if len(jobs) > 1 else 0,
-        ):
+        with self._update_gate:
+            if self._restarting:
+                return False
+            begun = self.bridge.begin(
+                first_mode,
+                str(getattr(first_app, "id", "") or ""),
+                str(getattr(first_app, "name", "") or ""),
+                pair_force=bool((first_options or {}).get("force_pair")),
+                queue_total=len(jobs) if len(jobs) > 1 else 0,
+            )
+        if not begun:
             return False
         cancelled = self.bridge.cancelled
         callbacks = self.bridge.callbacks()
@@ -1478,6 +1559,15 @@ def _make_handler(guide: GuideServer) -> type[BaseHTTPRequestHandler]:
                 self._error(404, "不存在")
 
         def do_POST(self) -> None:
+            with guide._active_posts_lock:
+                guide._active_posts += 1
+            try:
+                self._do_post()
+            finally:
+                with guide._active_posts_lock:
+                    guide._active_posts -= 1
+
+        def _do_post(self) -> None:
             if not self._host_ok():
                 self._error(403, "Host 不允许")
                 return
@@ -1869,6 +1959,41 @@ def _make_handler(guide: GuideServer) -> type[BaseHTTPRequestHandler]:
     return Handler
 
 
+def exec_restart(mode: str, port: int, bootstrap_code: str,
+                 passphrase: str | None) -> bool:
+    """自动更新后原地 exec 重启加载新代码，保解锁与页面会话。
+
+    口令与引导码只经环境变量交给新进程（读完即清、不落盘、
+    不进后续子进程）；同端口监听，旧页面轮询自动找到新服务、
+    凭旧引导码换会话、盯版本号刷新到新版，停留在当前页。
+    exec 失败返回 False，旧进程继续服务不砖。
+    """
+    import sys
+
+    os.environ["SEAL_SKIP_UPDATE"] = "1"
+    os.environ["SEAL_HANDOFF_BOOTSTRAP"] = bootstrap_code
+    os.environ["SEAL_HANDOFF_PORT"] = str(port)
+    if passphrase:
+        os.environ["SEAL_HANDOFF_PASSPHRASE"] = passphrase
+    bin_dir = Path.home() / "Documents" / "bin"
+    launcher = next((bin_dir / name for name in ("seal", "mjorb")
+                     if (bin_dir / name).is_file()), None)
+    command = mode if mode in ("install", "refresh") else "install"
+    argv = [sys.executable, str(launcher), command] \
+        if launcher is not None else \
+        [sys.executable, "-m", "seal_installer.cli", command]
+    try:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os.execv(sys.executable, argv)
+    except OSError:
+        for name in ("SEAL_HANDOFF_BOOTSTRAP", "SEAL_HANDOFF_PORT",
+                     "SEAL_HANDOFF_PASSPHRASE"):
+            os.environ.pop(name, None)
+        return False
+    return True  # pragma: no cover - exec 成功不返回
+
+
 def serve(
     runner: Runner,
     mode: str = "install",
@@ -1881,6 +2006,9 @@ def serve(
     app_service: Any = None,
     update_checker: Callable[[], Any] | None = None,
     unlock_verifier: Callable[[str | None], bool] | None = None,
+    update_stager: Callable[[], Any] | None = None,
+    update_applier: Callable[[Any], Any] | None = None,
+    restart_handler: Callable[[GuideServer], bool] | None = None,
 ) -> int:
     """启动页面并阻塞到用户点退出/完成；返回进程退出码语义。
 
@@ -1893,6 +2021,8 @@ def serve(
         port=port,
         app_service=app_service, update_checker=update_checker,
         unlock_verifier=unlock_verifier,
+        update_stager=update_stager, update_applier=update_applier,
+        restart_handler=restart_handler,
     )
     guide.start()
     try:
@@ -2863,14 +2993,26 @@ def install_page(
 
     state_dir = getattr(config, "state_dir", None)
 
-    def update_checker() -> Any:
-        from .selfupdate import check_and_update
+    def update_stager() -> Any:
+        # 只下载校验暂存；空闲时 GuideServer 才换入并重启，
+        # 签名/续签进行中不打断。
+        from .selfupdate import stage_update
 
-        return check_and_update(
+        return stage_update(
             tuple(getattr(config, "manifest_urls", ()) or ()),
             getattr(config, "release_public_key", None),
             int(getattr(config, "min_manifest_sequence", 0) or 0),
         )
+
+    def update_applier(staged: Any) -> Any:
+        from .selfupdate import apply_staged
+
+        return apply_staged(staged)
+
+    def restart_handler(guide: GuideServer) -> bool:
+        return exec_restart(
+            mode, guide.port, guide._bootstrap_code,
+            getattr(vault, "passphrase", None))
 
     def unlock_verifier(passphrase: str | None) -> bool:
         """会话恢复校验：None=用记住的口令，其余为页面手输口令。"""
@@ -2902,6 +3044,8 @@ def install_page(
         log_clearer=lambda: clear_log_files(state_dir),
         port=port,
         app_service=app_service,
-        update_checker=update_checker,
+        update_stager=update_stager,
+        update_applier=update_applier,
+        restart_handler=restart_handler,
         unlock_verifier=unlock_verifier,
     )

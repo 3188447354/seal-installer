@@ -1,0 +1,223 @@
+"""后台自动更新：暂存→空闲换入→exec 重启，保解锁/会话，失败不砖。"""
+import base64
+import hashlib
+import io
+import json
+import os
+import tarfile
+import tempfile
+import threading
+import time
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+from seal_installer import cli
+from seal_installer.release import canonical_json
+from seal_installer.selfupdate import (
+    UpdateResult, apply_staged, disk_version, stage_update)
+from seal_installer.vault import Vault
+from seal_installer.web import GuideServer, exec_restart
+
+
+def _keypair():
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+        Ed25519PrivateKey)
+    from cryptography.hazmat.primitives import serialization
+
+    key = Ed25519PrivateKey.generate()
+    public = key.public_key().public_bytes(
+        serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    return key, public
+
+
+def _tarball(version="9.9.9", broken=False):
+    buf = io.BytesIO()
+    files = {
+        f"seal-installer-{version}/seal_installer/__init__.py":
+            f'__version__ = "{version}"\n',
+        f"seal-installer-{version}/seal_installer/page.html": "<html>new</html>",
+        f"seal-installer-{version}/bin/seal": "#!/usr/bin/env python3\n",
+    }
+    if broken:
+        files[f"seal-installer-{version}/seal_installer/bad.py"] = "def broken(:\n"
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for name, text in files.items():
+            data = text.encode()
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
+
+
+def _manifest(key, version, tarball):
+    manifest = {
+        "schema": 1, "sequence": 99,
+        "expires_at": (datetime.now(timezone.utc)
+                       + timedelta(days=30)).isoformat(),
+        "installer": {
+            "version": version,
+            "tarball_url": "https://example.com/seal-installer.tar.gz",
+            "tarball_sha256": hashlib.sha256(tarball).hexdigest(),
+            "tarball_size": len(tarball),
+        },
+        "releases": [],
+    }
+    return json.dumps({
+        "manifest": manifest,
+        "signature": base64.b64encode(
+            key.sign(canonical_json(manifest))).decode(),
+    }).encode()
+
+
+class StageApplyTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.app = self.root / ".seal" / "app"
+        (self.app / "seal_installer").mkdir(parents=True)
+        (self.app / "seal_installer" / "__init__.py").write_text(
+            '__version__ = "0.1.78"\n')
+        (self.app / "seal_installer" / "page.html").write_text("old")
+        self.key, self.public = _keypair()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _stage(self, tarball):
+        manifest = _manifest(self.key, "9.9.9", tarball)
+        return stage_update(
+            ("https://example.com/manifest.json",), self.public, 1,
+            app_dir=self.app, bin_path=self.root / "bin" / "seal",
+            current_version="0.1.78",
+            fetcher=lambda url, limit, timeout:
+                manifest if url.endswith("manifest.json") else tarball)
+
+    def test_stage_does_not_swap_until_apply(self):
+        result = self._stage(_tarball())
+        self.assertEqual(result.status, "staged")
+        # 暂存期间运行中文件原样，签名不被打断
+        self.assertEqual(disk_version(self.app), "0.1.78")
+        self.assertEqual(
+            (self.app / "seal_installer" / "page.html").read_text(), "old")
+        applied = apply_staged(result.staged)
+        self.assertEqual(applied.status, "updated")
+        self.assertEqual(disk_version(self.app), "9.9.9")
+
+    def test_broken_package_rejected_old_kept(self):
+        result = self._stage(_tarball(broken=True))
+        self.assertEqual(result.status, "failed")
+        self.assertEqual(disk_version(self.app), "0.1.78")
+        self.assertFalse((self.root / ".seal" / ".update-staging").exists())
+
+
+class AutoUpdateLoopTest(unittest.TestCase):
+    def setUp(self):
+        self.servers = []
+
+    def tearDown(self):
+        for server in self.servers:
+            server.stop()
+
+    def _server(self, *, phase="idle", apply_status="updated"):
+        applied = threading.Event()
+        restarted = threading.Event()
+        staged = SimpleNamespace(version="9.9.9")
+
+        def stager():
+            return UpdateResult("staged", "9.9.9", staged=staged)
+
+        def applier(item):
+            applied.set()
+            return UpdateResult(apply_status, "9.9.9")
+
+        def restart(guide):
+            restarted.set()
+            return False  # 模拟 exec 失败：旧进程继续服务
+
+        server = GuideServer(
+            lambda mode, cb, cancelled: {}, "install",
+            log_provider=lambda: [],
+            update_stager=stager, update_applier=applier,
+            restart_handler=restart,
+            update_initial_delay=0.01, update_interval=0.05,
+            update_busy_wait=0.02,
+        )
+        server.bridge._phase = phase
+        server.start()
+        self.servers.append(server)
+        return server, applied, restarted
+
+    def test_idle_applies_and_restarts(self):
+        _server, applied, restarted = self._server()
+        self.assertTrue(applied.wait(5))
+        self.assertTrue(restarted.wait(5))
+
+    def test_busy_waits_until_idle(self):
+        server, applied, restarted = self._server(phase="running")
+        time.sleep(0.3)
+        self.assertFalse(applied.is_set())  # 签名进行中不换入不重启
+        server.bridge._phase = "done"
+        self.assertTrue(applied.wait(5))
+        self.assertTrue(restarted.wait(5))
+
+    def test_apply_failure_no_restart_and_can_start(self):
+        server, applied, restarted = self._server(apply_status="failed")
+        self.assertTrue(applied.wait(5))
+        time.sleep(0.2)
+        self.assertFalse(restarted.is_set())
+        self.assertFalse(server._restarting)
+        # 失败保留旧版且不堵新任务
+        self.assertTrue(server._start_queue([("check", None, None)]))
+
+
+class HandoffTest(unittest.TestCase):
+    def test_exec_restart_env_and_argv(self):
+        captured = {}
+
+        def fake_execv(exe, argv):
+            captured["exe"] = exe
+            captured["argv"] = argv
+            captured["env"] = dict(os.environ)
+            raise OSError("exec failed")
+
+        with mock.patch("seal_installer.web.os.execv", fake_execv):
+            ok = exec_restart("install", 18765, "boot-code", "pw123")
+        self.assertFalse(ok)  # exec 失败返回 False，旧进程继续
+        self.assertEqual(captured["argv"][-1], "install")
+        self.assertEqual(captured["env"]["SEAL_HANDOFF_BOOTSTRAP"], "boot-code")
+        self.assertEqual(captured["env"]["SEAL_HANDOFF_PORT"], "18765")
+        self.assertEqual(captured["env"]["SEAL_HANDOFF_PASSPHRASE"], "pw123")
+        self.assertEqual(captured["env"]["SEAL_SKIP_UPDATE"], "1")
+        # 失败后交接变量清掉，不残留给子进程
+        self.assertNotIn("SEAL_HANDOFF_PASSPHRASE", os.environ)
+        self.assertNotIn("SEAL_HANDOFF_BOOTSTRAP", os.environ)
+
+    def test_handoff_passphrase_unlocks_without_input(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            Vault.create(state / "vault.json", "pw123").lock()
+            os.environ["SEAL_HANDOFF_PASSPHRASE"] = "pw123"
+            vault = cli._open_vault(state)
+            self.assertIsNotNone(vault)
+            self.assertEqual(vault.passphrase, "pw123")
+            self.assertNotIn("SEAL_HANDOFF_PASSPHRASE", os.environ)
+            vault.lock()
+
+    def test_handoff_bootstrap_code_preserved(self):
+        os.environ["SEAL_HANDOFF_BOOTSTRAP"] = "same-code"
+        server = GuideServer(lambda mode, cb, cancelled: {}, "install",
+                             log_provider=lambda: [])
+        try:
+            self.assertEqual(server._bootstrap_code, "same-code")
+            self.assertNotIn("SEAL_HANDOFF_BOOTSTRAP", os.environ)
+            # 旧页面凭旧码能换新会话
+            self.assertIsNotNone(server._exchange_bootstrap("same-code"))
+        finally:
+            server.stop()
+
+
+if __name__ == "__main__":
+    unittest.main()
