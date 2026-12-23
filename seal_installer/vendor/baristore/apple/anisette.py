@@ -39,13 +39,12 @@ from ..log import line as log
 # here on 2026-12-10) and win.ani.sidestore.io (HTTP 502 since 2026-11-30,
 # issue 40); SideStore's live list still brings them if they are back.
 SERVERS = [
-    "https://ani3.stikstore.app",
-    "https://ani2.stikstore.app",
-    "https://ani2.iloader.app",
-    "https://anisette.lillq.me",
-    "https://ani.iloader.app",
-    "https://ani.jkcoxson.com",
+    # 与 Seal 官方默认列表一致（AnisetteServer.swift）：mac-ani 默认，
+    # 排除 Windows 身份 ani.jkcoxson.com / ani2.stikstore.app。
     "https://mac-ani.jkcoxson.com",
+    "https://ani.iloader.app",
+    "https://new.ani.sidestore.io",
+    "https://ani3.stikstore.app",
 ]
 
 AKD_USER_AGENT = "akd/1.0 CFNetwork/808.1.4"

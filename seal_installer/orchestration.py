@@ -1541,14 +1541,10 @@ class VendorCore:
             except gsa.IdentityRefused as exc:
                 # -29004 环境不匹配等：身份与当前客户端信息对不上，
                 # 不是账号失效。忘掉旧身份，落到密码登录轮换新身份。
-                _log("login: identity refused, rotate: %s" % _redact_text(str(exc)))
-                try:
-                    with gs.anisette_lock:
-                        gs.anisette.forget()
-                except Exception:
-                    pass
-                self._forget_anisette_identity(ctx, gs)
-                ctx.event("login", "info", "登录身份已刷新，重新登录")
+                # 身份不乱换：保留原身份，密码登录先用同一身份同一路线；
+                # 频繁换新身份正是触发 Apple 限流的元凶。
+                _log("login: identity refused, keep identity: %s" % _redact_text(str(exc)))
+                ctx.event("login", "info", "保存的登录需要重新验证")
                 return False
             except (gsa.SessionEnded, gsa.Refused) as exc:
                 _log("login: saved session ended: %s" % _redact_text(str(exc)))
@@ -1586,12 +1582,27 @@ class VendorCore:
             ctx.check_cancelled("login")
             return ctx.callbacks.ask_code(prompt.message, list(prompt.options))
 
+        # 无冷却拦截（MJ 确认不要）：被 Apple 限制后也能马上再试；
+        # 当次 429 仍立即停、不自动连打。
         last: Exception | None = None
         refused: list[str] = []
         no_code: list[str] = []
         attempts = 0
         no_bag = 0
-        for server in gsa.candidate_servers(None):
+        identity_refused = 0
+        # 最少请求：一次密码登录最多 3 次尝试（原 7 服务器×2 身份
+        # 最多 14 次，连打触发限流）。保存的路线优先。
+        route = secret_store.vault_get_json(
+            ctx.vault, accounts_mod.route_entry(
+                accounts_mod.normalize_email(email))) or {}
+        servers = gsa.candidate_servers(None)
+        saved = str(route.get("server") or "")
+        if saved in servers:
+            servers.remove(saved)
+            servers.insert(0, saved)
+        for server in servers:
+            if attempts >= 3:
+                break
             ctx.check_cancelled("login")
             try:
                 adv = anisette.advertised(gsa.http_client(), server)
@@ -1600,7 +1611,14 @@ class VendorCore:
                 if not attempts:
                     last = exc
                 continue
-            for claim in anisette.CLAIMS:
+            claims = list(anisette.CLAIMS)
+            saved_claim = str(route.get("claim") or "")
+            if server == saved and saved_claim in claims:
+                claims.remove(saved_claim)
+                claims.insert(0, saved_claim)
+            for claim in claims:
+                if attempts >= 3:
+                    break
                 if refused.count(claim) >= 2 or claim in no_code:
                     continue
                 if not anisette.fits(adv, claim):
@@ -1618,6 +1636,8 @@ class VendorCore:
                         ) from exc
                     continue
                 self._inject_anisette_identity(ctx, gs)
+                if attempts:
+                    time.sleep(3 * attempts)
                 attempts += 1
                 ctx.event(
                     "login",
@@ -1636,7 +1656,8 @@ class VendorCore:
                 except gsa.Stop as exc:
                     raise StepError(
                         "login",
-                        "Apple 正在限制登录，已停止。稍后再试。",
+                        "Apple 正在限制登录，已停止。可以马上再试，"
+                        "但反复试可能让限制更久。",
                         retryable=False,
                     ) from exc
                 except gsa.Cancelled as exc:
@@ -1650,13 +1671,17 @@ class VendorCore:
                     last = exc
                     continue
                 except gsa.IdentityRefused as exc:
+                    identity_refused += 1
+                    last = exc
+                    if identity_refused >= 2:
+                        break
+                    # 只换一次身份；再被拒就停，不连环换身份连打。
                     try:
                         with gs.anisette_lock:
                             gs.anisette.forget()
                     except Exception:
                         pass
                     self._forget_anisette_identity(ctx, gs)
-                    last = exc
                     continue
                 except gsa.LoginError as exc:
                     last = exc
@@ -1679,6 +1704,8 @@ class VendorCore:
                     "login", "info", f"登录成功：{bootstrap_package.mask_email(account.email)}"
                 )
                 return
+            if identity_refused >= 2:
+                break
         if isinstance(last, gsa.IdentityRefused):
             message = ("Apple 不认当前登录身份（环境不匹配），已自动换身份重试仍失败。"
                        "稍后再试，或换个网络重试。")

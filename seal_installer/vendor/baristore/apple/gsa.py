@@ -182,7 +182,7 @@ class GrandSlam:
         if extra:
             headers.update(extra)
         data = plistlib.dumps(body, fmt=plistlib.FMT_XML)
-        # A 429 is often momentary (iloader 2.3.4): ask again after 2 s and 5 s.
+        # 429 = Apple 限流：绝不连打重试，立即上抛 Stop 退避。
         for delay in (2, 5, None):
             try:
                 r = self.http.post(url, headers=headers, body=data)
@@ -193,10 +193,6 @@ class GrandSlam:
                     time.sleep(delay)
                     continue
                 raise RuntimeError(str(e)) from e
-            if r.status == 429 and delay is not None:
-                log("gsa: 429 from Apple; asking again in %d s" % delay)
-                time.sleep(delay)
-                continue
             break
         if not r.ok:
             # GrandSlam explains some refusals (401) in a plist with a Status.
