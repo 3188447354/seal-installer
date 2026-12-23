@@ -3479,8 +3479,11 @@ class VendorCore:
     #    house_arrest VendContainer 直写安装器刚验证过的配对记录；
     #    已有配对绝不覆盖。
     # 2. 证书：p12+描述文件 zip 放进 Seal Documents/Inbox，Seal 打开时
-    #    自动扫描并弹证书导入确认，用户点一次「导入证书」。
-    #    同一套证书+描述文件只放一次（保险库记指纹）；p12 回读
+    #    自动扫描并弹证书导入确认，用户点一次「导入证书」；同一张
+    #    配对证书的无口令 p12 再单独放一份到 Documents 根目录
+    #    SealCertificate.p12，供账号证书行「导入开发证书」直接选，
+    #    私钥才落到账号那行（zip 导入只是独立导入证书）。
+    #    两份各自记指纹、同证书不重复放、证书变了覆盖；p12 回读
     #    核对序列号与私钥配对、只含一张证书才放行。
 
     def handoff(self, ctx: Context) -> None:
@@ -3539,14 +3542,6 @@ class VendorCore:
         if cert is None or not getattr(cert, "der", None) \
                 or getattr(cert, "key", None) is None:
             return
-        profiles = _seed_profiles(
-            bytes(cert.der),
-            [bytes(data) for data, _info in ctx.profiles.values() if data])
-        if not profiles:
-            ctx.event("handoff", "info",
-                      "证书没能放入 Seal：描述文件里没有这张证书，"
-                      "可在签名证书页导出 p12 再导入。")
-            return
         # 回读核对不过就不放：宁可不预置，也不把私钥写到另一张
         # 证书名下。标记不写，下次签名还会重试。
         p12 = _verified_seed_p12(cert)
@@ -3555,38 +3550,80 @@ class VendorCore:
                       "证书没能放入 Seal：本机私钥与签名证书对不上，"
                       "可在签名证书页导出 p12 再导入。")
             return
-        fingerprint = hashlib.sha256(
+        profiles = _seed_profiles(
+            bytes(cert.der),
+            [bytes(data) for data, _info in ctx.profiles.values() if data])
+        if not profiles:
+            # zip 放不了不连累 p12：账号证书行导入只需要 p12 本身。
+            ctx.event("handoff", "info",
+                      "描述文件里没有这张证书，证书包没放入 Seal，"
+                      "只放 p12 文件。")
+        # 两份各自记指纹：zip 已放过的旧版升级上来，只补 p12 文件；
+        # 同证书不重复写（用户导入后删了文件也不会再冒出来），
+        # 证书变了指纹变、覆盖旧文件。
+        zip_fingerprint = hashlib.sha256(
             p12
             + b"".join(hashlib.sha256(p).digest()
                        for p in sorted(profiles))
-        ).hexdigest()
-        marker = "seal-cert-seeded:" + ctx.main_id
-        try:
-            if ctx.vault.get(marker) == fingerprint.encode():
-                return
-        except Exception:
-            pass
-        buffer = io.BytesIO()
-        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
-            # 命名与 Seal 自己的证书备份 zip 一致：一份 p12 +
-            # profile-N.mobileprovision，Seal 只认恰好一份 p12。
-            archive.writestr("certificate.p12", p12)
-            for index, profile in enumerate(profiles):
-                archive.writestr(
-                    "profile-%d.mobileprovision" % (index + 1), profile)
-        payload = buffer.getvalue()
+        ).hexdigest() if profiles else ""
+        zip_marker = "seal-cert-seeded:" + ctx.main_id
+        p12_fingerprint = hashlib.sha256(bytes(cert.der)).hexdigest()
+        p12_marker = "seal-cert-p12-seeded:" + ctx.main_id
+
+        def _marked(marker: str, fingerprint: str) -> bool:
+            try:
+                return ctx.vault.get(marker) == fingerprint.encode()
+            except Exception:
+                return False
+
+        zip_needed = bool(profiles) and not _marked(
+            zip_marker, zip_fingerprint)
+        p12_needed = not _marked(p12_marker, p12_fingerprint)
+        if not zip_needed and not p12_needed:
+            return
+        payload = b""
+        if zip_needed:
+            buffer = io.BytesIO()
+            with zipfile.ZipFile(buffer, "w",
+                                 zipfile.ZIP_DEFLATED) as archive:
+                # 命名与 Seal 自己的证书备份 zip 一致：一份 p12 +
+                # profile-N.mobileprovision，Seal 只认恰好一份 p12。
+                archive.writestr("certificate.p12", p12)
+                for index, profile in enumerate(profiles):
+                    archive.writestr(
+                        "profile-%d.mobileprovision" % (index + 1), profile)
+            payload = buffer.getvalue()
 
         from .vendor.baristore.device import services
 
+        # 一条 Documents 通道写两份，任一份失败只提示、不阻塞另一份，
+        # 失败的那份不记标记，下次签名重试。
+        zip_done = p12_done = False
         afc = None
         try:
             afc = services.app_container(ctx.session, ctx.main_id, True)
-            try:
-                afc.mkdir("/Inbox")
-            except Exception:
-                pass  # 已存在
-            afc.write_file("/Inbox/SealCertificate.zip",
-                           io.BytesIO(payload), len(payload))
+            if p12_needed:
+                try:
+                    afc.write_file("/SealCertificate.p12",
+                                   io.BytesIO(p12), len(p12))
+                    p12_done = True
+                except Exception:
+                    ctx.event("handoff", "info",
+                              "证书文件没能放入 Seal，可在签名证书页"
+                              "导出 p12 再导入。")
+            if zip_needed:
+                try:
+                    try:
+                        afc.mkdir("/Inbox")
+                    except Exception:
+                        pass  # 已存在
+                    afc.write_file("/Inbox/SealCertificate.zip",
+                                   io.BytesIO(payload), len(payload))
+                    zip_done = True
+                except Exception:
+                    ctx.event("handoff", "info",
+                              "证书包没能放入 Seal，可在签名证书页"
+                              "导出 p12 再导入。")
         except Exception:
             ctx.event("handoff", "info",
                       "证书没能放入 Seal，可在签名证书页导出 p12 再导入。")
@@ -3598,12 +3635,22 @@ class VendorCore:
                 except Exception:
                     pass
         try:
-            ctx.vault.set(marker, fingerprint.encode())
+            if zip_done:
+                ctx.vault.set(zip_marker, zip_fingerprint.encode())
+            if p12_done:
+                ctx.vault.set(p12_marker, p12_fingerprint.encode())
         except Exception:
             pass
-        ctx.event("handoff", "info",
-                  "证书已放入 Seal，序列号 %s，打开后点「导入证书」"
-                  "确认，密码留空。" % _der_serial(bytes(cert.der)))
+        if p12_done:
+            ctx.event("handoff", "info",
+                      "证书已放入 Seal（序列号 %s）：在账号证书行点"
+                      "「导入开发证书」选 SealCertificate.p12，密码"
+                      "留空，导入后删掉这个文件。"
+                      % _der_serial(bytes(cert.der)))
+        elif zip_done:
+            ctx.event("handoff", "info",
+                      "证书已放入 Seal，序列号 %s，打开后点「导入证书」"
+                      "确认，密码留空。" % _der_serial(bytes(cert.der)))
 
     def open(self, ctx: Context) -> None:
         from .vendor.baristore import ashell

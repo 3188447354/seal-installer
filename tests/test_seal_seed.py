@@ -156,6 +156,21 @@ class SealSeedTest(unittest.TestCase):
                              crypto.rsa_to_der(ctx.cert.key))
             self.assertTrue(any("ABC123" in e.message for e in events))
 
+            # Documents 根目录再放同一张配对证书的无口令 p12，
+            # 供账号证书行「导入开发证书」直接选。
+            root_p12 = documents.files["/SealCertificate.p12"]
+            self.assertEqual(root_p12, p12)
+            self.assertEqual(orchestration._p12_bag_counts(root_p12),
+                             (1, 1))
+            opened_der, opened_key = p12_mod.open_p12(root_p12, "")
+            self.assertEqual(opened_der, ctx.cert.der)
+            self.assertEqual(crypto.rsa_to_der(opened_key),
+                             crypto.rsa_to_der(ctx.cert.key))
+            self.assertTrue(any(
+                "SealCertificate.p12" in e.message
+                and "密码留空" in e.message
+                and "删掉这个文件" in e.message for e in events))
+
             # 同一张证书第二次不再放，避免每次打开 Seal 都弹导入。
             documents.writes.clear()
             container.files.clear()
@@ -180,11 +195,69 @@ class SealSeedTest(unittest.TestCase):
             ctx = make_ctx(tmp, events, mode="refresh")
             documents = FakeAfc()
             self._run(ctx, {False: FakeAfc(), True: documents})
-            self.assertEqual(documents.writes,
-                             ["/Inbox/SealCertificate.zip"])
+            self.assertEqual(sorted(documents.writes),
+                             ["/Inbox/SealCertificate.zip",
+                              "/SealCertificate.p12"])
             documents.writes.clear()
             self._run(ctx, {False: FakeAfc(), True: documents})
             self.assertEqual(documents.writes, [])
+
+    def test_p12_backfilled_when_zip_already_seeded(self):
+        # 旧版只放过 zip：升级后同证书只补 p12 文件，不重放 zip。
+        events = []
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx = make_ctx(tmp, events, mode="refresh")
+            documents = FakeAfc()
+            self._run(ctx, {False: FakeAfc(), True: documents})
+            for key in list(ctx.vault.data):
+                if "p12" in key:
+                    del ctx.vault.data[key]
+            del documents.files["/SealCertificate.p12"]
+            documents.writes.clear()
+            self._run(ctx, {False: FakeAfc(), True: documents})
+            self.assertEqual(documents.writes, ["/SealCertificate.p12"])
+            self.assertIn("/SealCertificate.p12", documents.files)
+
+    def test_changed_certificate_overwrites_p12(self):
+        events = []
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx = make_ctx(tmp, events, mode="refresh")
+            documents = FakeAfc()
+            self._run(ctx, {False: FakeAfc(), True: documents})
+            old_p12 = documents.files["/SealCertificate.p12"]
+
+            ctx2 = make_ctx(tmp, events, mode="refresh")
+            ctx2.vault = ctx.vault
+            documents.writes.clear()
+            self._run(ctx2, {False: FakeAfc(), True: documents})
+            self.assertIn("/SealCertificate.p12", documents.writes)
+            self.assertNotEqual(documents.files["/SealCertificate.p12"],
+                                old_p12)
+            from seal_installer.vendor.baristore.sign import p12 as p12_mod
+            opened_der, _key = p12_mod.open_p12(
+                documents.files["/SealCertificate.p12"], "")
+            self.assertEqual(opened_der, ctx2.cert.der)
+
+    def test_p12_write_failure_does_not_block_zip(self):
+        class PickyAfc(FakeAfc):
+            def write_file(self, path, fileobj, total):
+                if path == "/SealCertificate.p12":
+                    raise OSError("denied")
+                super().write_file(path, fileobj, total)
+
+        events = []
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx = make_ctx(tmp, events)
+            documents = PickyAfc()
+            self._run(ctx, {False: FakeAfc(), True: documents})
+            self.assertEqual(documents.writes,
+                             ["/Inbox/SealCertificate.zip"])
+            self.assertTrue(any("证书文件没能放入" in e.message
+                                for e in events))
+            # 失败不记标记：下次签名只重试 p12，不重放 zip。
+            documents2 = FakeAfc(dict(documents.files))
+            self._run(ctx, {False: FakeAfc(), True: documents2})
+            self.assertEqual(documents2.writes, ["/SealCertificate.p12"])
 
     def test_mismatched_key_never_seeded(self):
         # 私钥与证书对不上：不放 zip、不写标记，绝不把私钥写到
@@ -236,7 +309,8 @@ class SealSeedTest(unittest.TestCase):
                     archive.read("profile-1.mobileprovision"),
                     ctx.profile_bytes)
 
-    def test_no_matching_profile_not_seeded(self):
+    def test_no_matching_profile_still_drops_p12(self):
+        # 描述文件对不上只挡 zip；账号证书行导入只需要 p12，照放。
         events = []
         with tempfile.TemporaryDirectory() as tmp:
             ctx = make_ctx(tmp, events)
@@ -244,7 +318,7 @@ class SealSeedTest(unittest.TestCase):
                                           SimpleNamespace())}
             documents = FakeAfc()
             self._run(ctx, {False: FakeAfc(), True: documents})
-            self.assertEqual(documents.writes, [])
+            self.assertEqual(documents.writes, ["/SealCertificate.p12"])
             self.assertTrue(any("没有这张证书" in e.message
                                 for e in events))
 
