@@ -5905,17 +5905,27 @@ function render(state) {
      上）；同一次结果只弹一次，取消/保存后不重复，签其他应用
      后端不给 cert_export 标记不弹，刷新页面旧结果不重放。 */
   if (state.phase === "done" && state.result &&
-      state.result.cert_export && sawRunning &&
+      (state.result.cert_export || state.result.handoff_url) &&
+      sawRunning &&
       oseq > outcomeBaseline && certExportShownSeq !== oseq) {
     certExportShownSeq = oseq;
+    const handoffUrl = state.result.handoff_url || "";
+    const buttons = [];
+    if (handoffUrl) {
+      buttons.push({label: "打开 Seal 完成导入", role: "default",
+        onClick: () => { window.location.href = handoffUrl; }});
+    }
+    if (state.result.cert_export) {
+      buttons.push({label: "保存到文件夹", role: handoffUrl ? "" : "default",
+       onClick: () => saveSealCertificate()});
+    }
+    buttons.push({label: "取消", role: "cancel"});
     showAlert({
-      title: "导出证书给 Seal 使用",
-      message: "保存 p12 到文件夹，在 Seal 账号证书行点「导入开发证书」选它，密码留空。",
-      buttons: [
-        {label: "保存到文件夹", role: "default",
-         onClick: () => saveSealCertificate()},
-        {label: "取消", role: "cancel"}
-      ]
+      title: handoffUrl ? "导入账号和证书到 Seal" : "导出证书给 Seal 使用",
+      message: handoffUrl
+        ? "点「打开 Seal 完成导入」，在 Seal 里确认一次即可（10 分钟内有效）。"
+        : "保存 p12 到文件夹，在 Seal 账号证书行点「导入开发证书」选它，密码留空。",
+      buttons: buttons
     });
   }
   if (!sawRunning || outcomeInDrawer || oseq <= outcomeBaseline) {

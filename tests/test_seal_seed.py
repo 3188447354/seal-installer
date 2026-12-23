@@ -111,6 +111,12 @@ class SealSeedTest(unittest.TestCase):
 
         with mock.patch.object(services, "app_container", app_container):
             orchestration.VendorCore().handoff(ctx)
+        # 交接包每次签都写新包，种子断言只看配对/证书写入；
+        # 交接包本身由 test_seal_handoff 覆盖。
+        for result in containers.values():
+            if isinstance(result, FakeAfc):
+                result.writes = [w for w in result.writes
+                                 if "seal-handoff-" not in w]
         return calls
 
     def test_pairing_written_when_absent_and_cert_zip_dropped_once(self):
@@ -124,6 +130,8 @@ class SealSeedTest(unittest.TestCase):
             self.assertEqual(
                 calls,
                 [("com.mjorb.seal.CT8QZ7352B", False),
+                 ("com.mjorb.seal.CT8QZ7352B", True),
+                 # 交接包再开一条 Documents 通道
                  ("com.mjorb.seal.CT8QZ7352B", True)])
             pairing = plistlib.loads(container.files[
                 "/Library/Application Support/Seal/Pairing.plist"])

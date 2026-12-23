@@ -608,6 +608,16 @@ def _result_snapshot(result: Any) -> dict:
             "profile_only": getattr(result, "profile_only", False),
         }
     expires = data.get("expires") or 0
+    # 交接链接含一次性密钥，只给成功页按钮用：严格校验形状后
+    # 原样下发（不能走 redact_text，那会把 query 脱敏掉）；
+    # 形状不对一律不下发。日志/消息走 redact_text 仍会脱敏。
+    handoff_url = str(
+        data.get("handoff_url")
+        or getattr(result, "handoff_url", "") or "")
+    if not re.fullmatch(
+            r"seal://installer-handoff\?id=[0-9a-fA-F-]{36}"
+            r"&key=[A-Za-z0-9_-]+", handoff_url):
+        handoff_url = ""
     return {
         "mode": str(data.get("mode") or ""),
         "app_name": redact_text(
@@ -617,6 +627,7 @@ def _result_snapshot(result: Any) -> dict:
         "expires": int(expires) if isinstance(expires, (int, float)) else 0,
         "profile_only": bool(data.get("profile_only")),
         "cert_export": False,
+        "handoff_url": handoff_url,
     }
 
 

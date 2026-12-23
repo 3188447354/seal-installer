@@ -28,7 +28,7 @@ from typing import Any, Callable, Protocol
 from urllib.parse import urlparse
 
 from . import accounts as accounts_mod
-from . import bootstrap_package, secret_store
+from . import bootstrap_package, handoff as handoff_mod, secret_store
 from .doctor import has_failure, run_doctor, summary_sentence
 from .identity import (
     is_seal_bundle_id,
@@ -317,6 +317,8 @@ class Context:
     ids: dict[str, str] = field(default_factory=dict)
     expires: int = 0
     record: dict = field(default_factory=dict)
+    # 交接包链接（含一次性密钥）：只进内存与成功页按钮，不落盘不进日志
+    handoff_url: str = ""
 
     @property
     def is_official_seal(self) -> bool:
@@ -375,6 +377,7 @@ class InstallResult:
     account_email: str = ""
     portal_app_id: str = ""
     is_seal: bool = False  # 签的是 Seal 本体：成功后页面弹导出证书
+    handoff_url: str = ""  # 打开 Seal 完成导入（含一次性密钥，只给页面按钮）
     # 不进日志/快照脱敏文本；failed 时 error 明说没送达。
 
 
@@ -604,6 +607,7 @@ class Installer:
                 portal_app_id=ctx.portal_app_id,
                 is_seal=bool(ctx.is_seal
                              and mode in ("install", "refresh")),
+                handoff_url=ctx.handoff_url if ctx.is_seal else "",
             )
         except StepError as exc:
             ctx.event(exc.step or mode, "failed", exc.message)
@@ -3475,9 +3479,10 @@ class VendorCore:
             )
 
     # -- handoff / open ----------------------------------------------------
-    # Seal 不改代码、没有账号交接入口：Apple ID 密码/会话在 Seal 钥匙串
-    # 与加密保险库里（钥匙也在钥匙串），安装器写不进去，不生成交接包。
-    # 能走 Seal 现有入口的只有两件，失败都不阻塞已成功的安装：
+    # Seal 已接入交接接口：签/续签成功后写加密交接包到 Seal
+    # Documents/Inbox，成功页按钮带一次性密钥打开 Seal 完成导入
+    # （账号会话+证书+配对，密码绝不进包）。另保留两条旧入口兜底，
+    # 失败都不阻塞已成功的安装：
     # 1. 配对：Seal 的 Pairing.plist 在 Application Support，缺失时经
     #    house_arrest VendContainer 直写安装器刚验证过的配对记录；
     #    已有配对绝不覆盖。
@@ -3503,6 +3508,95 @@ class VendorCore:
             # 续签也走：指纹标记保证同一套证书+描述文件只放一次，
             # 证书换了/预置格式修了才补放，不会每次续签都弹导入。
             self._seed_seal_certificate(ctx)
+            self._write_seal_handoff(ctx)
+
+    def _write_seal_handoff(self, ctx: Context) -> None:
+        """写加密交接包到 Seal Inbox，链接只留内存给成功页按钮。
+
+        会话取保险库已保存的登录会话；无会话只打包证书+配对，
+        email/teamID 照填。写包失败只提示，不阻塞已成功的安装，
+        也不给按钮链接（包没送达点了也导不了）。
+        """
+        cert = ctx.cert
+        if cert is None or not getattr(cert, "der", None) \
+                or getattr(cert, "key", None) is None:
+            return
+        p12 = _verified_seed_p12(cert)
+        if p12 is None:
+            ctx.event("handoff", "info",
+                      "交接包没能写入 Seal：本机私钥与签名证书对不上，"
+                      "打开 Seal 后手动登录并导入证书。")
+            return
+        serial = _der_serial(bytes(cert.der)) or str(
+            getattr(cert, "serial", "") or "")
+        email = accounts_mod.normalize_email(
+            ctx.email or ctx.target_email
+            or getattr(ctx.account, "email", ""))
+        # session 字段以 _account_to_json(ctx.account) 为准
+        # （本次登录/恢复的内存账号最新）；没有内存账号时退
+        # 保险库已保存会话；都没有则 build_payload 给带
+        # email 的空会话对象（Seal 必填校验，只导证书+配对）。
+        session = None
+        if ctx.account is not None:
+            try:
+                session = _account_to_json(ctx.account)
+            except Exception:
+                session = None
+        if not session and email:
+            try:
+                session = secret_store.vault_get_json(
+                    ctx.vault, accounts_mod.session_entry(email))
+            except Exception:
+                session = None
+        profiles = _seed_profiles(
+            bytes(cert.der),
+            [bytes(data) for data, _info in ctx.profiles.values() if data])
+        if not profiles:
+            seen: list[bytes] = []
+            for data, _info in ctx.profiles.values():
+                if data and bytes(data) not in seen:
+                    seen.append(bytes(data))
+            profiles = seen
+        payload = handoff_mod.build_payload(
+            email=email,
+            team_id=str(getattr(ctx.team, "id", "")
+                        or ctx.record.get("team_id") or ""),
+            session=session,
+            cert_serial=serial,
+            p12=p12,
+            profiles=profiles,
+            pairing=_seal_pairing_plist(ctx),
+        )
+        envelope, filename, link = handoff_mod.build_handoff_package(
+            payload, serial)
+        body = json.dumps(
+            envelope, ensure_ascii=False, sort_keys=True).encode("utf-8")
+        from .vendor.baristore.device import services
+
+        afc = None
+        try:
+            afc = services.app_container(ctx.session, ctx.main_id, True)
+            try:
+                afc.mkdir("/Inbox")
+            except Exception:
+                pass  # 已存在
+            afc.write_file("/Inbox/" + filename,
+                           io.BytesIO(body), len(body))
+        except Exception:
+            ctx.event("handoff", "info",
+                      "交接包没能写入 Seal，打开 Seal 后手动登录并导入证书。")
+            return
+        finally:
+            if afc is not None:
+                try:
+                    afc.close()
+                except Exception:
+                    pass
+        # 密钥只在链接里：不写文件、不进日志、不进事件文案。
+        ctx.handoff_url = link
+        ctx.event("handoff", "info",
+                  "交接包已写入 Seal，点「打开 Seal 完成导入」确认即可"
+                  "（10 分钟内有效）。")
 
     def _seed_seal_pairing(self, ctx: Context) -> None:
         payload = _seal_pairing_plist(ctx)
