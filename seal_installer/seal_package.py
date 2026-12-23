@@ -3,8 +3,9 @@
 身份与改写规则按 BOOTSTRAP.md「安装器签名时必须对齐的细节」：
 主 App `com.mjorb.seal.<TeamID>`，扩展在其下，扩展默认共享主描述文件；
 ALTBundleID / ALTDevicePairingString / URL scheme / UTI 标记齐全；
-entitlements 保留三项基础、扩展真正请求且 profile 授权的能力，
-以及 profile 授权的 App Group（主应用与全部扩展同一共享组）。
+entitlements 保留三项基础、请求且 profile 授权的能力（门户能
+开通的先开通，开通不了的降级去掉不停签名），以及 profile 授权
+的 App Group（主应用与全部扩展同一共享组，缺组核对停下）。
 """
 
 from __future__ import annotations
@@ -265,6 +266,61 @@ def requested_app_groups(package) -> list[str]:
     return sorted(wanted)
 
 
+# entitlement -> 门户 v1 bundleIdCapabilities 的 capability id
+# （与 increased-memory-limit 同一条 PATCH 通道）。只收无 settings、
+# 无需另行分配资源就能开通的：App Group 走注册绑定、内存走专门
+# 流程、iCloud/Apple Pay/Wallet/ Sign in with Apple 等要 settings
+# 或资源分配的不在此列——profile 没授权就降级剥掉，不停签名。
+# 子键（如 healthkit.access 临床记录）需单独审批，同样不映射。
+ENTITLEMENT_CAPABILITIES = {
+    "com.apple.developer.healthkit": "HEALTHKIT",
+    "com.apple.developer.homekit": "HOMEKIT",
+    "com.apple.developer.associated-domains": "ASSOCIATED_DOMAINS",
+    "com.apple.developer.siri": "SIRIKIT",
+    "com.apple.developer.networking.wifi-info": "ACCESS_WIFI_INFORMATION",
+    "com.apple.developer.networking.networkextension":
+        "NETWORK_EXTENSIONS",
+    "com.apple.developer.networking.vpn.api": "PERSONAL_VPN",
+    "com.apple.developer.networking.multipath": "MULTIPATH",
+    "com.apple.developer.networking.HotspotConfiguration": "HOT_SPOT",
+    "com.apple.developer.nfc.readersession.formats": "NFC_TAG_READING",
+    "aps-environment": "PUSH_NOTIFICATIONS",
+    "inter-app-audio": "INTER_APP_AUDIO",
+    "com.apple.InAppPurchase": "IN_APP_PURCHASE",
+    "com.apple.developer.authentication-services."
+    "autofill-credential-provider": "AUTOFILL_CREDENTIAL_PROVIDER",
+    "com.apple.developer.ClassKit-environment": "CLASSKIT",
+    "com.apple.developer.coremedia.hls.low-latency":
+        "COREMEDIA_HLS_LOW_LATENCY",
+    "com.apple.developer.on-demand-install-capable":
+        "ON_DEMAND_INSTALL_CAPABLE",
+    "com.apple.external-accessory.wireless-configuration":
+        "WIRELESS_ACCESSORY_CONFIGURATION",
+    "com.apple.developer.kernel.increased-debugging-memory-limit":
+        "INCREASED_MEMORY_LIMIT_DEBUGGING",
+    "com.apple.developer.kernel.extended-virtual-addressing":
+        "EXTENDED_VIRTUAL_ADDRESSING",
+}
+
+
+def requested_capabilities(package) -> dict[str, str]:
+    """包（主应用+全部扩展）请求且门户能自动开通的 capability。
+
+    返回 {entitlement: capability id}。值 False/空列表视为没请求；
+    拓扑键、App Group、内存限制不在此列（各有专门流程）。
+    """
+    wanted: dict[str, str] = {}
+    for bundle in package.bundles:
+        for key, value in bundle.entitlements.items():
+            capability = ENTITLEMENT_CAPABILITIES.get(key)
+            if capability is None or value is False:
+                continue
+            if isinstance(value, (list, tuple)) and not value:
+                continue
+            wanted[key] = capability
+    return wanted
+
+
 def rewrite_info(
     info: dict, *, original_id: str, mapped_id: str, is_main: bool,
     seal: bool = True, app_name: str = "",
@@ -344,6 +400,32 @@ def _ensure_uti_markers(info: dict, mapped_id: str) -> None:
     info["UTExportedTypeDeclarations"] = entries
 
 
+def _authorized_value(requested, allowed):
+    """profile 授权值与包请求值的交集，签进去的必须是具体值。
+
+    profile 通配（"*" 或 ["*"]，associated-domains 常见）时保留
+    包请求的具体值，绝不把 "*" 原样签进去；两边都是列表取交集
+    （networkextension 只保留 profile 真授权的那几类）；交集空
+    返回 None 表示该能力降级去掉。标量以 profile 为准
+    （aps-environment 签 development 而非包里的 production）。
+    """
+    if allowed == "*":
+        return requested
+    if isinstance(allowed, list):
+        if "*" in allowed:
+            if isinstance(requested, list):
+                kept = [v for v in requested if v != "*"]
+                return kept or None
+            return requested
+        if isinstance(requested, list):
+            kept = [v for v in requested if v in allowed]
+            return kept or None
+        return list(allowed) or None
+    if allowed is True and not isinstance(requested, bool):
+        return requested
+    return allowed
+
+
 def bundle_entitlements(
     bundle: BundleInfo,
     *,
@@ -355,18 +437,20 @@ def bundle_entitlements(
     memory_limit: str = "auto",
     shared: bool = False,
 ) -> dict:
-    """签名 entitlements：三项基础 + 扩展真正请求且 profile 授权的能力。
+    """签名 entitlements：三项基础 + 请求且 profile 授权的能力。
 
     profile 授权的 App Group 主应用与全部扩展都写同一组
-    （Seal 与 SealLiveProcess 靠它共享容器，剥掉就降经典模式）。
-    主 App 请求了 profile 没授权的能力时 fail-closed；共享主
-    描述文件的扩展（shared）未授权能力降级去掉，不阻断签名、
-    不为扩展单独注册 App ID。
+    （Seal 与 SealLiveProcess 靠它共享容器，剥掉就降经典模式；
+    缺组在 portal 步核对停下，不在这里静默剥）。
+    其余能力 profile 没授权一律降级去掉继续签（Seal 本体同样：
+    healthkit 开通不了就去掉，对应功能不可用，其余照常），
+    绝不因单个 capability 整单停止。门户能开通的已在 portal
+    步先开通并重取 profile，到这里仍缺的就是开通不了的。
 
     memory_limit 只作用于主 App：on 必须 profile 已授权
-    increased-memory-limit 才写 true，没授权明确报错不假装；
-    off 删除该项（哪怕包和 profile 都有）；auto 不动（走原有
-    「请求且授权才保留」逻辑）。
+    increased-memory-limit 才写 true，没授权明确报错不假装
+    （用户显式选的，不降级）；off 删除该项（哪怕包和 profile
+    都有）；auto 不动（走「请求且授权才保留」逻辑）。
     """
     result = {
         "application-identifier": f"{team_id}.{app_id_identifier}",
@@ -378,14 +462,11 @@ def bundle_entitlements(
         requested.discard(MEMORY_LIMIT_ENTITLEMENT)
     for key in sorted(requested):
         if key not in profile_entitlements:
-            if seal and not shared:
-                raise PackageError(
-                    f"{bundle.name} 请求了描述文件未授权的能力 {key}，已停止签名"
-                )
-            # 任意应用：免费账号给不了的能力只能去掉，否则装不上；
-            # 对应功能在该应用里不可用，其余照常。
             continue
-        result[key] = profile_entitlements[key]
+        value = _authorized_value(
+            bundle.entitlements.get(key), profile_entitlements[key])
+        if value is not None:
+            result[key] = value
     if is_main and memory_limit == "on":
         if MEMORY_LIMIT_ENTITLEMENT not in profile_entitlements:
             raise PackageError(

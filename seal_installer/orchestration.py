@@ -57,6 +57,7 @@ from .seal_package import (
     inspect_ipa,
     mapped_app_groups,
     requested_app_groups,
+    requested_capabilities,
     validate_icon_png,
 )
 from .state import default_state_dir
@@ -2460,6 +2461,10 @@ class VendorCore:
                 if self._ensure_memory_capability(
                         ctx, portal, team_id, app_id):
                     profile, info = fetch_profile()
+            if self._ensure_capabilities(
+                    ctx, portal, team_id, app_id, info):
+                profile, info = fetch_profile()
+            self._report_degraded_capabilities(ctx, info)
             if (
                 ctx.memory_limit == "on"
                 and MEMORY_LIMIT_ENTITLEMENT not in info.entitlements
@@ -2574,6 +2579,68 @@ class VendorCore:
                 "这个账号开不了内存限制解除，应用将按普通内存上限运行",
             )
             return False
+
+    def _ensure_capabilities(self, ctx, portal, team_id, app_id,
+                             info) -> bool:
+        """包请求、描述文件没授权、门户能自动开通的 capability
+        逐个开通（healthkit 等）。返回 True 表示有开通成功的、
+        调用方应重取描述文件。开通失败只降级该能力，绝不停
+        签名；无映射的 entitlement 不请求、同样降级。扩展请求
+        的能力也开在主 App ID 上（共享主描述文件）。"""
+        if ctx.package is None:
+            return False
+        missing = {
+            key: capability
+            for key, capability in requested_capabilities(
+                ctx.package).items()
+            if key not in info.entitlements
+        }
+        if not missing:
+            return False
+        add = getattr(portal, "add_capability", None)
+        if add is None:
+            return False
+        enabled = False
+        for key in sorted(missing):
+            ctx.check_cancelled("portal")
+            try:
+                add(team_id, app_id, missing[key])
+                enabled = True
+                _log("portal: capability %s enabled" % missing[key])
+            except CancelledError:
+                raise
+            except Exception as exc:
+                _log("portal: capability %s refused: %s"
+                     % (missing[key], _redact_text(str(exc))))
+        return enabled
+
+    def _report_degraded_capabilities(self, ctx, info) -> None:
+        """开通后描述文件仍没授权的请求能力：明确告知已去掉
+        继续签名（对应功能不可用），不假装全保留。App Group
+        不在此列——缺组后面核对停下；内存有专门提示。"""
+        if ctx.package is None:
+            return
+        ignored = {
+            "application-identifier",
+            "com.apple.developer.team-identifier",
+            "keychain-access-groups",
+            "get-task-allow",
+            APP_GROUPS_ENTITLEMENT,
+            MEMORY_LIMIT_ENTITLEMENT,
+        }
+        degraded = sorted({
+            key
+            for bundle in ctx.package.bundles
+            for key, value in bundle.entitlements.items()
+            if key not in ignored and value is not False
+            and not (isinstance(value, (list, tuple)) and not value)
+            and key not in info.entitlements
+        })
+        if degraded:
+            ctx.event(
+                "portal", "info",
+                "这个账号开不了以下能力，已去掉继续签名"
+                "（对应功能不可用）：" + "、".join(degraded))
 
     def _select_team(self, ctx: Context, portal: Any) -> Any:
         try:
@@ -2956,17 +3023,28 @@ class VendorCore:
                 return False
         ctx.check_cancelled("portal")
         app_ref = SimpleNamespace(
-            id=portal_app_id, identifier=ctx.main_id)
-        try:
-            profile = portal.profile(ctx.team.id, app_ref)
-            info = validate_profile(
-                profile,
+            id=portal_app_id, identifier=ctx.main_id,
+            name=ctx.app_name or ctx.main_id)
+
+        def fetch_fast_profile():
+            raw = portal.profile(ctx.team.id, app_ref)
+            return raw, validate_profile(
+                raw,
                 team_id=ctx.team.id,
                 app_id_identifier=ctx.main_id,
                 cert_der=ctx.cert.der,
                 cert_serial=ctx.cert.serial,
                 udid=ctx.udid,
             )
+
+        try:
+            profile, info = fetch_fast_profile()
+            if self._ensure_capabilities(
+                    ctx, portal, ctx.team.id, app_ref, info):
+                # 缺 capability 就地开通再重取，不退完整路径；
+                # 开通不了的降级剥掉继续续签，不停。
+                profile, info = fetch_fast_profile()
+            self._report_degraded_capabilities(ctx, info)
         except CancelledError:
             raise
         except Exception as exc:

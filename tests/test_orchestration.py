@@ -318,7 +318,7 @@ class SealPackageTest(unittest.TestCase):
             with self.assertRaises(PackageError):
                 inspect_ipa(path, release)
 
-    def test_entitlements_fail_closed_on_missing_capability(self):
+    def test_entitlements_degrade_on_missing_capability(self):
         profile = {
             "application-identifier": "ABC1234567.com.mjorb.seal.ABC1234567",
             "com.apple.developer.team-identifier": "ABC1234567",
@@ -337,17 +337,19 @@ class SealPackageTest(unittest.TestCase):
             entitlements["application-identifier"],
             "ABC1234567.com.mjorb.seal.ABC1234567",
         )
-        with self.assertRaises(PackageError):
-            needy = BundleInfo(
-                "Seal.app", "app", "com.mjorb.seal", "Seal", "1.2.0", "120", "Seal", {},
-                {"com.apple.developer.healthkit": True},
-            )
-            bundle_entitlements(
-                needy,
-                team_id="ABC1234567",
-                app_id_identifier="com.mjorb.seal.ABC1234567",
-                profile_entitlements=profile,
-            )
+        # 描述文件没授权 healthkit：降级去掉继续签，不许停
+        # （门户能开通的已在 portal 步先开通，见 test_capabilities）。
+        needy = BundleInfo(
+            "Seal.app", "app", "com.mjorb.seal", "Seal", "1.2.0", "120", "Seal", {},
+            {"com.apple.developer.healthkit": True},
+        )
+        degraded = bundle_entitlements(
+            needy,
+            team_id="ABC1234567",
+            app_id_identifier="com.mjorb.seal.ABC1234567",
+            profile_entitlements=profile,
+        )
+        self.assertNotIn("com.apple.developer.healthkit", degraded)
 
     def test_validate_profile(self):
         cert_der = b"\x30\x03\x02\x01\x05"

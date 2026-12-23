@@ -416,10 +416,14 @@ class Portal:
             raise PortalError("Apple sent no provisioning profile")
         return bytes(p["encodedProfile"])
 
-    def add_increased_memory(self, team, app):
-        """Increased Memory Limit on an App ID (works on free teams, as
-        GetMoreRam and isideload show). Needs a new profile and a reinstall to
-        apply."""
+    def add_capability(self, team, app, capability):
+        """Enable one capability on an App ID via the v1 bundleIds
+        PATCH (the channel Increased Memory Limit uses; capability
+        ids like HEALTHKIT / ASSOCIATED_DOMAINS). One at a time so
+        a refused capability never blocks the rest. Needs a new
+        profile and a reinstall to apply. Raises PortalError when
+        Apple refuses (free teams refuse most); the caller degrades
+        that entitlement instead of stopping the signing."""
         body = {"data": {
             "type": "bundleIds", "id": app.id,
             "attributes": {"hasExclusiveManagedCapabilities": False, "teamId": team, "bundleType": "bundle",
@@ -427,7 +431,7 @@ class Portal:
             "relationships": {"bundleIdCapabilities": {"data": [{
                 "type": "bundleIdCapabilities",
                 "attributes": {"settings": [], "enabled": True},
-                "relationships": {"capability": {"data": {"id": "INCREASED_MEMORY_LIMIT", "type": "capabilities"}}},
+                "relationships": {"capability": {"data": {"id": capability, "type": "capabilities"}}},
             }]}},
         }}
         h = self._headers()
@@ -440,5 +444,10 @@ class Portal:
         except http.HttpError as e:
             raise PortalError(str(e)) from e
         if not r.ok:
-            raise PortalError("Apple refused Increased Memory Limit (HTTP %d): %s" % (
-                r.status, text[:200].decode("utf-8", "replace")))
+            raise PortalError("Apple refused %s (HTTP %d): %s" % (
+                capability, r.status, text[:200].decode("utf-8", "replace")))
+
+    def add_increased_memory(self, team, app):
+        """Increased Memory Limit on an App ID (works on free teams, as
+        GetMoreRam and isideload show)."""
+        self.add_capability(team, app, "INCREASED_MEMORY_LIMIT")
