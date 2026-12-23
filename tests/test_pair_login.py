@@ -320,8 +320,8 @@ class PairStepVerifyFirstTest(unittest.TestCase):
                 callbacks=Callbacks(), vault=FakeVault(),
                 mode="refresh")
             record = ident.PairingRecord.from_bytes(pairing_bytes())
-            original = sm.endpoint
-            sm.endpoint = lambda progress, wait: time.sleep(30)
+            original = sm.open_session
+            sm.open_session = lambda record, progress=None: time.sleep(30)
             try:
                 threading.Timer(0.2, ctx.cancelled.set).start()
                 started = time.monotonic()
@@ -329,7 +329,7 @@ class PairStepVerifyFirstTest(unittest.TestCase):
                     VendorCore()._open_session(ctx, record)
                 self.assertLess(time.monotonic() - started, 3)
             finally:
-                sm.endpoint = original
+                sm.open_session = original
 
     def test_page_cancel_uses_server_running_state(self):
         page = (Path(__file__).parent.parent
@@ -491,13 +491,14 @@ class PairingFileTest(unittest.TestCase):
         )
 
     def test_import_verify_failure_keeps_old_pairing(self):
+        # 设备明确不认（不是这台的/已重置）：拒绝导入，旧配对保留。
         with tempfile.TemporaryDirectory() as tmp:
             vault = FakeVault()
             old = pairing_bytes()
             vault.set(secret_store.PAIRING_RECORD, old)
             core = VendorCore()
             core._open_session = lambda ctx, record: (_ for _ in ()).throw(
-                StepError("pair", "配对文件与本机不匹配")
+                StepError("pair", "配对文件格式没问题，但设备不认这个配对")
             )
             # route() 在本机可能无回环；绕过它只测候选验证/回滚逻辑
             from seal_installer.vendor.baristore.device import session as sm
@@ -510,6 +511,51 @@ class PairingFileTest(unittest.TestCase):
             finally:
                 sm.route = original
             self.assertEqual(vault.get(secret_store.PAIRING_RECORD), old)
+
+    def test_import_env_failure_still_stores_candidate(self):
+        # 环境失败（服务没响应等）不丢文件：先存，签名续签时再验证。
+        # 低版本验证连接脆弱，一次失败作废导入正是「导入失效」。
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = FakeVault()
+            vault.set(secret_store.PAIRING_RECORD, pairing_bytes())
+            candidate = pairing_bytes()
+            core = VendorCore()
+            core._open_session = lambda ctx, record: (_ for _ in ()).throw(
+                StepError("pair", "连接设备失败：pairing service does not answer")
+            )
+            from seal_installer.vendor.baristore.device import session as sm
+
+            original = sm.route
+            sm.route = lambda: None
+            try:
+                core.pair(self._ctx(tmp, vault, candidate))
+            finally:
+                sm.route = original
+            stored = identity.PairingRecord.from_bytes(
+                vault.get(secret_store.PAIRING_RECORD))
+            expected = identity.PairingRecord.from_bytes(candidate)
+            self.assertEqual(stored.host.identifier, expected.host.identifier)
+
+    def test_import_without_route_still_stores_candidate(self):
+        # 没 Wi-Fi/回环时导入也先存下，不被路线挡死。
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = FakeVault()
+            candidate = pairing_bytes()
+            core = VendorCore()
+            core._open_session = lambda ctx, record: self.fail(
+                "无路线时不应尝试连接")
+            from seal_installer.vendor.baristore.device import session as sm
+
+            original = sm.route
+            sm.route = lambda: sm.NO_VPN
+            try:
+                core.pair(self._ctx(tmp, vault, candidate))
+            finally:
+                sm.route = original
+            stored = identity.PairingRecord.from_bytes(
+                vault.get(secret_store.PAIRING_RECORD))
+            expected = identity.PairingRecord.from_bytes(candidate)
+            self.assertEqual(stored.host.identifier, expected.host.identifier)
 
     def test_import_verify_success_stores_candidate(self):
         with tempfile.TemporaryDirectory() as tmp:

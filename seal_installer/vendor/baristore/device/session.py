@@ -246,7 +246,19 @@ def knock(host, port, answer):
         if head[:9] != b"RPPairing":
             return CLOSED
         reply = json.loads(rppairing.read_exact(s, int.from_bytes(head[9:], "big")))
-        return ANSWERED if rppairing.answers_handshake(reply) else CLOSED
+        if not rppairing.answers_handshake(reply):
+            return CLOSED
+        # 干净收尾：告诉 remotepairingd 这次 pair-verify 放弃了。
+        # 直接掐断在低版本上会让守护进程把会话挂住，紧接着的正式
+        # 连接被拒/无响应（idevice 验证失败时也发 pairVerifyFailed）。
+        try:
+            s.sendall(rppairing.frame(
+                {"message": {"plain": {"_0": {"event": {"_0": {
+                    "pairVerifyFailed": {}}}}}},
+                 "originatedBy": "host", "sequenceNumber": 1}))
+        except OSError:
+            pass
+        return ANSWERED
     except (OSError, ValueError, rppairing.VerifyError):
         return CLOSED
     finally:
@@ -678,3 +690,39 @@ class Session:
             return self.tunnel.stack.connect(self.port(names))
         except TcpError as e:
             raise OpenError(str(e)) from e
+
+
+def open_session(record, progress=lambda pct: None):
+    """A verified Session with this device.
+
+    Direct first, the way StikDebug/AltLoad connect: pair-verify straight
+    against the saved port, then 49152, with no knock probe in between.
+    The knock-then-reconnect dance is what iOS 27 tolerated; on 17.4–26
+    remotepairingd can still be holding the knocked session when the real
+    connection arrives, and the import then fails though the pairing file
+    is fine. Only when the direct ports refuse or answer as something
+    else is the service searched for (mDNS, then the dynamic sweep).
+    NotPaired is the device's own verdict and never falls through to a
+    search: no port makes an unknown host known."""
+    override = override_endpoint()
+    if override:
+        return Session(record, override)
+    last = None
+    for port in dict.fromkeys(p for p in (_saved_port(), PAIRING_PORT) if p):
+        try:
+            return Session(record, (LOOPBACK, port))
+        except NotPaired:
+            raise
+        except OpenError as e:
+            # NoRoute here may just be a silent wrong service on the
+            # port; the search re-diagnoses (its knock raises NoRoute
+            # at once when the VPN truly is not carrying traffic).
+            log("device: direct connect to %d failed (%s); searching" % (port, e))
+            last = e
+    where = endpoint(progress, True)
+    try:
+        return Session(record, where)
+    except OpenError:
+        if last is not None and where[1] in (PAIRING_PORT, _saved_port()):
+            raise last
+        raise

@@ -31,6 +31,8 @@ SIGNING_KEY = "signing-key"
 INSTALLER_RECORD = "installer-record"
 PENDING_BOOTSTRAP = "pending-bootstrap"
 ANISETTE_IDENTITY_PREFIX = "anisette-identity:"
+# Seal 同款稳定设备标识：跨官方服务器不变，ADI 按声明身份分别存。
+ANISETTE_IDENTIFIER = "anisette-identifier"
 
 # vendor 明文秘密文件名 -> 保险库条目名（anisette 身份按文件名区分）
 _PLAIN_FILES = {

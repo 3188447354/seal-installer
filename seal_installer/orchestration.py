@@ -725,16 +725,58 @@ def _pairing_key_bytes(value: Any) -> bytes | None:
     return _pairing_bytes(value)
 
 
-def _find_pairing_record(parsed: dict) -> dict | None:
-    """顶层或一层嵌套里找含 RemotePairing 私钥的记录。"""
+def _find_pairing_record(parsed: dict, _depth: int = 0) -> dict | None:
+    """嵌套里找含 RemotePairing 私钥的记录（dict/list 深至 4 层）。
+
+    各工具导出形态不一：顶层四键、lockdown+RemotePairing 合并、
+    {"pairingFile": {...}}、SideStore 偏好式多层包裹都见过；
+    只找一层会把真文件判成格式不对。"""
     if _pairing_value(parsed, "private_key") is not None:
         return parsed
+    if _depth >= 4:
+        return None
     for value in parsed.values():
-        if isinstance(value, dict) and (
-            _pairing_value(value, "private_key") is not None
-        ):
-            return value
+        found = None
+        if isinstance(value, dict):
+            found = _find_pairing_record(value, _depth + 1)
+        elif isinstance(value, list):
+            for item in value:
+                if isinstance(item, dict):
+                    found = _find_pairing_record(item, _depth + 1)
+                    if found is not None:
+                        break
+        if found is not None:
+            return found
     return None
+
+
+def _pairing_private_seed(value: Any) -> bytes | None:
+    """私钥种子：32 字节种子、64 字节种子+公钥，或 DER/PEM 的
+    Ed25519 私钥（PKCS#8，个别工具这样导出）。"""
+    raw = _pairing_key_bytes(value)
+    if raw is not None and len(raw) in (32, 64):
+        return raw
+    blob = raw
+    if isinstance(value, str) and "PRIVATE KEY" in value:
+        blob = value.encode()
+    if not blob or len(blob) > 512:
+        return None
+    try:
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric import ed25519
+
+        loader = (serialization.load_pem_private_key
+                  if b"PRIVATE KEY" in blob
+                  else serialization.load_der_private_key)
+        key = loader(blob, password=None)
+        if not isinstance(key, ed25519.Ed25519PrivateKey):
+            return None
+        return key.private_bytes(
+            serialization.Encoding.Raw,
+            serialization.PrivateFormat.Raw,
+            serialization.NoEncryption())
+    except Exception:
+        return None
 
 
 def parse_pairing_file(data: bytes) -> bytes:
@@ -766,13 +808,20 @@ def parse_pairing_file(data: bytes) -> bytes:
                 "Pairing 的配对文件，或导入 Seal 的配对文件。"
             )
         raise ValueError("格式不对：文件里没有配对密钥（private_key）。")
-    private = _pairing_key_bytes(_pairing_value(record_dict, "private_key"))
+    private = _pairing_private_seed(_pairing_value(record_dict, "private_key"))
     if private is None or len(private) not in (32, 64):
         raise ValueError("格式不对：private_key 不是 32 字节私钥。")
     seed, embedded_public = private[:32], private[32:]
     identifier = _pairing_value(record_dict, "identifier")
     if isinstance(identifier, (bytes, bytearray)):
-        identifier = bytes(identifier).decode("utf-8", "ignore")
+        raw_id = bytes(identifier)
+        if len(raw_id) == 16:
+            # 个别导出把 identifier 存成 16 字节 UUID 本体
+            import uuid as _uuid
+
+            identifier = str(_uuid.UUID(bytes=raw_id)).upper()
+        else:
+            identifier = raw_id.decode("utf-8", "ignore")
     if (not isinstance(identifier, str) or not identifier.strip()
             or len(identifier) > 1024):
         raise ValueError("格式不对：缺 identifier。")
@@ -919,8 +968,10 @@ class VendorCore:
             route_error = self._call_cancellable(
                 ctx, session_mod.route)
             ctx.check_cancelled("pair")
-            if route_error:
+            if route_error and not ctx.candidate_pairing:
                 raise StepError("pair", _route_message(route_error))
+            # 导入配对文件不被路线挡：没 Wi-Fi/回环时先存下，
+            # 验证留到签名续签连接时（见 candidate 分支）。
             if not ctx.force_pair and not ctx.candidate_pairing:
                 shared = self._shared
                 session = shared.get("session")
@@ -954,12 +1005,40 @@ class VendorCore:
                     except Exception:
                         pass
             if ctx.candidate_pairing:
-                # 导入配对文件：先真实连一次，成功才存；失败旧配对原样保留。
+                # 导入配对文件：先真实连一次验证。设备明确不认
+                # （不是这台的/已重置）才拒绝、旧配对原样保留；
+                # 环境问题（没 Wi-Fi/回环、服务没响应、开发者
+                # 模式没开）不丢文件——上游 SideStore/StikDebug
+                # 都是先存文件、用时验证。低版本上验证连接本就
+                # 脆弱，一次环境失败就把导入作废正是「导入失效」。
                 candidate = identity.PairingRecord.from_bytes(ctx.candidate_pairing)
                 if candidate is None:
                     raise StepError("pair", "配对文件格式不对，导入已取消。")
+                if route_error:
+                    ctx.vault.set(
+                        secret_store.PAIRING_RECORD, candidate.to_xml())
+                    ctx.pairing_record = candidate
+                    ctx.event(
+                        "pair", "info",
+                        "配对文件已导入。" + _route_message(route_error)
+                        + "连上后签名续签时会自动验证。")
+                    return
                 ctx.event("pair", "progress", "正在验证配对文件…")
-                self._open_session(ctx, candidate)
+                try:
+                    self._open_session(ctx, candidate)
+                except CancelledError:
+                    raise
+                except StepError as exc:
+                    if "设备不认" in exc.message:
+                        raise
+                    ctx.vault.set(
+                        secret_store.PAIRING_RECORD, candidate.to_xml())
+                    ctx.pairing_record = candidate
+                    ctx.event(
+                        "pair", "info",
+                        f"配对文件已导入，但连接验证没通过：{exc.message}"
+                        "连上 Wi-Fi 和回环隧道后，签名续签时会自动验证。")
+                    return
                 ctx.vault.set(secret_store.PAIRING_RECORD, candidate.to_xml())
                 ctx.pairing_record = candidate
                 ctx.cancelled.clear()  # 已配对成功，不报已取消
@@ -1088,8 +1167,10 @@ class VendorCore:
             ctx.event("pair", "progress", f"正在找设备的配对服务… {pct}%", pct)
 
         def open_it():
-            where = session_mod.endpoint(searching, True)
-            return session_mod.Session(record, where)
+            # 直连已知端口优先（上游 StikDebug/AltLoad 的做法），
+            # 敲门探测+重连在低版本上会把守护进程会话挂住；
+            # 直连不通才走 mDNS/动态端口搜索。
+            return session_mod.open_session(record, searching)
 
         try:
             # 找端口+握手全程可取消：取消立刻停，不等扫完。
@@ -1111,27 +1192,56 @@ class VendorCore:
         props = getattr(session, "properties", {}) or {}
         name = props.get("DeviceName")
         ctx.device_name = name if isinstance(name, str) and name else (record.peer.name or "iPhone")
-        version = props.get("OSVersion")
+        version = props.get("OSVersion") or props.get("ProductVersion")
         if isinstance(version, str) and version:
             ctx.ios_version = version
+        # RSD 属性在低版本上不一定带 UDID/名字/版本：lockdown
+        # GetValue 兜底，一条连接顺带拿开发者模式。隧道已通
+        # 说明配对被设备认了，不能因为属性缺失判导入失败。
+        need = [key for key, have in (
+            ("UniqueDeviceID", ctx.udid),
+            ("DeviceName", ctx.device_name != "iPhone"),
+            ("ProductVersion", ctx.ios_version),
+        ) if not have]
+        values = {}
         try:
-            dev_mode = self._call_cancellable(
-                ctx, lambda: services.developer_mode(session),
-                timeout=5)
+            values = self._call_cancellable(
+                ctx,
+                lambda: services.lockdown_values(
+                    session, (*need, "DeveloperModeStatus")),
+                timeout=5) or {}
         except CancelledError:
             try:
                 session.close()
             except Exception:
                 pass
+            ctx.session = None
             raise
         except Exception:
+            values = {}
+        if not ctx.udid and isinstance(values.get("UniqueDeviceID"), str):
+            ctx.udid = values["UniqueDeviceID"]
+        if ctx.device_name == "iPhone" and isinstance(
+                values.get("DeviceName"), str) and values["DeviceName"]:
+            ctx.device_name = values["DeviceName"]
+        if not ctx.ios_version and isinstance(
+                values.get("ProductVersion"), str):
+            ctx.ios_version = values["ProductVersion"]
+        dev_mode = values.get("DeveloperModeStatus")
+        if isinstance(dev_mode, int) and not isinstance(dev_mode, bool):
+            dev_mode = bool(dev_mode)
+        if not isinstance(dev_mode, bool):
             dev_mode = None
         if dev_mode is False:
+            session.close()
+            ctx.session = None
             raise StepError(
                 "pair",
                 "请打开开发者模式后重启再试。",
             )
         if not ctx.udid:
+            session.close()
+            ctx.session = None
             raise StepError("pair", "拿不到这台设备的 UDID，请重新配对。")
         # 设备 UDID/名字写安装记录：页面设备状态快照的兜底来源
         # （配对记录 peer 里也有，导入的配对文件可能没有 peer 信息）。
@@ -1552,6 +1662,10 @@ class VendorCore:
             return False
         server = str(route.get("server") or "")
         claim = str(route.get("claim") or "")
+        if claim not in ("advertised", "compatible-mac"):
+            # 旧路线存的 current-mac 冒充身份已废弃（-29004 根源），
+            # 恢复登录一律改走服务器声明身份。
+            claim = "advertised"
         adv = route.get("adv") if isinstance(route.get("adv"), dict) else None
         if server not in gsa.allowed_servers() or not adv:
             return False
@@ -1640,11 +1754,14 @@ class VendorCore:
                 if not attempts:
                     last = exc
                 continue
-            claims = list(anisette.CLAIMS)
+            # Seal 官方用法：原样用服务器声明身份登录，绝不冒充更新的
+            # Mac（那正是 -29004 环境不匹配）。只有保存路线证明该账号
+            # 需要兼容身份时才先试兼容；否则兼容只在 -23782 后追加。
+            claims = [anisette.ADVERTISED]
             saved_claim = str(route.get("claim") or "")
-            if server == saved and saved_claim in claims:
-                claims.remove(saved_claim)
-                claims.insert(0, saved_claim)
+            if server == saved and saved_claim == anisette.COMPATIBLE_MAC \
+                    and anisette.fits(adv, anisette.COMPATIBLE_MAC):
+                claims = [anisette.COMPATIBLE_MAC, anisette.ADVERTISED]
             for claim in claims:
                 if attempts >= 3:
                     break
@@ -1699,18 +1816,38 @@ class VendorCore:
                     no_code.append(claim)
                     last = exc
                     continue
+                except gsa.LegacyMacRefused as exc:
+                    # -23782：旧 Mac 身份本身被拒。按 Seal 原样：同一
+                    # ADI、同一设备标识，改声明兼容 Mac 再试一次，
+                    # 不清 ADI、不换设备。
+                    last = exc
+                    if claim == anisette.ADVERTISED \
+                            and anisette.COMPATIBLE_MAC not in claims \
+                            and anisette.fits(adv, anisette.COMPATIBLE_MAC):
+                        claims.append(anisette.COMPATIBLE_MAC)
+                        continue
+                    identity_refused += 1
+                    if identity_refused >= 2:
+                        break
+                    continue
                 except gsa.IdentityRefused as exc:
                     identity_refused += 1
                     last = exc
                     if identity_refused >= 2:
                         break
-                    # 只换一次身份；再被拒就停，不连环换身份连打。
+                    # -29004 等：只作废 ADI、下次按服务器声明身份重新
+                    # provision，设备标识保留（Seal resetProvisioning
+                    # 同款）；换新设备只会加重 Apple 限制。只重置一次。
                     try:
                         with gs.anisette_lock:
-                            gs.anisette.forget()
+                            gs.anisette.reset_adi()
                     except Exception:
                         pass
                     self._forget_anisette_identity(ctx, gs)
+                    # 只剩官方一台：重置 ADI 后在同一台重试一次，
+                    # 第二次再被拒 identity_refused>=2 停，不连打。
+                    if claims.count(anisette.ADVERTISED) < 2:
+                        claims.append(anisette.ADVERTISED)
                     continue
                 except gsa.LoginError as exc:
                     last = exc
@@ -1781,21 +1918,64 @@ class VendorCore:
         except Exception:
             return
         raw = ctx.vault.get(secret_store.ANISETTE_IDENTITY_PREFIX + filename)
-        if not raw:
+        if raw:
+            try:
+                data = plistlib.loads(raw)
+                keychain_id = bytes(data["keychain_identifier"])
+                adi_pb = bytes(data.get("adi_pb") or b"")
+            except Exception:
+                keychain_id, adi_pb = b"", b""
+            if len(keychain_id) == 16:
+                gs.anisette.keychain_id = keychain_id
+                # 无 adi_pb = ADI 已作废待按声明身份重建，设备标识不变。
+                gs.anisette.adi_pb = adi_pb or None
+                return
+        # 该声明身份还没有 ADI：用跨服务器稳定的设备标识去 provision，
+        # 官方服务器看到的始终是同一台设备（Seal 同款）。
+        stable = ctx.vault.get(secret_store.ANISETTE_IDENTIFIER)
+        if stable and len(stable) == 16:
+            gs.anisette.keychain_id = bytes(stable)
+            gs.anisette.adi_pb = None
             return
+        # 旧版条目名带服务器 host（anisette-<host>-<hash>.plist）：
+        # hash 与现声明身份一致的 ADI 可直接沿用；冒充身份
+        # （current-mac）的 ADI 是 -29004 毒源绝不沿用，只继承其
+        # 设备标识保持设备连续性。
         try:
-            data = plistlib.loads(raw)
-            keychain_id = bytes(data["keychain_identifier"])
-            adi_pb = bytes(data["adi_pb"])
+            names = ctx.vault.names()
         except Exception:
-            return
-        if len(keychain_id) == 16 and adi_pb:
-            gs.anisette.keychain_id = keychain_id
-            gs.anisette.adi_pb = adi_pb
+            names = []
+        adopted_id = b""
+        for name in names:
+            if not name.startswith(secret_store.ANISETTE_IDENTITY_PREFIX):
+                continue
+            raw_old = ctx.vault.get(name)
+            if not raw_old:
+                continue
+            try:
+                data = plistlib.loads(raw_old)
+                keychain_id = bytes(data["keychain_identifier"])
+                adi_pb = bytes(data.get("adi_pb") or b"")
+            except Exception:
+                continue
+            if len(keychain_id) != 16:
+                continue
+            if name.endswith("-" + filename.removeprefix("anisette-")) and adi_pb:
+                gs.anisette.keychain_id = keychain_id
+                gs.anisette.adi_pb = adi_pb
+                return
+            adopted_id = adopted_id or keychain_id
+        if adopted_id:
+            gs.anisette.keychain_id = adopted_id
+            gs.anisette.adi_pb = None
 
     def _capture_anisette_identity(self, ctx: Context, gs: Any) -> None:
         try:
             filename = os.path.basename(gs.anisette.state_path())
+            if len(gs.anisette.keychain_id) == 16 and \
+                    ctx.vault.get(secret_store.ANISETTE_IDENTIFIER) != gs.anisette.keychain_id:
+                ctx.vault.set(secret_store.ANISETTE_IDENTIFIER,
+                              bytes(gs.anisette.keychain_id))
             if gs.anisette.adi_pb:
                 raw = plistlib.dumps(
                     {
@@ -1811,9 +1991,19 @@ class VendorCore:
             pass
 
     def _forget_anisette_identity(self, ctx: Context, gs: Any) -> None:
+        """只清该声明身份的 ADI，设备标识保留：下次注入拿到同一设备
+        标识、无 ADI，按服务器声明身份重新 provision（Seal 同款）。"""
         try:
             filename = os.path.basename(gs.anisette.state_path())
-            ctx.vault.delete(secret_store.ANISETTE_IDENTITY_PREFIX + filename)
+            keychain_id = bytes(gs.anisette.keychain_id)
+            if len(keychain_id) != 16:
+                return
+            ctx.vault.set(
+                secret_store.ANISETTE_IDENTITY_PREFIX + filename,
+                plistlib.dumps({"keychain_identifier": keychain_id},
+                               fmt=plistlib.FMT_XML))
+            if ctx.vault.get(secret_store.ANISETTE_IDENTIFIER) != keychain_id:
+                ctx.vault.set(secret_store.ANISETTE_IDENTIFIER, keychain_id)
         except Exception:
             pass
 

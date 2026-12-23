@@ -638,7 +638,7 @@ class InstalledProofTest(unittest.TestCase):
 
         from seal_installer import web as web_mod
         source = inspect.getsource(web_mod.AppService._device_bundle_ids)
-        self.assertIn("session_mod.endpoint()", source)
+        self.assertIn("session_mod.open_session(record)", source)
         self.assertNotIn("endpoint(wait=False)", source)
 
     def test_portal_app_id_recorded_and_backfilled(self):

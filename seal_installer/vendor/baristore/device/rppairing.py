@@ -41,8 +41,14 @@ def handshake():
 
 def answers_handshake(reply):
     """Whether `reply` is the device's answer to the handshake (not a host's
-    request: our own, come back)."""
-    return isinstance(_at(reply, "message", "plain", "_0", "response"), dict)
+    request: our own, come back). The response wrapper's shape varies by
+    iOS version (`response._1.handshake`, older builds answer flatter), so
+    any plain payload carrying a response/handshake counts; a host request
+    carries `request` instead and never counts."""
+    plain = _at(reply, "message", "plain", "_0")
+    if not isinstance(plain, dict) or "request" in plain:
+        return False
+    return isinstance(plain.get("response"), dict) or "handshake" in plain
 
 
 def read_exact(sock, n):
@@ -124,11 +130,14 @@ class Control:
         except OSError as e:
             raise VerifyError("%s:%d: %s (is the loopback VPN connected?)" % (host, port, e.strerror or e))
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        sock.settimeout(30)
+        # 握手应答很快；占着端口的别的服务沉默时别等满 30 秒，
+        # 快速失败好让上层去找真正的配对服务端口。
+        sock.settimeout(10)
         c = cls(sock)
         try:
             c._send_plain(handshake())
             reply = c._recv()
+            sock.settimeout(30)
             c.peer_info = _at(reply, "message", "plain", "_0", "response", "_1", "handshake", "_0", "peerDeviceInfo")
             c._verify(record)
         except BaseException:

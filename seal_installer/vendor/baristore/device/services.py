@@ -92,16 +92,38 @@ def heartbeat(session, done):
 
 # --- lockdown ------------------------------------------------------------------
 
-def developer_mode(session):
-    """True/False for Developer Mode, None when the device does not say."""
+def lockdown_values(session, keys):
+    """{key: value} from lockdown GetValue over one connection.
+
+    RSD properties do not carry UniqueDeviceID/DeviceName on every iOS
+    version (17.4–26 answers leaner than 27); lockdown always knows.
+    A key the device refuses is simply absent, never an exception."""
     s = ServiceConn.open(session, LOCKDOWN)
+    out = {}
     try:
-        reply = s.request({"Label": "Seal", "Request": "GetValue", "Domain": "com.apple.security.mac.amfi",
-                           "Key": "DeveloperModeStatus"})
+        for key in keys:
+            request = {"Label": "Seal", "Request": "GetValue", "Key": key}
+            if key == "DeveloperModeStatus":
+                request["Domain"] = "com.apple.security.mac.amfi"
+            try:
+                reply = s.request(request)
+            except ServiceError:
+                break
+            if "Value" in reply:
+                out[key] = reply["Value"]
     finally:
         s.close()
-    v = reply.get("Value")
-    return v if isinstance(v, bool) else None
+    return out
+
+
+def developer_mode(session):
+    """True/False for Developer Mode, None when the device does not say."""
+    v = lockdown_values(session, ("DeveloperModeStatus",)).get(
+        "DeveloperModeStatus")
+    if isinstance(v, bool):
+        return v
+    # Older builds answer 1/0 instead of a bool.
+    return bool(v) if isinstance(v, int) else None
 
 
 # --- AFC -----------------------------------------------------------------------

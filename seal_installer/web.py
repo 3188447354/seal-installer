@@ -1976,11 +1976,10 @@ class AppService:
         record = identity.PairingRecord.from_bytes(bytes(raw))
         if record is None:
             return None
-        # 后台线程里等端口搜索完成：wait=False 会在动态端口
-        # 搜索中抛 Searching 被吞，对账永远等不到结果，
-        # 桌面更新的版本号就一直不修正（真机实证）。
-        where = session_mod.endpoint()
-        session = session_mod.Session(record, where)
+        # 直连已知端口优先、失败才搜索（open_session 内含搜索
+        # 等待）：wait=False 会在动态端口搜索中抛 Searching 被
+        # 吞，对账永远等不到结果（真机实证）。
+        session = session_mod.open_session(record)
         try:
             apps = services.installed_apps(session)
         finally:

@@ -2,22 +2,23 @@
 Apple's ADI. The server never sees the Apple ID or password: it gets a
 random keychain identifier and relays Apple's provisioning blobs.
 
-What Apple accepts changed in October/November 2026 (SideInstaller's
-`client_info_to_use`, siboot 0.20): servers on Apple's Android ADI library
-lead to -80046 at the token request, so only macOS- and Windows-library
-servers are used; the Mac older than 10.13 the macOS-library servers name
-is answered with -23782/-22406 for some accounts and refused the text
-message for others, so sign-in reports a current Mac first. An identity is
-provisioned under the client info it signs in with, so each (server,
-client info) pair keeps its own identity.
+Identity usage follows Seal's official route (AnisetteClient.swift,
+following iLoader/isideload): only Seal's official server below, and
+the client info each server advertises at /v3/client_info is used
+verbatim (only "<macOS;" becomes "<Mac OS X;"), paired with the user
+agent the server declared. Claiming a different, newer Mac than the
+server's ADI was provisioned for is what Apple answers with -29004
+"environment mismatch" (and -22410/-80045): the declared environment
+must be the environment that minted the headers. The one exception is
+Seal's compatible-Mac retry: when Apple refuses the legacy 10.12.6
+identity itself (-23782), the same ADI/device is re-declared as the
+13.6.7 Mac Seal uses, once.
 
-The v3 servers keep nothing: an identity is its keychain identifier and
-`adi_pb`, kept here, and a server on the same ADI computes the same machine
-from them (2026-12-12: one made on ani3.stikstore.app gave the same
-X-Apple-I-MD-M on five of the other six servers, and Apple took their
-headers). So when the server that made an identity does not answer, another
-one is asked for its headers and the saved session goes on (issue 53: ani3
-did not answer, and every task said so)."""
+The v3 server keeps nothing: an identity is its keychain identifier and
+`adi_pb`, kept here (vault), stamped by the advertised client info it was
+provisioned under. There is no fallback server: if the official server
+does not answer, sign-in says so instead of handing the identity to
+another operator."""
 
 import base64
 import hashlib
@@ -30,49 +31,37 @@ import uuid
 from .. import http, state
 from ..log import line as log
 
-# Servers on Apple's macOS or Windows library from SideStore's live list,
-# iloader's and SideInstaller's, in the order they answered on 2026-12-10
-# (four sign-in checks of each claim from a fresh identity: the first four
-# every time in about 4 s; ani.iloader.app and mac-ani.jkcoxson.com timed out
-# or answered 502 twice, ani.jkcoxson.com took up to 26 s). Left out:
-# new.ani.sidestore.io (it did not answer a user's signing on 1.4.0, nor
-# here on 2026-12-10) and win.ani.sidestore.io (HTTP 502 since 2026-11-30,
-# issue 40); SideStore's live list still brings them if they are back.
+# Seal 官方服务器，只用这一台（MJ 2026-12-23 给定，旧四台全部移除）。
+# 2026-12-23 实测 /v3/client_info 声明：
+#   <MacBookPro16,2> <Mac OS X;26.7.1;25G241> <com.apple.AuthKit/1 (com.apple.akd/1.0)>
+#   user_agent akd/1.0 CFNetwork/3860.100.1 Darwin/25.0.0
+# 登录时原样采用这对声明，不冒充、不改写（改写即 -29004）。
 SERVERS = [
-    # 与 Seal 官方默认列表一致（AnisetteServer.swift）：mac-ani 默认，
-    # 排除 Windows 身份 ani.jkcoxson.com / ani2.stikstore.app。
-    "https://mac-ani.jkcoxson.com",
-    "https://ani.iloader.app",
-    "https://new.ani.sidestore.io",
-    "https://ani3.stikstore.app",
+    "https://ani.749863.xyz",
 ]
 
 AKD_USER_AGENT = "akd/1.0 CFNetwork/808.1.4"
-# "Mac OS X", not "macOS": since 2026-11-19 Apple answers a client info with
-# `<macOS;` with HTTP 503 (iloader #1203/#1205), the same Mac as
-# `<Mac OS X;26.6;25F84>` is taken.
-CURRENT_MAC_CLIENT_INFO = "<MacBookPro18,3> <Mac OS X;26.6;25F84> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
-CURRENT_MAC_USER_AGENT = "AuthKit/1 (Macintosh; OS X 26.6) (com.apple.akd/1.0)"
+# Seal's compatible-Mac identity (AppleAuthenticationDiagnosis
+# .compatibleMacData): same model the official servers advertise, paired
+# with macOS 13.6.7. Used only after Apple refuses the advertised legacy
+# identity with -23782, reusing the same ADI and device identifier.
+COMPATIBLE_MAC_CLIENT_INFO = "<MacBookPro13,3> <Mac OS X;13.6.7;22G720> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
+COMPATIBLE_MAC_USER_AGENT = "akd/1.0 CFNetwork/1410.1 Darwin/22.6.0"
+LEGACY_MAC_MARKER = "<Mac OS X;10.12.6;16G29>"
 # Stock client infos of anisette-v3-server/omnisette: every public server
 # that still hands them out runs Apple's Android library.
 STOCK_CLIENTS = ("<MacBookPro13,2> <macOS;13.1;22C65>", "<MacBookPro15,1> <Mac OS X;10.15.2;19C57>")
 
 
 def chosen():
-    """The server chosen in Options › Anisette server, if any: sign-in then
-    uses only it."""
-    url = str(state.settings().get("anisette") or "").strip().rstrip("/")
-    return url if url.startswith("https://") else None
+    """No user-chosen server: only Seal's official server is ever used
+    (MJ, 2026-12-23). Any stale setting is ignored."""
+    return None
 
 
 def added():
-    """The servers the user added (with one chosen before that list existed)."""
-    out = [u.rstrip("/") for u in state.settings().get("anisette_servers") or []
-           if isinstance(u, str) and u.startswith("https://")]
-    c = chosen()
-    if c and c not in SERVERS and c not in out:
-        out.append(c)
-    return out
+    """No user-added servers: only Seal's official server is ever used."""
+    return []
 
 
 def fallbacks(server):
@@ -101,24 +90,36 @@ def mac_version(client):
     return None
 
 
-# Which client GrandSlam is told it is talking to: a current Mac (as
-# SideStore and SideInstaller report), or exactly what the server
-# advertises. Apple's front end has answered one or another with HTTP 503 at
-# different times, so sign-in rotates through them (gsa.login).
-CURRENT_MAC, ADVERTISED = "current-mac", "advertised"
-CLAIMS = (CURRENT_MAC, ADVERTISED)
+# Which client GrandSlam is told it is talking to: exactly what the
+# server advertises (Seal/iLoader/isideload), never a newer Mac invented
+# here -- that mismatch is -29004. COMPATIBLE_MAC is Seal's one retry
+# shape after -23782 on the legacy identity; it is never tried first.
+ADVERTISED, COMPATIBLE_MAC = "advertised", "compatible-mac"
+CLAIMS = (ADVERTISED, COMPATIBLE_MAC)
+
+
+def authentication_info(advertised):
+    """Seal's authenticationClientInfo: advertised verbatim except
+    "<macOS;" -> "<Mac OS X;" (Apple 503s the former since 2026-11-19),
+    advertised user agent, akd fallback only when the server sent none."""
+    info = advertised["client_info"].strip().replace("<macOS;", "<Mac OS X;")
+    ua = str(advertised.get("user_agent") or "").strip()
+    return {"client_info": info, "user_agent": ua or AKD_USER_AGENT}
 
 
 def fits(adv, claim):
-    """Only a server naming a Mac can claim another."""
-    return claim != CURRENT_MAC or mac_version(adv["client_info"]) is not None
+    if claim == ADVERTISED:
+        return True
+    if claim == COMPATIBLE_MAC:
+        return LEGACY_MAC_MARKER in authentication_info(adv)["client_info"]
+    return False
 
 
 def claim_info(claim, advertised):
-    if claim == ADVERTISED:
-        ua = advertised["user_agent"].strip()
-        return {"client_info": advertised["client_info"].strip(), "user_agent": ua or AKD_USER_AGENT}
-    return {"client_info": CURRENT_MAC_CLIENT_INFO, "user_agent": CURRENT_MAC_USER_AGENT}
+    if claim == COMPATIBLE_MAC:
+        return {"client_info": COMPATIBLE_MAC_CLIENT_INFO,
+                "user_agent": COMPATIBLE_MAC_USER_AGENT}
+    return authentication_info(advertised)
 
 
 def advertised(client, server):
@@ -164,8 +165,9 @@ def advertised_for(client, server, claim):
 
 
 class Headers:
-    def __init__(self, machine_id, otp, routing_info, device_id):
+    def __init__(self, machine_id, otp, routing_info, device_id, local_user=""):
         self.machine_id, self.otp, self.routing_info, self.device_id = machine_id, otp, routing_info, device_id
+        self.local_user = local_user
 
     def pairs(self):
         return [("X-Mme-Device-Id", self.device_id), ("X-Apple-I-MD", self.otp), ("X-Apple-I-MD-M", self.machine_id)]
@@ -179,10 +181,15 @@ class Headers:
 
 
 class Anisette:
-    def __init__(self, server, info):
-        self.server = server      # made the identity, names its file, provisions
+    def __init__(self, server, info, identity_info=None):
+        self.server = server      # provisions / answers get_headers
         self.via = server         # the server that answered last, kept with the identity
         self.info = info
+        # The ADI is stamped by the advertised identity it was provisioned
+        # under (Seal: state.matches(clientInfo)), not by the server host:
+        # servers advertising the same Mac share one ADI,
+        # and the compatible-Mac retry reuses the legacy ADI unchanged.
+        self.identity_info = identity_info or info
         self.keychain_id = os.urandom(16)
         self.adi_pb = None
         try:
@@ -201,12 +208,13 @@ class Anisette:
         claim another."""
         if not fits(adv, claim):
             return None
-        return cls(server, claim_info(claim, adv))
+        return cls(server, claim_info(claim, adv),
+                   identity_info=authentication_info(adv))
 
     def state_path(self):
-        host = self.server.removeprefix("https://").replace("/", "_").replace(":", "_")
-        kind = hashlib.sha256(self.info["client_info"].encode()).hexdigest()[:8]
-        return state.path("anisette-%s-%s.plist" % (host, kind))
+        kind = hashlib.sha256(
+            self.identity_info["client_info"].encode()).hexdigest()[:8]
+        return state.path("anisette-%s.plist" % kind)
 
     def device_id(self):
         return str(uuid.UUID(bytes=self.keychain_id))
@@ -214,12 +222,19 @@ class Anisette:
     def local_user(self):
         return hashlib.sha256(self.keychain_id).hexdigest()
 
-    def forget(self):
-        self.keychain_id, self.adi_pb = os.urandom(16), None
+    def reset_adi(self):
+        """Drop only the ADI, keep the device identifier (Seal:
+        resetProvisioning keeps the stable identifier; rotating it makes
+        every retry a brand-new device and feeds Apple's limiting). The
+        next headers() re-provisions under the advertised identity."""
+        self.adi_pb = None
         try:
             os.remove(self.state_path())
         except OSError:
             pass
+
+    # Old name kept for callers; semantics are reset_adi, never rotate id.
+    forget = reset_adi
 
     def _save(self):
         d = {"keychain_identifier": self.keychain_id}
@@ -245,11 +260,12 @@ class Anisette:
             reply = self._ask(client, body)
             if reply.get("result") == "Headers":
                 return Headers(str(reply.get("X-Apple-I-MD-M") or ""), str(reply.get("X-Apple-I-MD") or ""),
-                               str(reply.get("X-Apple-I-MD-RINFO") or "17106176"), self.device_id())
+                               str(reply.get("X-Apple-I-MD-RINFO") or "17106176"), self.device_id(),
+                               self.local_user())
             message = str(reply.get("message") or json.dumps(reply))
             log("anisette: %s get_headers: %s" % (self.server, message))
             if "-45061" in message:
-                self.forget()
+                self.reset_adi()
                 continue
             raise RuntimeError("anisette server refused: %s" % message)
         raise RuntimeError("anisette provisioning kept failing")

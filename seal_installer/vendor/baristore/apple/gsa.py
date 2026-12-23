@@ -42,7 +42,18 @@ class WrongPassword(LoginError):
 
 
 class IdentityRefused(LoginError):
-    """Apple refused this anisette identity (-80045/-80046/-23782/-22410/-29004). -29004 environment mismatch: identity provisioned under another client info."""
+    """Apple refused this anisette identity (-80045/-80046/-22410/-29004).
+    -29004 environment mismatch: the declared client info is not the
+    environment that provisioned the ADI. Cure is Seal's route (declare
+    the server's advertised identity verbatim) plus, once, re-provisioning
+    the ADI under that identity with the same device identifier."""
+
+
+class LegacyMacRefused(IdentityRefused):
+    """-23782: Apple refused the advertised legacy (10.12.6) Mac identity
+    itself. Seal retries once declaring the compatible 13.6.7 Mac with
+    the same ADI/device; resetting the ADI would just rebuild the same
+    refused identity."""
 
     def __str__(self):
         return "Apple refused the sign-in identity (%s)" % self.args[0]
@@ -97,7 +108,9 @@ def check(response):
     log("gsa: Apple answered %s" % what)
     if code in (-20101, -20970, -22406):
         raise WrongPassword(what)
-    if code in (-80045, -80046, -23782, -22410, -29004):   # -22410: an identity provisioned under another client info
+    if code == -23782:
+        raise LegacyMacRefused(what)
+    if code in (-80045, -80046, -22410, -29004):   # -22410/-29004: ADI provisioned under another client info
         raise IdentityRefused(what)
     if code == -20209:
         raise Stop("Apple locked this Apple Account for security reasons (%s); unlock it at iforgot.apple.com" % what)
@@ -164,8 +177,14 @@ class GrandSlam:
         return http.Headers([("Content-Type", kind), ("Accept", kind),
                              ("X-Mme-Client-Info", self.info["client_info"]),
                              ("User-Agent", self.info["user_agent"]),
-                             ("X-Xcode-Version", "14.2 (14C18)"),
-                             ("X-Apple-App-Info", "com.apple.gs.xcode.auth")])
+                             # Seal/AltSign GrandSlam fingerprint
+                             # (isideload base_headers): 27.0, not the
+                             # 2022-era 14.2 that disagreed with the
+                             # declared identity. Connection: close on
+                             # every GSA/provisioning/2FA request.
+                             ("X-Xcode-Version", "27.0 (27A5218g)"),
+                             ("X-Apple-App-Info", "com.apple.gs.xcode.auth"),
+                             ("Connection", "close")])
 
     def url(self, key):
         v = self.bag.get(key)
@@ -405,6 +424,10 @@ def _second_factor_headers(gs, spd, as_json):
     s = lambda k: spd.get(k) if isinstance(spd.get(k), str) else ""
     h["X-Apple-Identity-Token"] = base64.b64encode(("%s:%s" % (s("adsid"), s("GsIdmsToken"))).encode()).decode()
     h["X-Apple-I-MD-RINFO"] = a.routing_info
+    # Seal's 2FA headers also carry MD-LU and Accept-Language en-us.
+    if getattr(a, "local_user", ""):
+        h["X-Apple-I-MD-LU"] = a.local_user
+    h["Accept-Language"] = "en-us"
     return h
 
 
@@ -697,21 +720,14 @@ def saved_route():
 
 
 def allowed_servers():
-    """Fixed built-in servers plus servers the user explicitly added
-    (https only). No live third-party list ever expands this set."""
-    out = list(anisette.SERVERS)
-    for server in anisette.added():
-        if server not in out:
-            out.append(server)
-    return out
+    """Seal's official server, nothing else (MJ, 2026-12-23): no chosen,
+    added, saved or live-list server ever expands this set."""
+    return list(anisette.SERVERS)
 
 
 def candidate_servers(client):
-    """The server chosen in Options alone; else the saved server first
-    (only if still allowed), then the fixed list."""
-    c = anisette.chosen()
-    if c:
-        return [c]
+    """Seal's official server only; a saved route naming any other
+    (removed) server is ignored."""
     route = saved_route()
     out = [route[0]] if route and route[0] in allowed_servers() else []
     out += [s for s in allowed_servers() if s not in out]
@@ -747,10 +763,13 @@ def login(email, password, ask, status, store_client):
             if not attempts:
                 last = Other(str(e))
             continue
-        claims = list(anisette.CLAIMS)
-        if route and route[0] == server:
-            claims.remove(route[1])
-            claims.insert(0, route[1])
+        # Advertised identity first, always. A saved compatible-mac route
+        # (that account needed Seal's -23782 retry) goes first on its
+        # server; compatible is never a blind first try elsewhere.
+        claims = [anisette.ADVERTISED]
+        if route and route[0] == server and route[1] == anisette.COMPATIBLE_MAC \
+                and anisette.fits(adv, anisette.COMPATIBLE_MAC):
+            claims = [anisette.COMPATIBLE_MAC, anisette.ADVERTISED]
         for claim in claims:
             if refused.count(claim) >= 2 or claim in no_code or not anisette.fits(adv, claim):
                 continue
@@ -780,11 +799,19 @@ def login(email, password, ask, status, store_client):
                 log("gsa: %s as %s: Apple sent no code (%s)" % (host, claim, e.args[0]))
                 no_code.append(claim)
                 last = e
+            except LegacyMacRefused as e:
+                log("gsa: %s as %s: legacy identity refused (%s)" % (host, claim, e.args[0]))
+                last = e
+                if claim == anisette.ADVERTISED and anisette.COMPATIBLE_MAC not in claims \
+                        and anisette.fits(adv, anisette.COMPATIBLE_MAC):
+                    claims.append(anisette.COMPATIBLE_MAC)
             except IdentityRefused as e:
                 log("gsa: %s as %s: identity refused (%s)" % (host, claim, e.args[0]))
                 with gs.anisette_lock:
-                    gs.anisette.forget()
+                    gs.anisette.reset_adi()   # same device id, fresh ADI
                 last = e
+                if claims.count(anisette.ADVERTISED) < 2:
+                    claims.append(anisette.ADVERTISED)
             except (WrongPassword, Stop, Cancelled):
                 raise
             except Other as e:
@@ -802,7 +829,7 @@ def resume():
     account = Account.load()
     if account is None:
         raise RuntimeError("not signed in")
-    server, claim, adv = saved_route() or (anisette.chosen() or anisette.SERVERS[0], anisette.ADVERTISED, None)
+    server, claim, adv = saved_route() or (anisette.SERVERS[0], anisette.ADVERTISED, None)
     if adv is None:
         adv = anisette.advertised_for(http_client(), server, claim)
     gs = GrandSlam(server, adv, claim)

@@ -32,13 +32,8 @@ def make_ctx(vault):
 
 
 class ServerListTest(unittest.TestCase):
-    def test_servers_match_seal_official(self):
-        self.assertEqual(anisette.SERVERS, [
-            "https://mac-ani.jkcoxson.com",
-            "https://ani.iloader.app",
-            "https://new.ani.sidestore.io",
-            "https://ani3.stikstore.app",
-        ])
+    def test_only_seal_official_server(self):
+        self.assertEqual(anisette.SERVERS, ["https://ani.749863.xyz"])
 
 
 class FreshLoginThrottleTest(unittest.TestCase):
@@ -51,7 +46,7 @@ class FreshLoginThrottleTest(unittest.TestCase):
         core._capture_anisette_identity = lambda ctx, gs: None
         core._save_session = lambda ctx: None
         fake_gs = SimpleNamespace(
-            anisette=SimpleNamespace(forget=lambda: None),
+            anisette=SimpleNamespace(reset_adi=lambda: None),
             anisette_lock=__import__("threading").Lock(),
         )
         calls = []

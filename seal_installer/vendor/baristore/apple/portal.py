@@ -194,6 +194,7 @@ class Portal:
         except Exception as e:
             raise PortalError(str(e)) from e
         h = self.gs.base_headers(False)
+        h["X-Xcode-Version"] = "26.0"   # Seal's portal-session version
         h.update(dict(a.pairs()))
         h["X-Apple-GS-Token"] = self.account.xcode_token
         h["X-Apple-I-Identity-Id"] = self.account.adsid
