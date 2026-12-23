@@ -233,7 +233,7 @@ def _run_installer(mode: str, use_page: bool | None = None) -> int:
                 signal.signal(signal.SIGINT, previous_handler)
             except (ValueError, OSError):
                 pass
-    if result.profile_only:
+    if result.mode == "refresh":
         until = time.strftime("%Y-%m-%d", time.localtime(result.expires))
         print(f"\nSeal 已续签，可用到 {until}。")
     else:

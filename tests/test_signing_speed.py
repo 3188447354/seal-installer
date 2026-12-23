@@ -52,7 +52,7 @@ class StepTrimTest(unittest.TestCase):
                 core.calls,
                 ["pair", "login", "portal", "sign", "install",
                  "handoff"])
-            self.assertTrue(result.profile_only)
+            self.assertFalse(result.profile_only)
 
 
 class ExtensionShareTest(unittest.TestCase):
@@ -153,9 +153,8 @@ class RefreshEmbeddedProfileTest(unittest.TestCase):
 
         calls = []
         profile_bytes = self._profile_bytes
-        new_profile = profile_bytes(
-            cert_der, datetime.datetime(
-                2027, 1, 1, tzinfo=datetime.timezone.utc))
+        ctx.expected_expiry = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=6)
+        new_profile = profile_bytes(cert_der, ctx.expected_expiry)
 
         class FakePortal:
             def __init__(self, gs, account):
@@ -253,9 +252,17 @@ class RefreshEmbeddedProfileTest(unittest.TestCase):
                 })
             for embedded in ctx._installed_profiles.values():
                 self.assertEqual(embedded, ctx._new_profile)
-            expected = int(datetime.datetime(
-                2027, 1, 1, tzinfo=datetime.timezone.utc).timestamp())
+            expected = int(ctx.expected_expiry.timestamp())
             self.assertEqual(ctx.expires, expected)
+
+    def test_older_profile_cannot_count_as_renewal(self):
+        from seal_installer.orchestration import StepError
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx, cert_der = self._ctx(tmp)
+            ctx.app_record["expires"] = int(datetime.datetime.now().timestamp()) + 8 * 86400
+            with self.assertRaisesRegex(StepError, "未超过上次记录"):
+                self._run(ctx, cert_der)
+            self.assertIsNone(ctx.signed_path)
 
     def test_refresh_without_cached_portal_id_lists_once(self):
         with tempfile.TemporaryDirectory() as tmp:

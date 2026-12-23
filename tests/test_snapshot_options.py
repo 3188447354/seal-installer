@@ -759,6 +759,17 @@ class PortalMemoryTest(unittest.TestCase):
             self.assertTrue(calls["add_id"][1].endswith("." + TEAM))
             self.assertEqual(ctx.main_id, calls["add_id"][1])
 
+    def test_renewal_never_registers_an_alternate_app(self):
+        for team, error in [(TEAM, "原 Bundle ID"), ("OTHERTEAM1", "签名团队")]:
+            with self.subTest(team=team), tempfile.TemporaryDirectory() as tmp:
+                ctx, _ = self._ctx(tmp)
+                ctx.mode = "refresh"
+                original = "com.example.demo." + team
+                ctx.app_record = {"signed_id": original, "team_id": team}
+                with self.assertRaisesRegex(StepError, error):
+                    self._run_portal(ctx, add_id_9401_once=True)
+                self.assertEqual(ctx.main_id, original)
+
     def test_other_team_suffix_remapped_before_register(self):
         # 登记身份带别的 Team 后缀（换账号续签）：注册前就换
         from seal_installer.orchestration import (
