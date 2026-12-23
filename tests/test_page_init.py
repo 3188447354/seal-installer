@@ -333,6 +333,13 @@ class PageInitTest(unittest.TestCase):
             "p12 私钥证书", "导入证书", "导出证书",
             "import_certificate", "export_certificate",
             "cert-p12-input", "保存到文件 App",
+            # p12 说明：每处一句话
+            "p12：证书+私钥打包的文件。",
+            "导入：和 Seal 共用同一张证书，不抢证书。",
+            "导出：备份，或给 Seal 用。",
+            "密码：导出时设的，不是 Apple ID 密码；没设留空。",
+            "导错不影响原证书。", "别发给别人。",
+            "之后用这张证书签名，不抢证书。", "含私钥，别发给别人。",
             # 我的页不叠加边距缩窄，与应用页同 20 边距全宽
             "--pad-x:20px;",
             "#view-me { padding-left:0; padding-right:0; }",

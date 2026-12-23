@@ -5568,13 +5568,20 @@ function renderSignCert(state) {
   const p12Head = el("div", "quota-head");
   p12Head.appendChild(el("span", "quota-title", "p12 私钥证书"));
   p12Card.appendChild(p12Head);
-  p12Card.appendChild(el("div", "quota-note",
-    "可从其他 Seal 导出此证书后导入；导出本机证书 " +
-    "p12 保存到文件 App。"));
+  [
+    "p12：证书+私钥打包的文件。",
+    "导入：和 Seal 共用同一张证书，不抢证书。",
+    "导出：备份，或给 Seal 用。",
+    "密码：导出时设的，不是 Apple ID 密码；没设留空。",
+    "导错不影响原证书。",
+    "别发给别人。",
+  ].forEach((text) => {
+    p12Card.appendChild(el("div", "quota-note", text));
+  });
   const p12Password = document.createElement("input");
   p12Password.type = "password";
   p12Password.className = "cert-p12-input";
-  p12Password.placeholder = "p12 口令（导入输导出时的，导出自设）";
+  p12Password.placeholder = "p12 密码（不是 Apple ID 密码）";
   p12Password.autocomplete = "off";
   p12Password.autocapitalize = "none";
   p12Password.value = renderSignCert.p12Password || "";
@@ -5597,7 +5604,8 @@ function renderSignCert(state) {
     p12File.value = "";
     if (!file) return;
     if (file.size > 256 * 1024) {
-      errorAlert("无法导入证书", "p12 文件超过 256 KB。");
+      errorAlert("无法导入证书",
+        "文件太大，不像 p12，原证书未改。");
       return;
     }
     const dataUrl = await new Promise((resolve) => {
@@ -5608,7 +5616,8 @@ function renderSignCert(state) {
     });
     const base64 = dataUrl.split(",")[1] || "";
     if (!base64) {
-      errorAlert("无法导入证书", "p12 文件读不出来。");
+      errorAlert("无法导入证书",
+        "p12 读不出来，原证书未改。");
       return;
     }
     importBtn.disabled = true;
@@ -5622,18 +5631,18 @@ function renderSignCert(state) {
     if (result.status === 200) {
       renderSignCert.p12Password = "";
       showAlert({title: "证书已导入",
-        message: "安装器之后用这张证书签名。",
+        message: "之后用这张证书签名，不抢证书。",
         buttons: [{label: "知道了", role: "default"}]});
     }
   });
   exportBtn.addEventListener("click", () => {
     if (!p12Password.value) {
       errorAlert("无法导出证书",
-        "先给 p12 设置一个口令，导入时输同一个。");
+        "先设 p12 密码，导入时填同一个。");
       return;
     }
     showAlert({title: "导出证书 p12？",
-      message: "文件含签名私钥（口令保护），只给自己导入使用，勿发给他人。",
+      message: "含私钥，别发给别人。",
       buttons: [{label: "取消", role: "cancel"},
         {label: "保存到文件 App", role: "default",
          onClick: () => exportP12Cert()}]});
