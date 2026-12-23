@@ -1,13 +1,13 @@
 {
   "manifest": {
     "schema": 1,
-    "sequence": 73,
-    "expires_at": "2027-03-23T11:48:02.351138+00:00",
+    "sequence": 74,
+    "expires_at": "2027-03-23T12:05:24.014147+00:00",
     "installer": {
-      "version": "0.1.72",
-      "tarball_url": "https://github.com/3188447354/seal-installer/releases/download/v0.1.72/seal-installer.tar.gz",
-      "tarball_sha256": "497c25955293596512b1a835a80b8df2cb99a506a452b026be527d108911e3c4",
-      "tarball_size": 323416
+      "version": "0.1.73",
+      "tarball_url": "https://github.com/3188447354/seal-installer/releases/download/v0.1.73/seal-installer.tar.gz",
+      "tarball_sha256": "a1769395d759600e97bed00fab5708774a1200756ce75dd550282845f756576b",
+      "tarball_size": 323404
     },
     "releases": [
       {
@@ -18,7 +18,7 @@
         "size": 28489210,
         "sha256": "f1cc680e95b928a4cd9a9faed41f8bbb61636130d15236118dd0678e2160ec16",
         "urls": [
-          "https://github.com/3188447354/seal-installer/releases/download/v0.1.72/Seal-1.1.6.ipa"
+          "https://github.com/3188447354/seal-installer/releases/download/v0.1.73/Seal-1.1.6.ipa"
         ],
         "extensions": [
           "com.mjorb.seal.BoxLiveProcess",
@@ -29,5 +29,5 @@
     ]
   },
   "key_id": "seal-release-1",
-  "signature": "HAgsLhkSJYrya7eEhsz530j/eLH+HKfy/S8UEzhQIlHQRakBkeXO5GsLdL7BQRa3c5WCFDWwZACRAll6ppbKBw=="
+  "signature": "2Zh5cX8td5ssh5DgYyEx6Zf5GgoCaPhFwSlJVgreG8sR8zXn6NWUDe1q5JzhgPc877AOg1ifBfI2JK1JAt9xAQ=="
 }
