@@ -52,14 +52,15 @@ def _tarball(version="9.9.9", broken=False):
     return buf.getvalue()
 
 
-def _manifest(key, version, tarball):
+def _manifest(key, version, tarball,
+              tarball_url="https://example.com/seal-installer.tar.gz"):
     manifest = {
         "schema": 1, "sequence": 99,
         "expires_at": (datetime.now(timezone.utc)
                        + timedelta(days=30)).isoformat(),
         "installer": {
             "version": version,
-            "tarball_url": "https://example.com/seal-installer.tar.gz",
+            "tarball_url": tarball_url,
             "tarball_sha256": hashlib.sha256(tarball).hexdigest(),
             "tarball_size": len(tarball),
         },
@@ -201,7 +202,7 @@ class VersionRowTest(unittest.TestCase):
         snap = self._wait_update(server, "waiting")
         self.assertTrue(snap.get("installer_version"))
         self.assertEqual(snap["installer_update"],
-                         {"status": "waiting", "version": "9.9.9"})
+                         {"status": "waiting", "version": "9.9.9", "reason": ""})
         self.assertFalse(applied.is_set())
 
     def test_apply_failure_snapshot_reports_failed(self):
@@ -212,7 +213,7 @@ class VersionRowTest(unittest.TestCase):
         self.assertTrue(applied.wait(5))
         snap = self._wait_update(server, "failed")
         self.assertEqual(snap["installer_update"],
-                         {"status": "failed", "version": "9.9.9"})
+                         {"status": "failed", "version": "9.9.9", "reason": ""})
 
     def test_no_update_snapshot_idle(self):
         server = GuideServer(lambda mode, cb, cancelled: {}, "install",
@@ -221,7 +222,7 @@ class VersionRowTest(unittest.TestCase):
         snap = server.bridge.snapshot()
         self.assertTrue(snap["installer_version"])
         self.assertEqual(snap["installer_update"],
-                         {"status": "idle", "version": ""})
+                         {"status": "idle", "version": "", "reason": ""})
 
     def test_page_version_row_and_wording(self):
         page = (Path(__file__).resolve().parent.parent
@@ -232,6 +233,12 @@ class VersionRowTest(unittest.TestCase):
         self.assertIn("等待空闲", page)
         self.assertIn("自动更新中", page)
         self.assertIn("state.installer_update", page)
+        # 失败带原因、点按重试、已装好点按重启
+        self.assertIn('id="me-version-row"', page)
+        self.assertIn("点按重试", page)
+        self.assertIn("点按重启生效", page)
+        self.assertIn('action: "retry_update"', page)
+        self.assertIn("upd.reason", page)
 
 
 class HandoffTest(unittest.TestCase):
@@ -390,6 +397,184 @@ class ManifestCacheBustTest(unittest.TestCase):
                     manifest if "manifest.json" in url else tarball)
         self.assertEqual(result.status, "current")
         self.assertEqual(result.version, "9.9.9")
+
+
+class DownloadRetryTest(unittest.TestCase):
+    """真机下载被掐：重试+镜像兜底，失败带版本号和原因。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.app = self.root / ".seal" / "app"
+        (self.app / "seal_installer").mkdir(parents=True)
+        (self.app / "seal_installer" / "__init__.py").write_text(
+            '__version__ = "0.2.0"\n')
+        (self.app / "seal_installer" / "page.html").write_text("old")
+        self.key, self.public = _keypair()
+        patcher = mock.patch(
+            "seal_installer.selfupdate._RETRY_DELAYS", (0, 0, 0))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _stage(self, fetcher, tarball):
+        manifest = _manifest(
+            self.key, "9.9.9", tarball,
+            tarball_url="https://github.com/x/y/releases/download/"
+                        "v9.9.9/seal-installer.tar.gz")
+        return stage_update(
+            ("https://example.com/seal-installer/manifest.json",),
+            self.public, 1, app_dir=self.app,
+            bin_path=self.root / "bin" / "seal",
+            current_version="0.2.0",
+            fetcher=lambda url, limit, timeout:
+                manifest if "manifest.json" in url
+                else fetcher(url))
+
+    def test_network_failure_retried_then_succeeds(self):
+        tarball = _tarball()
+        calls = []
+
+        def fetcher(url):
+            calls.append(url)
+            if len(calls) < 3:
+                raise ConnectionResetError("reset by peer")
+            return tarball
+
+        result = self._stage(fetcher, tarball)
+        self.assertEqual(result.status, "staged")
+        self.assertGreaterEqual(len(calls), 3)
+
+    def test_mirror_fallback_when_github_blocked(self):
+        tarball = _tarball()
+        seen = []
+
+        def fetcher(url):
+            seen.append(url)
+            if "github.com" in url:
+                raise TimeoutError("timed out")
+            if url.endswith(".b64"):
+                # Pages 文本镜像：base64 编码的同一份 tarball
+                return base64.encodebytes(tarball)
+            return tarball
+
+        result = self._stage(fetcher, tarball)
+        self.assertEqual(result.status, "staged")
+        self.assertTrue(any(u.endswith(
+            "example.com/seal-installer/seal-installer.tar.gz.b64")
+            for u in seen))
+
+    def test_failure_carries_new_version_and_reason(self):
+        tarball = _tarball()
+
+        def fetcher(url):
+            raise TimeoutError("timed out")
+
+        result = self._stage(fetcher, tarball)
+        self.assertEqual(result.status, "failed")
+        # 版本行要显示「有新版 9.9.9，下载超时…，点按重试」
+        self.assertEqual(result.version, "9.9.9")
+        self.assertIn("超时", result.reason)
+        self.assertIn("9.9.9", result.message)
+        self.assertEqual(disk_version(self.app), "0.2.0")
+
+    def test_failure_reason_wording(self):
+        import urllib.error
+
+        from seal_installer.selfupdate import failure_reason
+
+        self.assertIn("HTTP 403", failure_reason(
+            urllib.error.HTTPError("https://x", 403, "no", {}, None)))
+        self.assertIn("超时", failure_reason(TimeoutError()))
+        self.assertIn("空间", failure_reason(
+            OSError(28, "No space left on device")))
+        self.assertIn("校验", failure_reason(
+            ValueError("安装包校验失败（SHA-256 不一致）")))
+
+
+class ManualRetryTest(unittest.TestCase):
+    def setUp(self):
+        self.servers = []
+
+    def tearDown(self):
+        for server in self.servers:
+            server.stop()
+
+    def test_failed_snapshot_reason_and_tap_retries_immediately(self):
+        calls = []
+
+        def stager():
+            calls.append(1)
+            return UpdateResult(
+                "failed", "9.9.9", "更新失败", reason="下载超时，网络不稳")
+
+        server = GuideServer(
+            lambda mode, cb, cancelled: {}, "install",
+            log_provider=lambda: [], update_stager=stager,
+            update_applier=lambda item: UpdateResult("updated", "9.9.9"),
+            restart_handler=lambda guide: False,
+            update_initial_delay=0.01, update_interval=30,
+            update_busy_wait=0.02)
+        server.start()
+        self.servers.append(server)
+        helper = VersionRowTest()
+        snap = helper._wait_update(server, "failed")
+        self.assertEqual(snap["installer_update"], {
+            "status": "failed", "version": "9.9.9",
+            "reason": "下载超时，网络不稳"})
+        # 刚查过也在节流窗内：点按必须立即重试，不等 30 秒周期
+        before = len(calls)
+        status, data = server.handle_action({"action": "retry_update"})
+        self.assertEqual(status, 200)
+        deadline = time.time() + 5
+        while len(calls) <= before and time.time() < deadline:
+            time.sleep(0.02)
+        self.assertGreater(len(calls), before)
+
+    def test_restart_needed_state_and_tap_gives_manual_path(self):
+        staged = SimpleNamespace(version="9.9.9")
+        checks = []
+        restarts = []
+
+        def stager():
+            checks.append(1)
+            if len(checks) == 1:
+                return UpdateResult("staged", "9.9.9", staged=staged)
+            return UpdateResult("current", "9.9.9")
+
+        def restart(guide):
+            restarts.append(1)
+            return False  # a-Shell exec 不可用
+
+        server = GuideServer(
+            lambda mode, cb, cancelled: {}, "install",
+            log_provider=lambda: [], update_stager=stager,
+            update_applier=lambda item: UpdateResult("updated", "9.9.9"),
+            restart_handler=restart,
+            update_initial_delay=0.01, update_interval=0.05,
+            update_busy_wait=0.02)
+        # 磁盘已是 9.9.9、进程还是旧版：restart_needed 不被
+        # 下一轮「已是最新」冲掉
+        with mock.patch("seal_installer.web._disk_version",
+                        return_value="9.9.9"):
+            server.start()
+            self.servers.append(server)
+            helper = VersionRowTest()
+            snap = helper._wait_update(server, "restart_needed")
+            self.assertEqual(snap["installer_update"]["version"], "9.9.9")
+            self.assertIn("点按重启", snap["installer_update"]["reason"])
+            time.sleep(0.3)  # 多轮检查后仍在
+            snap = server.bridge.snapshot()
+            self.assertEqual(
+                snap["installer_update"]["status"], "restart_needed")
+            before = len(restarts)
+            status, data = server.handle_action(
+                {"action": "retry_update"})
+            self.assertGreater(len(restarts), before)  # 点按再试 exec
+            self.assertEqual(status, 500)
+            self.assertIn("输 seal", data["error"])
 
 
 if __name__ == "__main__":

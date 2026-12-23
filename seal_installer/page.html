@@ -2054,7 +2054,7 @@
     <p class="group-note">开启后下次运行 seal 不用再输口令。口令存在本机 a-Shell 容器里，同一容器里的其他脚本也能读到；关掉立即清除。</p>
     <div class="group-label">关于</div>
     <div class="group">
-      <div class="group-row"><span class="ic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 3v4h-4"/></svg></span><span class="grow">安装器版本</span><span class="val version-val" id="me-installer-version">—</span></div>
+      <div class="group-row clickable" id="me-version-row"><span class="ic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 3v4h-4"/></svg></span><span class="grow">安装器版本</span><span class="val version-val" id="me-installer-version">—</span></div>
     </div>
     <button class="action danger" id="quit-button" type="button">退出安装器</button>
   </section>
@@ -4968,16 +4968,22 @@ function renderMe(state) {
   const cur = state.installer_version || "";
   const upd = state.installer_update || {};
   let versionText = cur ? "v" + cur : "—";
-  if (upd.version && upd.version !== cur) {
+  if (upd.status === "checking") {
+    versionText = "正在检查更新…";
+  } else if (upd.status === "restart_needed") {
+    versionText = "已装好 " + (upd.version || cur) + "，点按重启生效";
+  } else if (upd.status === "failed") {
+    /* 失败必须带具体原因一句话，点按立即重试 */
+    const why = upd.reason || "未知原因";
+    versionText = upd.version && upd.version !== cur
+      ? "有新版 " + upd.version + "，" + why + "，点按重试"
+      : "更新失败：" + why + "，点按重试";
+  } else if (upd.version && upd.version !== cur) {
     if (upd.status === "waiting") {
       versionText = "有新版 " + upd.version + "，等待空闲";
     } else if (upd.status === "applying") {
       versionText = "有新版 " + upd.version + "，自动更新中";
-    } else if (upd.status === "failed") {
-      versionText = "有新版 " + upd.version + "，更新失败，将重试";
     }
-  } else if (upd.status === "failed") {
-    versionText = "有新版，更新失败，将重试";
   }
   setText($("me-installer-version"), versionText);
   const sw = $("remember-switch");
@@ -6687,6 +6693,17 @@ $("remember-switch").addEventListener("click", async () => {
     toast(next ? "已记住口令，下次不用再输" : "已清除记住的口令");
   }
   poll();
+});
+
+/* 版本行点按：失败立即重试更新；新版已装好没重启成时点按重启。
+   正常状态点按就是手动查一次新版。 */
+$("me-version-row").addEventListener("click", async () => {
+  const upd = (lastState && lastState.installer_update) || {};
+  if (upd.status === "checking" || upd.status === "applying") return;
+  toast(upd.status === "restart_needed"
+    ? "正在重启安装器…" : "正在检查更新…");
+  await action({action: "retry_update"});
+  poll(true);
 });
 
 $("quit-button").addEventListener("click", () => {

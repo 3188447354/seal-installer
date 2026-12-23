@@ -10,12 +10,16 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 import io
 import os
 import re
 import shutil
+import socket
+import ssl
 import tarfile
 import time
+import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -46,6 +50,60 @@ class UpdateResult:
     version: str = __version__
     message: str = ""
     staged: StagedUpdate | None = None
+    # 失败时给用户看的一句话原因（版本行直接显示，不许静默失败）
+    reason: str = ""
+
+
+# 下载重试间隔（秒）：真机 GitHub release 跳转常被掐/超时，
+# 一次失败就报「更新失败」等于永远升不上去。
+_RETRY_DELAYS = (1.5, 4.0, 8.0)
+
+
+def failure_reason(exc: BaseException) -> str:
+    """把更新失败翻成一句人话，版本行和日志共用。"""
+    if isinstance(exc, urllib.error.HTTPError):
+        return f"下载被拒（HTTP {exc.code}）"
+    if isinstance(exc, urllib.error.URLError):
+        inner = exc.reason
+        if isinstance(inner, BaseException):
+            return failure_reason(inner)
+        return "连不上下载服务器"
+    if isinstance(exc, (TimeoutError, socket.timeout)):
+        return "下载超时，网络不稳"
+    if isinstance(exc, ssl.SSLError):
+        return "安全连接失败，网络可能被拦截"
+    if isinstance(exc, http.client.IncompleteRead):
+        return "下载中断，网络不稳"
+    if isinstance(exc, (ConnectionResetError, BrokenPipeError,
+                        ConnectionAbortedError)):
+        return "连接被断开，网络不稳"
+    if isinstance(exc, (tarfile.TarError, SyntaxError)):
+        return "新版包损坏"
+    if isinstance(exc, OSError):
+        if exc.errno == 28:
+            return "手机剩余空间不够"
+        if exc.errno in (1, 13, 30):
+            return "没权限写入安装器目录"
+        if exc.errno in (51, 65, 101, 110):
+            return "连不上下载服务器"
+        text = (exc.strerror or str(exc)).strip()
+        return f"系统错误：{text}" if text else "系统错误"
+    if isinstance(exc, ValueError):
+        text = str(exc).strip()
+        # 本模块抛的 ValueError 本来就是人话（校验/大小/版本不一致）
+        if text and len(text) <= 40 and not text.isascii():
+            return text
+        return "新版包校验不通过"
+    return f"未知错误（{type(exc).__name__}）"
+
+
+def _retryable(exc: BaseException) -> bool:
+    """网络类失败才重试；校验/包损坏重试也没用。"""
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code in (403, 408, 429) or exc.code >= 500
+    if isinstance(exc, ValueError):
+        return "大小不一致" in str(exc)  # 下载被截断
+    return isinstance(exc, (OSError, http.client.HTTPException))
 
 
 def _version_key(version: str) -> tuple[int, ...] | None:
@@ -60,15 +118,30 @@ def _fetch(url: str, limit: int, timeout: float) -> bytes:
     request = urllib.request.Request(
         url, headers={"User-Agent": "SealInstaller",
                       "Cache-Control": "no-cache",
-                      "Pragma": "no-cache"}
+                      "Pragma": "no-cache",
+                      "Accept-Encoding": "identity"}
     )
+    # 分块读 + 总时限：真机慢网下整包一次 read 容易被掐且
+    # 无进度；分块读让 socket 超时按「多久没数据」算，
+    # 总时限兜底防滴水连接把更新线程挂死。
+    deadline = time.monotonic() + max(30.0, timeout * 4)
+    chunks: list[bytes] = []
+    total = 0
     with urllib.request.urlopen(request, timeout=timeout) as response:
         if urlsplit(response.geturl()).scheme != "https":
             raise ValueError("重定向到非 https 地址")
-        data = response.read(limit + 1)
-    if len(data) > limit:
-        raise ValueError("下载内容过大")
-    return data
+        read_chunk = getattr(response, "read1", None) or response.read
+        while True:
+            if time.monotonic() > deadline:
+                raise TimeoutError("下载超时")
+            chunk = read_chunk(65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > limit:
+                raise ValueError("下载内容过大")
+            chunks.append(chunk)
+    return b"".join(chunks)
 
 
 def fetch_installer_info(manifest_urls, public_key: bytes | None,
@@ -213,14 +286,27 @@ def stage_update(manifest_urls, public_key: bytes | None,
     expected = str(info.get("tarball_sha256") or "").lower()
     size = info.get("tarball_size")
     if not url or len(expected) != 64:
-        return UpdateResult("failed", current_version, "清单缺少安装包信息。")
+        return UpdateResult("failed", version, "清单缺少安装包信息。",
+                            reason="清单缺少安装包信息")
+    # 镜像兜底：清单同目录的 seal-installer.tar.gz（Pages 主机
+    # 真机能通，github.com release 跳转常被掐）。镜像不存在时
+    # 404 一次就过，不影响主地址重试；SHA 校验保证镜像可信。
+    mirrors = []
+    for manifest_url in manifest_urls or ():
+        base = str(manifest_url).split("?", 1)[0].rsplit("/", 1)[0]
+        if not base.startswith("https://"):
+            continue
+        # .b64 是发布时放 Pages 的文本镜像（快照推送拒二进制），
+        # 纯 .tar.gz 镜像留作以后能直放二进制时的兼容。
+        for name in ("seal-installer.tar.gz.b64",
+                     "seal-installer.tar.gz"):
+            mirror = f"{base}/{name}"
+            if mirror != url and mirror not in mirrors:
+                mirrors.append(mirror)
     staging = target.parent / ".update-staging"
     try:
-        data = fetch(url, _MAX_TARBALL_BYTES, max(timeout, 20.0))
-        if isinstance(size, int) and size > 0 and len(data) != size:
-            raise ValueError("安装包大小不一致")
-        if hashlib.sha256(data).hexdigest() != expected:
-            raise ValueError("安装包校验失败（SHA-256 不一致）")
+        data = _download_tarball(fetch, url, mirrors, expected, size,
+                                 max(timeout, 30.0))
         shutil.rmtree(staging, ignore_errors=True)
         staging.mkdir(parents=True)
         _extract(data, staging)
@@ -237,11 +323,61 @@ def stage_update(manifest_urls, public_key: bytes | None,
             bin_path = candidate if candidate.parent.is_dir() else None
     except Exception as exc:
         shutil.rmtree(staging, ignore_errors=True)
-        return UpdateResult("failed", current_version,
-                            f"更新失败（{exc}），用当前版打开。")
+        reason = failure_reason(exc)
+        # version 给新版本号：版本行要显示「有新版 X，原因」，
+        # 给当前版会被页面当成没新版只报一句无头失败。
+        return UpdateResult("failed", version,
+                            f"更新到 {version} 失败（{reason}），"
+                            "用当前版打开。",
+                            reason=reason)
     return UpdateResult(
         "staged", version, f"新版 {version} 已下载校验。",
         staged=StagedUpdate(version, staging, target, bin_path))
+
+
+def _download_tarball(fetch, url: str, mirrors: list[str],
+                      expected: str, size, timeout: float) -> bytes:
+    """下载安装包并验大小/SHA；网络失败重试并换镜像。
+
+    尝试顺序：主地址 → 主地址 → 镜像 → 主地址。全部失败抛
+    主地址的异常（原因最有代表性，镜像 404 不盖掉真因）。
+    """
+    plan = [url, url] + mirrors + [url]
+    primary_exc: BaseException | None = None
+    last_exc: BaseException | None = None
+    for index, candidate in enumerate(plan):
+        try:
+            data = fetch(candidate, _MAX_TARBALL_BYTES * 2, timeout)
+            if candidate.endswith(".b64"):
+                import base64
+
+                try:
+                    data = base64.b64decode(
+                        b"".join(data.split()), validate=True)
+                except Exception:
+                    raise ValueError("安装包校验失败（镜像解码失败）")
+            if isinstance(size, int) and size > 0 and len(data) != size:
+                raise ValueError("安装包大小不一致")
+            if hashlib.sha256(data).hexdigest() != expected:
+                raise ValueError("安装包校验失败（SHA-256 不一致）")
+            return data
+        except Exception as exc:
+            last_exc = exc
+            if candidate == url and primary_exc is None:
+                primary_exc = exc
+            if index == len(plan) - 1:
+                raise primary_exc or exc
+            if not _retryable(exc):
+                # 校验类失败同地址重试没用，但还有别的地址
+                # （镜像/主地址）没试就换一个试：主地址可能
+                # 回了缓存坏包，镜像 404 也不该盖掉主地址。
+                if any(c != candidate for c in plan[index + 1:]):
+                    continue
+                raise
+            delay = _RETRY_DELAYS[min(index, len(_RETRY_DELAYS) - 1)]
+            if delay > 0:
+                time.sleep(delay)
+    raise primary_exc or last_exc or ValueError("下载失败")
 
 
 def apply_staged(staged: StagedUpdate) -> UpdateResult:
@@ -249,8 +385,11 @@ def apply_staged(staged: StagedUpdate) -> UpdateResult:
     try:
         _swap_in(staged.staging, staged.app_dir, staged.bin_path)
     except Exception as exc:
-        return UpdateResult("failed", __version__,
-                            f"更新失败（{exc}），用当前版打开。")
+        reason = failure_reason(exc)
+        return UpdateResult("failed", staged.version,
+                            f"更新到 {staged.version} 失败（{reason}），"
+                            "用当前版打开。",
+                            reason=reason)
     shutil.rmtree(staged.staging, ignore_errors=True)
     return UpdateResult("updated", staged.version,
                         f"已更新到 {staged.version}。")

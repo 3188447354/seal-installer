@@ -183,6 +183,13 @@ def cmd_build(args: argparse.Namespace) -> int:
     finally:
         shutil.rmtree(staging, ignore_errors=True)
 
+    # Pages 镜像：真机 github.com release 下载常被掐，清单同目录
+    # 放一份 base64 文本镜像（快照推送拒二进制、文本可以），
+    # 发布时与 install.sh/manifest.json 一起拷到仓库根目录。
+    # 安装器下载后解码并照常验清单 SHA，镜像不增加信任面。
+    mirror_b64 = base64.encodebytes(tarball.read_bytes())
+    (out / "seal-installer.tar.gz.b64").write_bytes(mirror_b64)
+
     install_sh = (ROOT / "scripts" / "install.template.sh").read_text(encoding="utf-8")
     install_sh = install_sh.replace("https://example.invalid/seal-installer", args.base_url.rstrip("/"))
     install_sh = install_sh.replace('EXPECTED_SHA=""', f'EXPECTED_SHA="{tarball_sha}"')

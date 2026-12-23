@@ -58,7 +58,7 @@ ALLOWED_ACTIONS = frozenset({
     "select_account", "delete_account", "set_tab", "set_ui",
     "set_remember_passphrase", "refresh_list", "clear_log",
     "refresh_portal_apps", "export_certificate", "import_certificate",
-    "save_seal_certificate",
+    "save_seal_certificate", "retry_update",
 })
 RUN_MODES = ("install", "refresh", "pair", "login", "check")
 UI_VIEWS = ("apps", "me", "device", "account", "cert",
@@ -363,7 +363,7 @@ class GuideBridge:
             }
 
     def _update_snapshot(self) -> dict:
-        """自动更新真实状态：idle/waiting/applying/failed + 新版本号。"""
+        """自动更新真实状态 + 新版本号 + 失败原因一句话。"""
         state = {}
         if self.update_provider is not None:
             try:
@@ -371,12 +371,14 @@ class GuideBridge:
             except Exception:
                 state = {}
         status = state.get("status")
-        if status not in ("waiting", "applying", "failed"):
-            return {"status": "idle", "version": ""}
+        if status not in ("waiting", "applying", "failed",
+                          "checking", "restart_needed"):
+            return {"status": "idle", "version": "", "reason": ""}
         version = str(state.get("version") or "")
         if not re.fullmatch(r"\d+(?:\.\d+){1,3}", version):
             version = ""
-        return {"status": status, "version": version}
+        reason = " ".join(str(state.get("reason") or "").split())[:60]
+        return {"status": status, "version": version, "reason": reason}
 
     def _extra(self) -> dict:
         default_device = {
@@ -777,8 +779,10 @@ class GuideServer:
         # 更新门控：换入+重启与新任务启动互斥；重启决定后不再接新任务。
         self._update_gate = threading.Lock()
         self._restarting = False
-        # 我的页版本行状态：暂存好等空闲/正在换入/失败待重试
-        self._update_state = {"status": "idle", "version": ""}
+        # 我的页版本行状态：暂存好等空闲/正在换入/失败带原因/
+        # 已换入但 exec 重启没成（等用户点按重启）
+        self._update_state = {"status": "idle", "version": "",
+                              "reason": ""}
         self._update_state_lock = threading.Lock()
         # 页面打开/回前台/轮询主动唤醒检查，不等 60 秒周期；
         # a-Shell 后台冻结恢复后第一次轮询即触发。
@@ -831,9 +835,20 @@ class GuideServer:
             self._update_thread.start()
         return self
 
-    def _set_update_state(self, status: str, version: str = "") -> None:
+    def _set_update_state(self, status: str, version: str = "",
+                          reason: str = "") -> None:
         with self._update_state_lock:
-            self._update_state = {"status": status, "version": version}
+            self._update_state = {"status": status, "version": version,
+                                  "reason": reason}
+
+    def _restart_pending(self) -> bool:
+        """新版已换入磁盘但进程还是旧版（exec 没成）。"""
+        if not self._applied_update_version:
+            return False
+        from . import __version__
+
+        return _disk_version() == self._applied_update_version \
+            and __version__ != self._applied_update_version
 
     def _update_state_snapshot(self) -> dict:
         with self._update_state_lock:
@@ -847,20 +862,23 @@ class GuideServer:
         with self._active_posts_lock:
             return self._active_posts == 0
 
-    def request_update_check(self, force: bool = False) -> bool:
+    def request_update_check(self, force: bool = False,
+                             manual: bool = False) -> bool:
         """页面打开/回前台/轮询时主动触发检查（节流防刷清单）。
 
         普通轮询两次检查至少隔 20 秒；回前台 force 至少隔
-        5 秒。返回是否已唤醒更新循环。
+        5 秒；用户点按版本行 manual 不节流，立即重试。
+        返回是否已唤醒更新循环。
         """
         if self.update_stager is None and self.update_checker is None:
             return False
         if self._shutdown.is_set() or self._restarting:
             return False
-        gap = 5.0 if force else 20.0
-        if self._update_last_check and \
-                time.monotonic() - self._update_last_check < gap:
-            return False
+        if not manual:
+            gap = 5.0 if force else 20.0
+            if self._update_last_check and \
+                    time.monotonic() - self._update_last_check < gap:
+                return False
         self._update_wake.set()
         return True
 
@@ -904,16 +922,37 @@ class GuideServer:
                             self._set_update_state(
                                 "waiting", staged.version)
                         elif status == "failed":
-                            # 有新版但下载/校验失败，下个周期重试
-                            self._set_update_state("failed")
+                            # 有新版但下载/校验失败：版本号+原因
+                            # 一起上版本行，用户点按立即重试，
+                            # 不许只报一句无头「更新失败」。
+                            self._set_update_state(
+                                "failed",
+                                str(getattr(result, "version", "") or ""),
+                                str(getattr(result, "reason", "")
+                                    or getattr(result, "message", "")
+                                    or ""))
+                        elif self._restart_pending():
+                            # 已换入但没重启成：查不到更新版时
+                            # 别把「点按重启」提示冲掉。
+                            self._set_update_state(
+                                "restart_needed",
+                                self._applied_update_version,
+                                "新版已装好，点按重启生效")
                         else:  # current / unavailable：无新版或查不到
                             self._set_update_state("idle")
                     elif self.bridge._phase != "running":
                         self.update_checker()
                 except Exception as exc:
                     staged = None
-                    self._set_update_state("idle")
-                    _log_line(f"auto-update: check error {exc}")
+                    try:
+                        from .selfupdate import failure_reason
+
+                        reason = failure_reason(exc)
+                    except Exception:
+                        reason = f"未知错误（{type(exc).__name__}）"
+                    self._set_update_state("failed", "", reason)
+                    _log_line(
+                        f"auto-update: check error {reason} ({exc})")
                 if staged is None:
                     if self._wait_for_update(self._update_interval):
                         return
@@ -927,7 +966,13 @@ class GuideServer:
                     except Exception:
                         pass
                     staged = None
-                    self._set_update_state("idle")
+                    if self._restart_pending():
+                        self._set_update_state(
+                            "restart_needed",
+                            self._applied_update_version,
+                            "新版已装好，点按重启生效")
+                    else:
+                        self._set_update_state("idle")
                     if self._wait_for_update(self._update_interval):
                         return
                     continue
@@ -942,16 +987,31 @@ class GuideServer:
                     continue
                 self._restarting = True
                 self._set_update_state("applying", staged.version)
+                apply_exc = None
                 try:
                     result = self.update_applier(staged)
-                except Exception:
+                except Exception as exc:
                     result = None
+                    apply_exc = exc
                 if getattr(result, "status", "") != "updated":
                     # 换入失败已回滚旧版：清暂存，下个周期重新下载。
+                    # 原因上版本行+日志，不许静默循环失败。
+                    reason = str(
+                        getattr(result, "reason", "")
+                        or getattr(result, "message", "") or "")
+                    if not reason and apply_exc is not None:
+                        try:
+                            from .selfupdate import failure_reason
+
+                            reason = failure_reason(apply_exc)
+                        except Exception:
+                            reason = type(apply_exc).__name__
                     self._restarting = False
-                    self._set_update_state("failed", staged.version)
+                    self._set_update_state(
+                        "failed", staged.version, reason)
                     _log_line(
-                        f"auto-update: apply failed {staged.version}")
+                        f"auto-update: apply failed {staged.version} "
+                        f"{reason}".strip())
                     try:
                         from .selfupdate import discard_staged
 
@@ -967,6 +1027,7 @@ class GuideServer:
                 self._applied_update_version = staged.version
                 staged = None
                 restarted = False
+                restart_reason = ""
                 if self.restart_handler is not None:
                     try:
                         # 成功时 exec 换进程不返回；返回 False/抛错
@@ -975,15 +1036,23 @@ class GuideServer:
                         # 否则之后的新版再也不会自动更新。
                         restarted = bool(self.restart_handler(self))
                     except Exception as exc:
-                        _log_line(f"auto-update: restart error {exc}")
-                # 文件已是新版：版本行回到只显示当前版本
-                self._set_update_state("idle")
+                        restart_reason = str(exc)
+                        _log_line(
+                            f"auto-update: restart error {exc}")
                 self._restarting = False
                 if restarted:
+                    self._set_update_state("idle")
                     return
+                # a-Shell 里 exec 可能根本不可用：明确告诉用户
+                # 新版已装好、点版本行重启（再不行退出后输
+                # seal），不许假装已更新完静默跑旧代码。
+                self._set_update_state(
+                    "restart_needed", self._applied_update_version,
+                    "新版已装好，点按重启生效")
                 _log_line(
-                    "auto-update: restart did not exec, "
-                    "keep checking for newer versions")
+                    "auto-update: restart did not exec"
+                    + (f" ({restart_reason})" if restart_reason else "")
+                    + ", waiting for manual restart")
                 if self._wait_for_update(self._update_interval):
                     return
 
@@ -1382,6 +1451,47 @@ class GuideServer:
             if not cleared:
                 return 500, {"ok": False,
                              "error": "清空日志失败，请重试。"}
+            return 200, {"ok": True}
+        if action == "retry_update":
+            # 版本行点按：失败立即重试（不节流）；新版已换入
+            # 但没重启成时点按再试 exec，再不行明确给手动路。
+            if self._restart_pending() or \
+                    self._update_state_snapshot().get("status") \
+                    == "restart_needed":
+                if self.bridge.phase == "running":
+                    return 409, {"ok": False,
+                                 "error": "正在签名或续签，完成后再重启"}
+                restarted = False
+                if self.restart_handler is not None \
+                        and not self._restarting:
+                    with self._update_gate:
+                        self._restarting = True
+                        try:
+                            restarted = bool(
+                                self.restart_handler(self))
+                        except Exception as exc:
+                            _log_line(
+                                "auto-update: manual restart error "
+                                f"{exc}")
+                        finally:
+                            self._restarting = False
+                if restarted:
+                    return 200, {"ok": True}
+                _log_line(
+                    "auto-update: manual restart did not exec, "
+                    "tell user to quit and run seal")
+                return 500, {
+                    "ok": False,
+                    "error": "自动重启不了：点下方「退出安装器」，"
+                             "在 a-Shell 输 seal 打开就是新版"}
+            if self._restarting:
+                return 200, {"ok": True}  # 正在换入，别打断
+            self._set_update_state("checking")
+            if not self.request_update_check(manual=True):
+                self._set_update_state("idle")
+                return 409, {"ok": False,
+                             "error": "自动更新未启用，输 seal 更新"}
+            _log_line("auto-update: manual retry requested")
             return 200, {"ok": True}
         if action == "save_seal_certificate":
             if self.app_service is None:
