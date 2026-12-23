@@ -88,6 +88,91 @@ def _der_serial(cert_der: bytes) -> str:
         return ""
 
 
+def _p12_bag_counts(p12: bytes) -> tuple[int, int]:
+    """(证书 bag 数, 私钥 bag 数)。预置给 Seal 的 p12 必须恰好
+    一张证书一把私钥：多带一张链证书/旧证书，Seal 认哪张就
+    不可控，私钥会落到另一张证书名下。"""
+    from .vendor.baristore.sign import p12 as p12_mod
+
+    pfx = p12_mod._parts(p12_mod._first(p12))
+    auth_safe = p12_mod._data_content(p12_mod._parts(pfx[1]))
+    certs = keys = 0
+    for info in p12_mod._parts(p12_mod._first(auth_safe)):
+        bags = p12_mod._data_content(p12_mod._parts(info))
+        for bag in p12_mod._parts(p12_mod._first(bags)):
+            parts = p12_mod._parts(bag)
+            if not parts:
+                continue
+            if p12_mod._is(parts[0], p12_mod.CERT_BAG):
+                certs += 1
+            elif p12_mod._is(parts[0], p12_mod.KEY_BAG) \
+                    or p12_mod._is(parts[0], p12_mod.SHROUDED_KEY_BAG):
+                keys += 1
+    return certs, keys
+
+
+def _verified_seed_p12(cert: Any) -> bytes | None:
+    """生成预置 p12 并回读核对才放行：恰好一张证书一把私钥，
+    回读证书本体 == 签名证书本体、序列号一致、私钥与本体
+    公钥配对且就是本机这把。任一对不上返回 None，不把错
+    证书写进 Seal。Seal 两条导入都按 p12 内证书序列号认
+    （账号导入核对目标序列号，zip 导入认本体序列号），所以
+    p12 里只能有正在使用的这一张。"""
+    from .vendor.baristore import crypto, der
+    from .vendor.baristore.apple import portal as portal_mod
+    from .vendor.baristore.sign import p12 as p12_mod
+
+    cert_der = bytes(cert.der)
+    try:
+        p12 = bootstrap_package.no_password_p12(cert_der, cert.key)
+        if _p12_bag_counts(p12) != (1, 1):
+            return None
+        opened_der, opened_key = p12_mod.open_p12(p12, "")
+        if bytes(opened_der) != cert_der:
+            return None
+        serial = _der_serial(cert_der)
+        claimed = _norm_serial(getattr(cert, "serial", ""))
+        if not serial or _norm_serial(_der_serial(bytes(opened_der))) \
+                != _norm_serial(serial):
+            return None
+        if claimed and claimed != _norm_serial(serial):
+            return None
+        if crypto.rsa_to_der(opened_key) != crypto.rsa_to_der(cert.key):
+            return None
+        info = der.cert_info(cert_der)
+        if not portal_mod.spki_matches(
+                info.spki, crypto.rsa_public_pkcs1(opened_key)):
+            return None
+    except Exception:
+        return None
+    return p12
+
+
+def _seed_profiles(cert_der: bytes, profiles: list[bytes]) -> list[bytes]:
+    """只留含这张证书的描述文件并去重。Seal zip 导入逐份核对
+    描述文件 DeveloperCertificates 指纹，不含这张证书的会被
+    跳过、团队不一致的整包报错；扩展共享主描述文件时同一份
+    会重复多遍，一并去掉。"""
+    from .vendor.baristore.sign import bundle as bundle_mod
+
+    kept: list[bytes] = []
+    seen: set[bytes] = set()
+    for profile in profiles:
+        digest = hashlib.sha256(profile).digest()
+        if digest in seen:
+            continue
+        seen.add(digest)
+        try:
+            plist = bundle_mod.profile_plist(profile)
+        except Exception:
+            continue
+        certs = plist.get("DeveloperCertificates")
+        if isinstance(certs, list) and bytes(cert_der) in [
+                bytes(c) for c in certs if isinstance(c, (bytes, bytearray))]:
+            kept.append(profile)
+    return kept
+
+
 def _is_other_team_suffix(identifier: str, team_id: str) -> bool:
     """末段像别的 TeamID（10 位大写字母数字）且不是当前 Team。"""
     tail = str(identifier or "").rsplit(".", 1)[-1]
@@ -3395,7 +3480,8 @@ class VendorCore:
     #    已有配对绝不覆盖。
     # 2. 证书：p12+描述文件 zip 放进 Seal Documents/Inbox，Seal 打开时
     #    自动扫描并弹证书导入确认，用户点一次「导入证书」。
-    #    同一张证书只放一次（保险库记指纹），续签不放。
+    #    同一套证书+描述文件只放一次（保险库记指纹）；p12 回读
+    #    核对序列号与私钥配对、只含一张证书才放行。
 
     def handoff(self, ctx: Context) -> None:
         ctx.password = None
@@ -3408,8 +3494,9 @@ class VendorCore:
         ctx.event("handoff", "info", "Seal 已安装，签名状态已记录。")
         if ctx.is_seal and ctx.session is not None and ctx.main_id:
             self._seed_seal_pairing(ctx)
-            if ctx.mode == "install":
-                self._seed_seal_certificate(ctx)
+            # 续签也走：指纹标记保证同一套证书+描述文件只放一次，
+            # 证书换了/预置格式修了才补放，不会每次续签都弹导入。
+            self._seed_seal_certificate(ctx)
 
     def _seed_seal_pairing(self, ctx: Context) -> None:
         payload = _seal_pairing_plist(ctx)
@@ -3449,13 +3536,27 @@ class VendorCore:
 
     def _seed_seal_certificate(self, ctx: Context) -> None:
         cert = ctx.cert
-        profiles = [bytes(data) for data, _info in ctx.profiles.values()
-                    if data]
         if cert is None or not getattr(cert, "der", None) \
-                or getattr(cert, "key", None) is None or not profiles:
+                or getattr(cert, "key", None) is None:
+            return
+        profiles = _seed_profiles(
+            bytes(cert.der),
+            [bytes(data) for data, _info in ctx.profiles.values() if data])
+        if not profiles:
+            ctx.event("handoff", "info",
+                      "证书没能放入 Seal：描述文件里没有这张证书，"
+                      "可在签名证书页导出 p12 再导入。")
+            return
+        # 回读核对不过就不放：宁可不预置，也不把私钥写到另一张
+        # 证书名下。标记不写，下次签名还会重试。
+        p12 = _verified_seed_p12(cert)
+        if p12 is None:
+            ctx.event("handoff", "info",
+                      "证书没能放入 Seal：本机私钥与签名证书对不上，"
+                      "可在签名证书页导出 p12 再导入。")
             return
         fingerprint = hashlib.sha256(
-            bytes(cert.der)
+            p12
             + b"".join(hashlib.sha256(p).digest()
                        for p in sorted(profiles))
         ).hexdigest()
@@ -3465,17 +3566,14 @@ class VendorCore:
                 return
         except Exception:
             pass
-        try:
-            p12 = bootstrap_package.no_password_p12(
-                bytes(cert.der), cert.key)
-        except Exception:
-            return
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
-            archive.writestr("seal.p12", p12)
+            # 命名与 Seal 自己的证书备份 zip 一致：一份 p12 +
+            # profile-N.mobileprovision，Seal 只认恰好一份 p12。
+            archive.writestr("certificate.p12", p12)
             for index, profile in enumerate(profiles):
                 archive.writestr(
-                    "profile-%d.mobileprovision" % index, profile)
+                    "profile-%d.mobileprovision" % (index + 1), profile)
         payload = buffer.getvalue()
 
         from .vendor.baristore.device import services
@@ -3504,7 +3602,8 @@ class VendorCore:
         except Exception:
             pass
         ctx.event("handoff", "info",
-                  "证书已放入 Seal，打开后点「导入证书」确认，密码留空。")
+                  "证书已放入 Seal，序列号 %s，打开后点「导入证书」"
+                  "确认，密码留空。" % _der_serial(bytes(cert.der)))
 
     def open(self, ctx: Context) -> None:
         from .vendor.baristore import ashell

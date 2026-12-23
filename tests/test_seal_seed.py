@@ -76,10 +76,13 @@ def make_ctx(tmp, events, mode="install"):
         .not_valid_after(datetime.now(timezone.utc) + timedelta(days=7))
         .sign(key, hashes.SHA256())
     )
-    ctx.cert = SimpleNamespace(
-        der=cert.public_bytes(serialization.Encoding.DER), key=key,
-        serial="ABC123")
-    ctx.profiles = {ctx.main_id: (b"profile-bytes", SimpleNamespace())}
+    der = cert.public_bytes(serialization.Encoding.DER)
+    ctx.cert = SimpleNamespace(der=der, key=key, serial="ABC123")
+    profile = plistlib.dumps(
+        {"DeveloperCertificates": [der], "TeamIdentifier": ["CT8QZ7352B"]},
+        fmt=plistlib.FMT_XML)
+    ctx.profile_bytes = profile
+    ctx.profiles = {ctx.main_id: (profile, SimpleNamespace())}
     ctx.pairing_record = SimpleNamespace(
         host=SimpleNamespace(base_dict=lambda: {
             "public_key": b"\x02" * 32,
@@ -134,11 +137,24 @@ class SealSeedTest(unittest.TestCase):
             with zipfile.ZipFile(io.BytesIO(payload)) as archive:
                 self.assertEqual(
                     sorted(archive.namelist()),
-                    ["profile-0.mobileprovision", "seal.p12"])
+                    ["certificate.p12", "profile-1.mobileprovision"])
                 self.assertEqual(
-                    archive.read("profile-0.mobileprovision"),
-                    b"profile-bytes")
-                self.assertTrue(archive.read("seal.p12"))
+                    archive.read("profile-1.mobileprovision"),
+                    ctx.profile_bytes)
+                p12 = archive.read("certificate.p12")
+            # 回读：恰好一张证书，序列号与私钥都对上签名证书。
+            from seal_installer import orchestration
+            from seal_installer.vendor.baristore import crypto
+            from seal_installer.vendor.baristore.sign import p12 as p12_mod
+
+            self.assertEqual(orchestration._p12_bag_counts(p12), (1, 1))
+            opened_der, opened_key = p12_mod.open_p12(p12, "")
+            self.assertEqual(opened_der, ctx.cert.der)
+            self.assertEqual(
+                orchestration._der_serial(opened_der), "ABC123")
+            self.assertEqual(crypto.rsa_to_der(opened_key),
+                             crypto.rsa_to_der(ctx.cert.key))
+            self.assertTrue(any("ABC123" in e.message for e in events))
 
             # 同一张证书第二次不再放，避免每次打开 Seal 都弹导入。
             documents.writes.clear()
@@ -157,14 +173,80 @@ class SealSeedTest(unittest.TestCase):
             self.assertEqual(container.writes, [])
             self.assertTrue(any("已有配对" in e.message for e in events))
 
-    def test_refresh_does_not_drop_certificate(self):
+    def test_refresh_drops_certificate_once(self):
+        # 续签也补放（证书换了/格式修了能跟上），指纹标记防重复弹。
         events = []
         with tempfile.TemporaryDirectory() as tmp:
             ctx = make_ctx(tmp, events, mode="refresh")
             documents = FakeAfc()
-            calls = self._run(ctx, {False: FakeAfc(), True: documents})
-            self.assertEqual(calls, [("com.mjorb.seal.CT8QZ7352B", False)])
+            self._run(ctx, {False: FakeAfc(), True: documents})
+            self.assertEqual(documents.writes,
+                             ["/Inbox/SealCertificate.zip"])
+            documents.writes.clear()
+            self._run(ctx, {False: FakeAfc(), True: documents})
             self.assertEqual(documents.writes, [])
+
+    def test_mismatched_key_never_seeded(self):
+        # 私钥与证书对不上：不放 zip、不写标记，绝不把私钥写到
+        # 另一张证书名下。
+        from cryptography.hazmat.primitives.asymmetric import rsa
+
+        events = []
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx = make_ctx(tmp, events)
+            ctx.cert.key = rsa.generate_private_key(
+                public_exponent=65537, key_size=2048)
+            documents = FakeAfc()
+            self._run(ctx, {False: FakeAfc(), True: documents})
+            self.assertEqual(documents.writes, [])
+            self.assertTrue(any("对不上" in e.message for e in events))
+
+    def test_wrong_claimed_serial_never_seeded(self):
+        events = []
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx = make_ctx(tmp, events)
+            ctx.cert.serial = "33D2A215"
+            documents = FakeAfc()
+            self._run(ctx, {False: FakeAfc(), True: documents})
+            self.assertEqual(documents.writes, [])
+
+    def test_profiles_filtered_and_deduped(self):
+        # 不含这张证书的描述文件剔除，重复的只留一份。
+        events = []
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx = make_ctx(tmp, events)
+            other = plistlib.dumps(
+                {"DeveloperCertificates": [b"\x30\x00"],
+                 "TeamIdentifier": ["CT8QZ7352B"]},
+                fmt=plistlib.FMT_XML)
+            ctx.profiles = {
+                "a": (other, SimpleNamespace()),
+                "b": (ctx.profile_bytes, SimpleNamespace()),
+                "c": (ctx.profile_bytes, SimpleNamespace()),
+                "d": (b"not-a-profile", SimpleNamespace()),
+            }
+            documents = FakeAfc()
+            self._run(ctx, {False: FakeAfc(), True: documents})
+            payload = documents.files["/Inbox/SealCertificate.zip"]
+            with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+                self.assertEqual(
+                    sorted(archive.namelist()),
+                    ["certificate.p12", "profile-1.mobileprovision"])
+                self.assertEqual(
+                    archive.read("profile-1.mobileprovision"),
+                    ctx.profile_bytes)
+
+    def test_no_matching_profile_not_seeded(self):
+        events = []
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx = make_ctx(tmp, events)
+            ctx.profiles = {ctx.main_id: (b"profile-bytes",
+                                          SimpleNamespace())}
+            documents = FakeAfc()
+            self._run(ctx, {False: FakeAfc(), True: documents})
+            self.assertEqual(documents.writes, [])
+            self.assertTrue(any("没有这张证书" in e.message
+                                for e in events))
 
     def test_non_seal_and_failures_do_not_block(self):
         events = []
