@@ -74,7 +74,7 @@ _STEP_TITLES = {step.step_id: step.title
 _STEP_FIXES = {
     "doctor": "连接 Wi-Fi 并开启回环隧道后重试。",
     "pair": "确认开发者模式、Wi-Fi 与回环 VPN 后重试；iOS 27 以下导入配对文件。",
-    "login": "确认账号密码后重试，不要反复试密码。",
+    "login": "检查 Wi-Fi 后重试。",
     "portal": "按提示处理证书或 App ID 名额。",
     "sign": "重新运行安装。",
     "install": "删掉一个不用的自签 App 后重试。",
@@ -82,6 +82,21 @@ _STEP_FIXES = {
     "open": "手动打开 Seal。",
     "config": "等待新版安装器。",
 }
+
+
+def _fix_for(step: str, message: str) -> str:
+    """失败提示按原因分：网络截断/无响应只说查网络，绝不甩锅
+    账号密码；只有 Apple 明说密码不对才提示确认密码。"""
+    if step == "login":
+        text = str(message or "")
+        if "密码不对" in text or "邮箱或密码" in text:
+            return "确认账号密码后重试，不要反复试密码。"
+        if any(mark in text for mark in (
+                "截断", "URL bag", "网络", "无响应", "Wi-Fi",
+                "truncated", "broke off", "no element found")):
+            return "检查 Wi-Fi 后重试。"
+    return _STEP_FIXES.get(step, "按提示处理后重试。")
+
 
 _EXTRA_REDACTIONS = [
     # 映射 Bundle ID 里带 Team ID
@@ -314,7 +329,7 @@ class GuideBridge:
                 "step": step,
                 "title": _STEP_TITLES.get(step, "安装"),
                 "message": redact_text(message),
-                "fix": _STEP_FIXES.get(step, "按提示处理后重试。"),
+                "fix": _fix_for(step, message),
             }
 
     def cancel(self) -> None:

@@ -162,6 +162,12 @@ class Response:
                 raise HttpError("the answer broke off: %s" % cause(e), isinstance(e, socket.timeout)) from e
             if not data:
                 self._done = True
+                if self._inflate is not None and not self._inflate.eof:
+                    # gzip/deflate 流没走到结尾就断了：flush 只会给出
+                    # 半截明文，当完整响应解析必然炸在 XML/JSON 中间。
+                    self.close(False)
+                    raise HttpError("the answer broke off: "
+                                    "compressed body truncated")
                 tail = self._inflate.flush() if self._inflate is not None else b""
                 self.close(not self.raw.will_close)
                 return tail
@@ -176,9 +182,17 @@ class Response:
     def read(self, limit=64 << 20):
         parts = []
         total = 0
+        expected = self.content_length()
         while True:
             piece = self.chunk()
             if not piece:
+                if expected is not None and total != expected:
+                    # 连接提前断开时 read1 只回半截再回空，不核对
+                    # Content-Length 就会把截断包当完整响应交上去，
+                    # 上层在 XML 第 374 行之类的地方炸 parse 错误。
+                    raise HttpError(
+                        "the answer broke off: %d of %d bytes"
+                        % (total, expected))
                 return b"".join(parts)
             total += len(piece)
             if total > limit:

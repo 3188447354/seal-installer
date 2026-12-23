@@ -138,7 +138,7 @@ class FreshLoginClaimOrderTest(unittest.TestCase):
         claims = []
         effects = list(side_effects)
 
-        def make_gs(server, adv, claim):
+        def make_gs(server, adv, claim, **kw):
             claims.append((server, claim))
             return fake_gs
 

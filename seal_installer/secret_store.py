@@ -27,6 +27,9 @@ from typing import Any, Iterator
 PAIRING_RECORD = "pairing-record"
 APPLE_SESSION = "apple-session"
 ANISETTE_ROUTE = "anisette-route"
+# Apple URL bag 缓存 {urls, saved_at}：端点本身不是秘密，但和
+# 会话同住保险库，省得再开一条明文状态文件路径。
+APPLE_URL_BAG = "apple-url-bag"
 SIGNING_KEY = "signing-key"
 INSTALLER_RECORD = "installer-record"
 PENDING_BOOTSTRAP = "pending-bootstrap"

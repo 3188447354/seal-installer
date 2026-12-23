@@ -234,11 +234,16 @@ class Portal:
                     raise ValueError
                 break
             except Exception:
-                if waits and r.status >= 500:
-                    log("portal: %s: HTTP %d; again in %d s" % (endpoint, r.status, waits[0]))
+                # 读请求响应被截断（200 但 plist 解析不出）与 5xx
+                # 同类退避重试；写请求不盲目重发，只报截断。
+                # 401 是会话失效，不重试。
+                if waits and r.status != 401:
+                    log("portal: %s: HTTP %d unparseable (%d bytes); "
+                        "again in %d s" % (endpoint, r.status, len(text),
+                                           waits[0]))
                     time.sleep(waits.pop(0))
                     continue
-                message = "developer services answered HTTP %d: %s" % (r.status, text[:160].decode("utf-8", "replace"))
+                message = "developer services answer truncated (HTTP %d): %s" % (r.status, text[:160].decode("utf-8", "replace"))
                 if r.status == 401:
                     self.account.ended = True
                     raise SessionEnded(message)

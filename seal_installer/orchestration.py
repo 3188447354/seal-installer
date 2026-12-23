@@ -991,6 +991,21 @@ class VendorCore:
             ctx.accounts = accounts_mod.AccountRegistry(ctx.vault)
         return ctx.accounts
 
+    def _make_grand_slam(self, ctx: Context, gsa: Any, server: str,
+                         adv: Any, claim: str) -> Any:
+        """建 GrandSlam 并接上保险库 URL bag 缓存：拉到完整的
+        就存，后续登录优先用缓存、拉取被截断时用缓存兜底。"""
+        cached = secret_store.vault_get_json(
+            ctx.vault, secret_store.APPLE_URL_BAG)
+
+        def save_bag(urls: dict) -> None:
+            secret_store.vault_set_json(
+                ctx.vault, secret_store.APPLE_URL_BAG,
+                {"urls": urls, "saved_at": int(time.time())})
+
+        return gsa.GrandSlam(server, adv, claim, cached_bag=cached,
+                             on_bag=save_bag)
+
     def close(self, ctx: Context) -> None:
         if ctx.session is not None:
             if ctx.session is not self._shared.get("session"):
@@ -1790,7 +1805,7 @@ class VendorCore:
         for attempt in range(3):
             ctx.check_cancelled("login")
             try:
-                gs = gsa.GrandSlam(server, adv, claim)
+                gs = self._make_grand_slam(ctx, gsa, server, adv, claim)
                 self._inject_anisette_identity(ctx, gs)
                 if not account.token_fresh():
                     gsa.app_token(gs, account)
@@ -1884,7 +1899,7 @@ class VendorCore:
                 if not anisette.fits(adv, claim):
                     continue
                 try:
-                    gs = gsa.GrandSlam(server, adv, claim)
+                    gs = self._make_grand_slam(ctx, gsa, server, adv, claim)
                 except gsa.UrlBagFailed as exc:
                     _log("login: %s" % _redact_text(str(exc)))
                     if not attempts:
@@ -1998,6 +2013,13 @@ class VendorCore:
                        "或稍后再试。")
         elif last is None:
             message = "Apple 登录服务无响应，检查网络后重试。"
+        elif isinstance(last, gsa.UrlBagFailed) or any(
+                mark in str(last) for mark in (
+                    "URL bag", "truncated", "broke off",
+                    "no element found", "not a complete plist")):
+            # 响应被网络截断不是账号密码问题，别让用户去改密码。
+            message = ("网络连接 Apple 时响应被截断（不是账号密码问题），"
+                       "检查 Wi-Fi 后重试。")
         else:
             message = "Apple 登录失败：" + _redact_text(str(last))
         raise StepError("login", message)

@@ -19,6 +19,41 @@ from ..log import line as log
 from . import anisette
 
 URL_BAG = "https://gsa.apple.com/grandslam/GsService2/lookup"
+# 缓存的 URL bag 一天内直接用、不再拉：端点极少变，而真机网络
+# 会把这份 XML 截断在半路（line 374 parse 失败连环登录失败）。
+# 过期先重拉，拉不到仍用旧缓存兜底。
+URL_BAG_CACHE_TTL = 86400
+# 无缓存且拉不到时的最后兜底：只用上面已有的 lookup 常量派生
+# gsService（SRP 登录/取 token 只需要它），其他 key 没有现成
+# 常量就不编造，缺了由 url() 明确报错。
+BUILTIN_URLS = {"gsService": URL_BAG.rsplit("/lookup", 1)[0]}
+
+
+def _clean_urls(urls):
+    """URL bag 里可信的条目：https 且 apple.com 域名，其余丢弃。
+    没有可用的 gsService 就整份不可用（返回 None）。"""
+    if not isinstance(urls, dict):
+        return None
+    clean = {}
+    for key, value in urls.items():
+        if not isinstance(key, str) or not isinstance(value, str):
+            continue
+        parsed = urllib.parse.urlsplit(value)
+        host = (parsed.hostname or "").lower()
+        if parsed.scheme == "https" and (
+                host == "apple.com" or host.endswith(".apple.com")):
+            clean[key] = value
+    return clean if "gsService" in clean else None
+
+
+def _cached_urls(cached_bag):
+    """(urls, saved_at)：接受 {"urls":..., "saved_at":...} 或裸 urls。"""
+    if isinstance(cached_bag, dict) and isinstance(
+            cached_bag.get("urls"), dict):
+        saved = cached_bag.get("saved_at")
+        return _clean_urls(cached_bag["urls"]), \
+            saved if isinstance(saved, (int, float)) else 0
+    return _clean_urls(cached_bag), 0
 
 
 def http_client():
@@ -142,7 +177,7 @@ class UrlBagFailed(RuntimeError):
 
 
 class GrandSlam:
-    def __init__(self, server, adv, claim):
+    def __init__(self, server, adv, claim, cached_bag=None, on_bag=None):
         self.http = http_client()
         a = anisette.Anisette.for_claim(server, adv, claim)
         if a is None:
@@ -151,26 +186,51 @@ class GrandSlam:
         self.anisette_lock = threading.Lock()
         self.info = a.info
         self.recent = None
-        bag = None
-        for delay in (1, 3, None):
+        cached, saved_at = _cached_urls(cached_bag)
+        if cached and time.time() - saved_at < URL_BAG_CACHE_TTL:
+            self.bag = cached
+            self.bag_source = "cache"
+            return
+        urls, last = None, None
+        # 拉取/截断/解析失败一律退避重拉：真机日志里响应被网络
+        # 截断、XML 在 line 374 炸掉，旧代码 parse 失败不重试，
+        # resume 连试三次同错、密码登录也同错。GET 无副作用，
+        # 多拉几次不触发 Apple 限流（那是密码尝试的事）。
+        for delay in (1, 3, 6, None):
             try:
                 r = self.http.get(URL_BAG, headers=self.base_headers(False))
-                text = r.read()
+                text = r.read()   # Content-Length 不符在这里就报错
                 if not r.ok:
                     raise http.HttpError("HTTP %d" % r.status)
                 bag = plistlib.loads(text)
+                urls = _clean_urls(
+                    bag.get("urls") if isinstance(bag, dict) else None)
+                if urls is None:
+                    raise ValueError("Apple's URL bag has no usable urls")
                 break
-            except http.HttpError as e:
+            except Exception as e:
+                last = e
                 if delay is None:
-                    raise UrlBagFailed("gsa.apple.com: %s" % e) from e
+                    break
                 log("gsa: url bag: %s; again in %d s" % (e, delay))
                 time.sleep(delay)
-            except Exception as e:
-                raise UrlBagFailed("Apple's URL bag: %s" % e) from e
-        urls = bag.get("urls") if isinstance(bag, dict) else None
-        if not isinstance(urls, dict):
-            raise UrlBagFailed("Apple's URL bag has no urls")
-        self.bag = urls
+        if urls is not None:
+            self.bag = urls
+            self.bag_source = "fetch"
+            if on_bag is not None:
+                try:
+                    on_bag(urls)
+                except Exception as e:
+                    log("gsa: url bag cache save failed: %s" % e)
+            return
+        if cached:
+            log("gsa: url bag fetch failed (%s); using cached urls" % last)
+            self.bag = cached
+            self.bag_source = "cache"
+            return
+        log("gsa: url bag fetch failed (%s); using builtin gsService" % last)
+        self.bag = dict(BUILTIN_URLS)
+        self.bag_source = "builtin"
 
     def base_headers(self, as_json):
         kind = "application/json" if as_json else "text/x-xml-plist"
@@ -202,6 +262,8 @@ class GrandSlam:
             headers.update(extra)
         data = plistlib.dumps(body, fmt=plistlib.FMT_XML)
         # 429 = Apple 限流：绝不连打重试，立即上抛 Stop 退避。
+        # 响应被网络截断（读不全/解析不出 plist）与传输错误同类：
+        # 退避重发，而不是把半截 XML 当 Apple 的正式回答判死。
         for delay in (2, 5, None):
             try:
                 r = self.http.post(url, headers=headers, body=data)
@@ -212,19 +274,29 @@ class GrandSlam:
                     time.sleep(delay)
                     continue
                 raise RuntimeError(str(e)) from e
-            break
-        if not r.ok:
-            # GrandSlam explains some refusals (401) in a plist with a Status.
+            if not r.ok:
+                # GrandSlam explains some refusals (401) in a plist
+                # with a Status.
+                d = bare_plist(text)
+                if d and isinstance(d.get("Response"), dict) \
+                        and "Status" in d["Response"]:
+                    log("gsa: HTTP %d with a Status" % r.status)
+                    return d["Response"]
+                raise RuntimeError(
+                    "HTTP %d from Apple: %s"
+                    % (r.status, text[:200].decode("utf-8", "replace")))
             d = bare_plist(text)
-            if d and isinstance(d.get("Response"), dict) and "Status" in d["Response"]:
-                log("gsa: HTTP %d with a Status" % r.status)
-                return d["Response"]
-            raise RuntimeError("HTTP %d from Apple: %s" % (r.status, text[:200].decode("utf-8", "replace")))
-        d = bare_plist(text)
-        if d is None:
-            raise RuntimeError("Apple answered with something that is not a plist: %s"
-                               % text[:200].decode("utf-8", "replace"))
-        return d["Response"] if isinstance(d.get("Response"), dict) else d
+            if d is not None:
+                return d["Response"] if isinstance(
+                    d.get("Response"), dict) else d
+            if delay is not None:
+                log("gsa: answer truncated/unparseable (%d bytes); "
+                    "again in %d s" % (len(text), delay))
+                time.sleep(delay)
+                continue
+            raise RuntimeError(
+                "Apple's answer was truncated (not a complete plist): %s"
+                % text[:200].decode("utf-8", "replace"))
 
     def headers(self):
         with self.anisette_lock:
@@ -465,11 +537,24 @@ def _json(resp):
 
 
 def account_ways(gs, spd):
-    try:
-        r = gs.http.get("https://gsa.apple.com/auth", headers=_second_factor_headers(gs, spd, True))
-    except http.HttpError as e:
-        raise Other(str(e)) from e
-    reply = _json(r)
+    # GET /auth 响应被截断时 _json 只会给 {}，会被误读成「没有
+    # 受信任号码/设备」；截断/解析失败退避重拉，仍失败明确报网络。
+    reply, r, last = None, None, None
+    for delay in (1, 3, None):
+        try:
+            r = gs.http.get("https://gsa.apple.com/auth",
+                            headers=_second_factor_headers(gs, spd, True))
+            parsed = json.loads(r.read() or b"null")
+            if not isinstance(parsed, dict):
+                raise ValueError("not a JSON object")
+            reply = parsed
+            break
+        except (http.HttpError, ValueError) as e:
+            last = e
+            if delay is None:
+                raise Other("Apple's answer was truncated: %s" % e) from e
+            log("gsa: /auth: %s; again in %d s" % (e, delay))
+            time.sleep(delay)
     ways = ways_of(reply)
     log("gsa: the account's ways (%d): %d trusted number(s), trusted devices %s, type %s" % (
         r.status, len(ways.numbers), "none" if ways.no_devices else "maybe", reply.get("authenticationType", "?")))
