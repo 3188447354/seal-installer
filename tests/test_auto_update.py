@@ -121,7 +121,8 @@ class AutoUpdateLoopTest(unittest.TestCase):
         for server in self.servers:
             server.stop()
 
-    def _server(self, *, phase="idle", apply_status="updated"):
+    def _server(self, *, phase="idle", apply_status="updated",
+                interval=0.05):
         applied = threading.Event()
         restarted = threading.Event()
         staged = SimpleNamespace(version="9.9.9")
@@ -142,7 +143,7 @@ class AutoUpdateLoopTest(unittest.TestCase):
             log_provider=lambda: [],
             update_stager=stager, update_applier=applier,
             restart_handler=restart,
-            update_initial_delay=0.01, update_interval=0.05,
+            update_initial_delay=0.01, update_interval=interval,
             update_busy_wait=0.02,
         )
         server.bridge._phase = phase
@@ -171,6 +172,66 @@ class AutoUpdateLoopTest(unittest.TestCase):
         self.assertFalse(server._restarting)
         # 失败保留旧版且不堵新任务
         self.assertTrue(server._start_queue([("check", None, None)]))
+
+
+class VersionRowTest(unittest.TestCase):
+    """我的页版本行：快照带当前版本+自动更新真实状态。"""
+
+    def setUp(self):
+        self.servers = []
+
+    def tearDown(self):
+        for server in self.servers:
+            server.stop()
+
+    def _wait_update(self, server, status, timeout=5):
+        deadline = time.time() + timeout
+        snap = {}
+        while time.time() < deadline:
+            snap = server.bridge.snapshot()
+            if (snap.get("installer_update") or {}).get("status") == status:
+                return snap
+            time.sleep(0.02)
+        return snap
+
+    def test_busy_snapshot_reports_waiting_new_version(self):
+        helper = AutoUpdateLoopTest()
+        helper.servers = self.servers
+        server, applied, _restarted = helper._server(phase="running")
+        snap = self._wait_update(server, "waiting")
+        self.assertTrue(snap.get("installer_version"))
+        self.assertEqual(snap["installer_update"],
+                         {"status": "waiting", "version": "9.9.9"})
+        self.assertFalse(applied.is_set())
+
+    def test_apply_failure_snapshot_reports_failed(self):
+        helper = AutoUpdateLoopTest()
+        helper.servers = self.servers
+        server, applied, _restarted = helper._server(
+            apply_status="failed", interval=30)
+        self.assertTrue(applied.wait(5))
+        snap = self._wait_update(server, "failed")
+        self.assertEqual(snap["installer_update"],
+                         {"status": "failed", "version": "9.9.9"})
+
+    def test_no_update_snapshot_idle(self):
+        server = GuideServer(lambda mode, cb, cancelled: {}, "install",
+                             log_provider=lambda: [])
+        self.servers.append(server)
+        snap = server.bridge.snapshot()
+        self.assertTrue(snap["installer_version"])
+        self.assertEqual(snap["installer_update"],
+                         {"status": "idle", "version": ""})
+
+    def test_page_version_row_and_wording(self):
+        page = (Path(__file__).resolve().parent.parent
+                / "seal_installer" / "page.html").read_text(encoding="utf-8")
+        self.assertIn('id="me-installer-version"', page)
+        self.assertIn("安装器版本", page)
+        self.assertIn("有新版 ", page)
+        self.assertIn("等待空闲", page)
+        self.assertIn("自动更新中", page)
+        self.assertIn("state.installer_update", page)
 
 
 class HandoffTest(unittest.TestCase):

@@ -226,6 +226,7 @@ class GuideBridge:
         self.queue_position = self.queue_total = 0
         self.queue_done = self.queue_failed = 0
         self.extra_provider = None  # () -> dict，应用列表/账号状态
+        self.update_provider = None  # () -> dict，自动更新暂存状态
 
     # ---------- 状态 ----------
 
@@ -335,6 +336,22 @@ class GuideBridge:
                 **self._extra(),
             }
 
+    def _update_snapshot(self) -> dict:
+        """自动更新真实状态：idle/waiting/applying/failed + 新版本号。"""
+        state = {}
+        if self.update_provider is not None:
+            try:
+                state = self.update_provider() or {}
+            except Exception:
+                state = {}
+        status = state.get("status")
+        if status not in ("waiting", "applying", "failed"):
+            return {"status": "idle", "version": ""}
+        version = str(state.get("version") or "")
+        if not re.fullmatch(r"\d+(?:\.\d+){1,3}", version):
+            version = ""
+        return {"status": status, "version": version}
+
     def _extra(self) -> dict:
         default_device = {
             "paired": False, "udid": "", "name": "", "ios_version": "",
@@ -349,6 +366,7 @@ class GuideBridge:
                 "ui_tab": "installed",
                 "ui_view": "apps",
                 "installer_version": _disk_version(),
+                "installer_update": self._update_snapshot(),
                 "remember_passphrase": False,
                 "reconcile": {"status": "idle", "at": 0, "message": ""},
                 "portal_apps": {},
@@ -371,6 +389,8 @@ class GuideBridge:
             # 实时刷新：页面盯版本号，更新完成自动刷到新版
             "installer_version": str(extra.get("installer_version") or "")
             or _disk_version(),
+            # 我的页版本行：有新版显示暂存/等待/更新中真实状态
+            "installer_update": self._update_snapshot(),
             "remember_passphrase": extra.get("remember_passphrase") is True,
             "reconcile": extra.get("reconcile") or
             {"status": "idle", "at": 0, "message": ""},
@@ -719,6 +739,10 @@ class GuideServer:
         # 更新门控：换入+重启与新任务启动互斥；重启决定后不再接新任务。
         self._update_gate = threading.Lock()
         self._restarting = False
+        # 我的页版本行状态：暂存好等空闲/正在换入/失败待重试
+        self._update_state = {"status": "idle", "version": ""}
+        self._update_state_lock = threading.Lock()
+        self.bridge.update_provider = self._update_state_snapshot
         self._active_posts = 0
         self._active_posts_lock = threading.Lock()
 
@@ -764,6 +788,14 @@ class GuideServer:
             self._update_thread.start()
         return self
 
+    def _set_update_state(self, status: str, version: str = "") -> None:
+        with self._update_state_lock:
+            self._update_state = {"status": status, "version": version}
+
+    def _update_state_snapshot(self) -> dict:
+        with self._update_state_lock:
+            return dict(self._update_state)
+
     def _idle_for_update(self) -> bool:
         """空闲才换入重启：签名/续签/配对/登录进行中、上传等
         POST 处理中都不打断，等空闲再更新。"""
@@ -787,22 +819,33 @@ class GuideServer:
                         result = self.update_stager()
                         if getattr(result, "status", "") == "staged":
                             staged = result.staged
+                            self._set_update_state(
+                                "waiting", staged.version)
+                        elif getattr(result, "status", "") == "failed":
+                            # 有新版但下载/校验失败，下个周期重试
+                            self._set_update_state("failed")
+                        else:  # current / unavailable：无新版或查不到
+                            self._set_update_state("idle")
                     elif self.bridge._phase != "running":
                         self.update_checker()
                 except Exception:
                     staged = None
+                    self._set_update_state("idle")
                 if staged is None:
                     if self._shutdown.wait(self._update_interval):
                         return
                     continue
             if not self._idle_for_update():
+                self._set_update_state("waiting", staged.version)
                 if self._shutdown.wait(self._update_busy_wait):
                     return
                 continue
             with self._update_gate:
                 if not self._idle_for_update():
+                    self._set_update_state("waiting", staged.version)
                     continue
                 self._restarting = True
+                self._set_update_state("applying", staged.version)
                 try:
                     result = self.update_applier(staged)
                 except Exception:
@@ -810,6 +853,7 @@ class GuideServer:
                 if getattr(result, "status", "") != "updated":
                     # 换入失败已回滚旧版：清暂存，下个周期重新下载。
                     self._restarting = False
+                    self._set_update_state("failed", staged.version)
                     try:
                         from .selfupdate import discard_staged
 
@@ -831,6 +875,8 @@ class GuideServer:
                         self.restart_handler(self)
                     except Exception:
                         pass
+                # 文件已是新版：版本行回到只显示当前版本
+                self._set_update_state("idle")
                 self._restarting = False
                 return
 

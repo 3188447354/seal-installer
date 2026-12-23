@@ -406,6 +406,8 @@
     color:var(--muted); font-size:16px; font-weight:500;
     max-width:55%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
   }
+  /* 版本行：新版状态一句话完整显示，不截断 */
+  .group-row .val.version-val { max-width:72%; font-size:15px; }
   .group-row.clickable { cursor:pointer; }
   .group-row.clickable:active { background:var(--press); }
   .switch { width:51px; height:31px; border-radius:999px; flex:none;
@@ -2050,6 +2052,10 @@
       <div class="group-row clickable" id="log-row"><span class="ic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3h7l4 4v14H7Z"/><path d="M14 3v4h4M10 12h5M10 16h5"/></svg></span><span class="grow">诊断日志</span><span class="val log-toggle" id="log-toggle"><svg class="chev-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8.25 4.5 7.5 7.5-7.5 7.5"/></svg></span></div>
     </div>
     <p class="group-note">开启后下次运行 seal 不用再输口令。口令存在本机 a-Shell 容器里，同一容器里的其他脚本也能读到；关掉立即清除。</p>
+    <div class="group-label">关于</div>
+    <div class="group">
+      <div class="group-row"><span class="ic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 3v4h-4"/></svg></span><span class="grow">安装器版本</span><span class="val version-val" id="me-installer-version">—</span></div>
+    </div>
     <button class="action danger" id="quit-button" type="button">退出安装器</button>
   </section>
 
@@ -4957,6 +4963,22 @@ function renderReconcile(state) {
 function renderMe(state) {
   const account = accountOf(state);
   setText($("me-paired"), account.paired ? "已配对" : "未配对");
+  /* 版本行：无新版只显示当前版本；有新版显示自动更新真实状态 */
+  const cur = state.installer_version || "";
+  const upd = state.installer_update || {};
+  let versionText = cur ? "v" + cur : "—";
+  if (upd.version && upd.version !== cur) {
+    if (upd.status === "waiting") {
+      versionText = "有新版 " + upd.version + "，等待空闲";
+    } else if (upd.status === "applying") {
+      versionText = "有新版 " + upd.version + "，自动更新中";
+    } else if (upd.status === "failed") {
+      versionText = "有新版 " + upd.version + "，更新失败，将重试";
+    }
+  } else if (upd.status === "failed") {
+    versionText = "有新版，更新失败，将重试";
+  }
+  setText($("me-installer-version"), versionText);
   const sw = $("remember-switch");
   const on = state.remember_passphrase === true;
   if (sw.classList.contains("on") !== on) {
