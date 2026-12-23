@@ -226,10 +226,13 @@ class AccountSnapshotTest(unittest.TestCase):
             self.assertEqual(item["cert_name"], "Cert A")
 
     def test_capture_account_meta_from_portal(self):
-        _key, cert_der = make_cert()
+        key, cert_der = make_cert()
         vault = FakeVault()
         registry = AccountRegistry(vault)
         registry.upsert("a@example.com", cert_serial="1234")
+        from seal_installer.vendor.baristore import crypto
+
+        vault.set(key_entry("a@example.com"), crypto.rsa_to_der(key))
         config = InstallerConfig(state_dir=Path("/tmp"), offline_doctor=True)
         ctx = Context(config=config, callbacks=Callbacks(), vault=vault)
         ctx.email = "a@example.com"
@@ -269,7 +272,7 @@ class AccountSnapshotTest(unittest.TestCase):
 
     def test_cert_expires_from_local_cert_old_data(self):
         # 旧数据：登记没记到期，本机证书本体在保险库 → 直接显示
-        _key, cert_der = make_cert()
+        key, cert_der = make_cert()
         vault = FakeVault()
         registry = AccountRegistry(vault)
         registry.upsert("a@example.com", team_id=TEAM)
@@ -632,7 +635,7 @@ class PortalMemoryTest(unittest.TestCase):
         from seal_installer.vendor.baristore.apple import portal as portal_mod
 
         calls = {"add_memory": 0, "profile": 0, "add_id": []}
-        _key, cert_der = make_cert()
+        key, cert_der = make_cert()
 
         class FakePortal:
             def __init__(self, gs, account):
@@ -691,7 +694,7 @@ class PortalMemoryTest(unittest.TestCase):
         core._select_team = lambda c, p: SimpleNamespace(
             id=TEAM, name="Team", free=True)
         core._certificate = lambda c, p, t: SimpleNamespace(
-            serial="1234", der=cert_der, key=None, machine_id="")
+            serial="1234", der=cert_der, key=key, machine_id="")
         core._capture_anisette_identity = lambda c, gs: None
         core._save_session = lambda c: None
         original = portal_mod.Portal

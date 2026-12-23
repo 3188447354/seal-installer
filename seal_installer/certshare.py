@@ -91,7 +91,17 @@ def export_p12(vault: Any, email: str, password: str) -> bytes:
         key = crypto.rsa_from_der(bytes(raw_key))
     except Exception as exc:
         raise CertShareError("本机签名私钥不可读，无法导出。") from exc
-    _check_pair(bytes(cert_der), key)
+    serial, _name, _expires = _check_pair(bytes(cert_der), key)
+    # 登记里正在使用的序列号与本机存的本体不一致时不导：
+    # 导出去的是另一张，Seal 导入后私钥已保存却不是使用中
+    # 那张。先签名/续签一次让整套落库对齐，再导出。
+    account = accounts_mod.AccountRegistry(vault).get(email) or {}
+    recorded = str(account.get("cert_serial") or "").strip() \
+        .upper().lstrip("0")
+    if recorded and recorded != serial.upper().lstrip("0"):
+        raise CertShareError(
+            "本机存的证书与正在使用的证书不一致，已取消导出："
+            "先用这个账号签名或续签一次，再回来导出。")
     return p12_mod.pkcs12(bytes(cert_der), key, password, "Seal")
 
 
@@ -128,6 +138,15 @@ def adopt_imported(vault: Any, email: str, cert_der: bytes, key: Any,
     from .vendor.baristore import crypto
 
     email = accounts_mod.normalize_email(email)
+    # 落库前再验一遍：私钥配对 + 声称序列号与本体一致，
+    # 任一对不上不写，原证书/私钥原样保留。
+    real_serial, real_name, real_expires = _check_pair(
+        bytes(cert_der), key)
+    if str(serial or "").strip().upper().lstrip("0") \
+            != real_serial.upper().lstrip("0"):
+        raise CertShareError(
+            "p12 证书序列号与证书本体不一致，已取消导入。")
+    serial, name, expires = real_serial, real_name, real_expires
     vault.set(accounts_mod.key_entry(email), crypto.rsa_to_der(key))
     vault.set(accounts_mod.cert_entry(email), bytes(cert_der))
     registry = accounts_mod.AccountRegistry(vault)

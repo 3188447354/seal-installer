@@ -69,6 +69,24 @@ CERT_POLL_WAITS = (0, 2, 4)
 INSTALL_RECONCILE_WAITS = (0, 2, 4)
 
 
+def _norm_serial(serial: Any) -> str:
+    """序列号归一：大写、剥前导零（门户/登记/本体口径对齐）。"""
+    return str(serial or "").strip().upper().lstrip("0") or (
+        "0" if str(serial or "").strip() else "")
+
+
+def _der_serial(cert_der: bytes) -> str:
+    """证书本体 → 序列号。序列号只认本体，登记表/门户条目的
+    serialNumber 只是参考——两者脱节时以本体为准，否则写进
+    Seal/导出的就是另一张证书。解析不到返回空。"""
+    try:
+        from .certshare import serial_from_der
+
+        return serial_from_der(bytes(cert_der))
+    except Exception:
+        return ""
+
+
 def _is_other_team_suffix(identifier: str, team_id: str) -> bool:
     """末段像别的 TeamID（10 位大写字母数字）且不是当前 Team。"""
     tail = str(identifier or "").rsplit(".", 1)[-1]
@@ -1546,8 +1564,9 @@ class VendorCore:
         """登录时顺带记录证书名/到期与 App ID 已用数（页面账号状态）。
 
         本地只有私钥没有证书本体，证书名/到期只能在门户看到证书时
-        记录：按登记的 cert_serial 或本机私钥公钥匹配门户证书列表。
-        全部 best-effort，失败不影响登录。
+        记录：只按本机私钥公钥配对匹配门户证书列表（登记序列号
+        可能是另一张的旧值，不单独命中）。全部 best-effort，
+        失败不影响登录。
         """
         registry = self._registry(ctx)
         email = accounts_mod.normalize_email(ctx.email or ctx.target_email)
@@ -1575,49 +1594,50 @@ class VendorCore:
         except Exception:
             pass
         try:
-            account = registry.get(email) or {}
-            serial = str(account.get("cert_serial") or "")
-            modulus = None
-            raw_key = ctx.vault.get(accounts_mod.key_entry(email))
-            if raw_key:
-                from .vendor.baristore import crypto
-
-                modulus = crypto.rsa_public_pkcs1(
-                    crypto.rsa_from_der(raw_key)
-                )
-            from .vendor.baristore import der
+            # 只认本机私钥配对的那张（当前账号私钥优先）：登记表
+            # cert_serial 可能是另一张的旧值，按序列号单独命中会
+            # 把没私钥的证书本体写进保险库，之后导出/写入的就
+            # 不是正在使用的证书。没配对私钥就不写、不记序列号。
+            from .vendor.baristore import crypto, der
             from .vendor.baristore.apple import portal as portal_mod
 
-            for entry in portal.certificates(team.id):
-                content = entry.get("certContent")
-                if not isinstance(content, bytes):
-                    continue
-                entry_serial = str(
-                    entry.get("serialNumber") or entry.get("serialNum") or ""
-                )
-                matched = bool(serial) and entry_serial == serial
-                if not matched and modulus is not None:
+            entries = portal.certificates(team.id)
+            for source, raw, key in self._candidate_signing_keys(ctx):
+                modulus = crypto.rsa_public_pkcs1(key)
+                hit = None
+                for entry in entries:
+                    content = entry.get("certContent")
+                    if not isinstance(content, bytes):
+                        continue
                     try:
-                        matched = portal_mod.spki_matches(
-                            der.cert_info(content).spki, modulus
-                        )
+                        info = der.cert_info(content)
                     except Exception:
-                        matched = False
-                if not matched:
+                        continue
+                    if info.not_after and info.not_after < time.time():
+                        continue
+                    if portal_mod.spki_matches(info.spki, modulus):
+                        hit = (entry, content)
+                        break
+                if hit is None:
                     continue
-                # 证书本体存保险库：之后页面本地解析到期，不靠登记
-                try:
-                    ctx.vault.set(accounts_mod.cert_entry(email), content)
-                except Exception:
-                    pass
+                entry, content = hit
+                if source != accounts_mod.key_entry(email):
+                    self._adopt_signing_key(ctx, source, raw, content)
+                else:
+                    try:
+                        ctx.vault.set(
+                            accounts_mod.cert_entry(email), content)
+                    except Exception:
+                        pass
                 name, expires = self._cert_name_expires(content)
                 meta["cert_name"] = name or str(
                     entry.get("machineName") or entry.get("name") or ""
                 )
                 if expires:
                     meta["cert_expires"] = expires
-                if entry_serial:
-                    meta["cert_serial"] = entry_serial
+                serial = _der_serial(content)
+                if serial:
+                    meta["cert_serial"] = serial
                 break
         except Exception as exc:
             _log("login: capture cert meta failed: %s" % _redact_text(str(exc)))
@@ -2157,10 +2177,9 @@ class VendorCore:
         except Exception:
             return {}
 
-    def _local_certificate(self, ctx: Context) -> Any | None:
-        """本机保险库里的证书+私钥：未过期且配对就直接用，
-        不查门户证书列表。证书被撤销时描述文件校验会发现，
-        调用方再走门户列表兜底。"""
+    def _paired_local_cert(self, ctx: Context) -> Any | None:
+        """保险库证书本体+当前账号私钥：未过期且公钥配对才算
+        正在使用的证书。序列号从本体解析，不取登记表旧值。"""
         from .vendor.baristore import crypto, der
         from .vendor.baristore.apple import portal as portal_mod
 
@@ -2184,14 +2203,94 @@ class VendorCore:
         if not portal_mod.spki_matches(
                 info.spki, crypto.rsa_public_pkcs1(key)):
             return None
-        serial = str(self._account_meta(ctx).get("cert_serial") or "")
+        serial = _der_serial(bytes(cert_der))
+        if not serial:
+            return None
+        return portal_mod.DevCert(bytes(cert_der), key, serial, "")
+
+    def _persist_certificate(self, ctx: Context, cert: Any) -> None:
+        """把正在使用的证书整套落保险库：私钥+本体+登记序列号/
+        名/到期全部取自同一张本体，导出 p12 与页面显示才不会
+        是另一张。落库前先核对配对与序列号，不一致不写。"""
+        self._verify_signing_certificate(ctx, cert)
+        from .vendor.baristore import crypto
+
+        email = accounts_mod.normalize_email(ctx.email or ctx.target_email)
+        if not email:
+            return
+        try:
+            ctx.vault.set(
+                accounts_mod.key_entry(email),
+                crypto.rsa_to_der(cert.key))
+            ctx.vault.set(accounts_mod.cert_entry(email), bytes(cert.der))
+        except Exception:
+            pass
+        cert_name, cert_expires = self._cert_name_expires(cert.der)
+        try:
+            self._registry(ctx).update_meta(
+                email,
+                cert_serial=_der_serial(cert.der),
+                cert_name=cert_name,
+                cert_expires=cert_expires,
+            )
+        except Exception:
+            pass
+
+    def _verify_signing_certificate(
+            self, ctx: Context, cert: Any = None) -> None:
+        """签名前核对：证书本体序列号 == 声称序列号，且私钥与
+        本体公钥配对。任一不一致停签，不把错证书签进应用。"""
+        from .vendor.baristore import crypto, der
+        from .vendor.baristore.apple import portal as portal_mod
+
+        cert = cert if cert is not None else getattr(ctx, "cert", None)
+        if cert is None or not getattr(cert, "der", None) \
+                or getattr(cert, "key", None) is None:
+            raise StepError(
+                "sign", "没有可用的签名证书，已停止签名。",
+                retryable=False)
+        serial = _der_serial(bytes(cert.der))
+        claimed = _norm_serial(getattr(cert, "serial", ""))
+        if not serial or (claimed and claimed != _norm_serial(serial)):
+            raise StepError(
+                "sign",
+                "签名证书序列号与证书本体不一致，已停止签名："
+                "请重新登录或导入正在使用的证书 p12 后重试。",
+                retryable=False)
+        cert.serial = serial
+        try:
+            info = der.cert_info(bytes(cert.der))
+            matched = portal_mod.spki_matches(
+                info.spki, crypto.rsa_public_pkcs1(cert.key))
+        except Exception:
+            matched = False
+        if not matched:
+            raise StepError(
+                "sign",
+                "本机私钥与签名证书对不上，已停止签名："
+                "请导入正在使用的证书 p12 后重试。",
+                retryable=False)
+        if info.not_after and info.not_after < time.time():
+            raise StepError(
+                "sign", "签名证书已过期，已停止签名。", retryable=False)
+
+    def _local_certificate(self, ctx: Context) -> Any | None:
+        """本机保险库里的证书+私钥：未过期且配对就直接用，
+        不查门户证书列表。证书被撤销时描述文件校验会发现，
+        调用方再走门户列表兜底。登记序列号与本体不一致时
+        以本体为准并自愈登记，不因此误判没证书去新建一张。"""
+        cert = self._paired_local_cert(ctx)
+        if cert is None:
+            return None
         if ctx.mode == "refresh":
             saved = str(
                 (ctx.record.get("cert_serial") if ctx.is_seal else "")
                 or ctx.app_record.get("cert_serial") or "")
-            if saved and serial and saved.lower() != serial.lower():
+            if saved and _norm_serial(saved) != _norm_serial(cert.serial):
                 return None
-        cert = portal_mod.DevCert(bytes(cert_der), key, serial, "")
+        if _norm_serial(self._account_meta(ctx).get("cert_serial")) \
+                != _norm_serial(cert.serial):
+            self._persist_certificate(ctx, cert)
         return cert
 
     def _saved_team(self, ctx: Context) -> Any | None:
@@ -2288,23 +2387,15 @@ class VendorCore:
             cert_local = self._local_certificate(ctx)
             ctx.cert = cert_local or self._certificate(ctx, portal, team_id)
             ctx.check_cancelled("portal")
-            try:
-                if ctx.vault.get(
-                        accounts_mod.cert_entry(ctx.email)) != ctx.cert.der:
-                    ctx.vault.set(
-                        accounts_mod.cert_entry(ctx.email), ctx.cert.der)
-            except Exception:
-                pass
-            cert_name, cert_expires = self._cert_name_expires(ctx.cert.der)
+            # 整套落库（私钥+本体+登记序列号同源）：之后导出 p12
+            # 就是这次正在签名的这张，不会导出另一张。
+            self._persist_certificate(ctx, ctx.cert)
             self._registry(ctx).update_meta(
                 ctx.email,
                 team_id=team_id,
                 team_name=str(getattr(ctx.team, "name", "") or ""),
                 team_free=bool(getattr(ctx.team, "free", True)),
                 device_udid=ctx.udid,
-                cert_serial=str(getattr(ctx.cert, "serial", "") or ""),
-                cert_name=cert_name,
-                cert_expires=cert_expires,
             )
 
             # 换账号签名：登记身份带别的 Team 后缀，当前账号注册
@@ -2445,7 +2536,11 @@ class VendorCore:
                 # 本机证书已被撤销、或设备不在描述文件里：补齐
                 # 状态后重取一次，不直接失败。
                 if cert_local is not None and "证书" in exc.message:
-                    ctx.cert = self._certificate(ctx, portal, team_id)
+                    # 本机证书已被描述文件证伪（撤销等）才允许换证；
+                    # 换到的新证整套落库，登记/导出跟着换，不留旧证。
+                    ctx.cert = self._certificate(
+                        ctx, portal, team_id, _force_new=True)
+                    self._persist_certificate(ctx, ctx.cert)
                     profile, info = fetch_profile()
                 elif "这台设备" in exc.message:
                     portal.ensure_device(
@@ -2746,48 +2841,52 @@ class VendorCore:
         return key
 
     def _certificate(self, ctx: Context, portal: Any, team_id: str,
-                     _retried: bool = False) -> Any:
+                     _retried: bool = False,
+                     _force_new: bool = False) -> Any:
         """复用本机私钥对应的现有证书；没有才新建。
 
-        顺序：门户列表 × 本机全部私钥（当前/旧版/其他账号条目）
-        配对复用 → 发 CSR → 7460 时先重查列表（上次 CSR 可能已
-        签发只是列表没刷新/pending）再配对 → 清掉已过期证书后
-        重试一次 → 仍满额才问用户撤销哪张或去导入 p12。绝不
-        一撞 7460 就取消，也不无限递归问撤销。"""
+        顺序：本机全部私钥（当前账号优先）× 门户列表配对复用 →
+        本机已配对证书（列表没刷出来也不新建顶掉正在使用的）→
+        发 CSR → 7460 时先重查列表再配对 → 清掉已过期证书后
+        重试一次 → 仍满额才问用户撤销哪张或去导入 p12。
+        _force_new 只在描述文件已证伪本机证书（撤销等）时用。
+        绝不一撞 7460 就取消，也不无限递归问撤销。"""
         from .vendor.baristore import crypto, der
         from .vendor.baristore.apple import portal as portal_mod
 
         candidates = self._candidate_signing_keys(ctx)
 
         def find_existing(entries: list) -> Any | None:
-            for entry in entries:
-                content = entry.get("certContent")
-                if not isinstance(content, bytes):
-                    continue
-                try:
-                    info = der.cert_info(content)
-                except ValueError:
-                    continue
-                if info.not_after and info.not_after < time.time():
-                    continue
-                for source, raw, key in candidates:
-                    if portal_mod.spki_matches(
-                            info.spki, crypto.rsa_public_pkcs1(key)):
-                        email = accounts_mod.normalize_email(
-                            ctx.email or ctx.target_email)
-                        try:
-                            ctx.vault.set(
-                                accounts_mod.cert_entry(email), content)
-                        except Exception:
-                            pass
-                        if source != accounts_mod.key_entry(email):
-                            self._adopt_signing_key(
-                                ctx, source, raw, content)
-                            ctx.event(
-                                "portal", "info",
-                                "已复用本机已有的签名证书，不用新建")
-                        return portal_mod.DevCert.listed(
-                            entry, content, key)
+            # 私钥优先序外层：当前账号私钥配对的那张就是正在
+            # 使用的，门户列表顺序不能让别的账号/旧条目的证书
+            # 抢先被选中。序列号从本体解析，不取条目登记值。
+            email = accounts_mod.normalize_email(
+                ctx.email or ctx.target_email)
+            for source, raw, key in candidates:
+                modulus = crypto.rsa_public_pkcs1(key)
+                for entry in entries:
+                    content = entry.get("certContent")
+                    if not isinstance(content, bytes):
+                        continue
+                    try:
+                        info = der.cert_info(content)
+                    except ValueError:
+                        continue
+                    if info.not_after and info.not_after < time.time():
+                        continue
+                    if not portal_mod.spki_matches(info.spki, modulus):
+                        continue
+                    cert = portal_mod.DevCert(
+                        content, key, _der_serial(content),
+                        str(entry.get("machineId") or ""))
+                    if source != accounts_mod.key_entry(email):
+                        self._adopt_signing_key(
+                            ctx, source, raw, content)
+                        ctx.event(
+                            "portal", "info",
+                            "已复用本机已有的签名证书，不用新建")
+                    self._persist_certificate(ctx, cert)
+                    return cert
             return None
 
         try:
@@ -2799,6 +2898,14 @@ class VendorCore:
         cert = find_existing(entries)
         if cert is not None:
             return cert
+        if not _force_new:
+            # 本机已有配对证书但门户列表里没它（列表滞后/别的
+            # Team）：用正在使用的这张让描述文件裁决，不发 CSR
+            # 新建一张顶掉。描述文件证伪后调用方 _force_new 重来。
+            local = self._paired_local_cert(ctx)
+            if local is not None:
+                self._persist_certificate(ctx, local)
+                return local
 
         key = self._signing_key(ctx)
         # _signing_key 可能刚认领/生成，候选表同步刷新供 7460 重查
@@ -2859,10 +2966,12 @@ class VendorCore:
                     ctx.event("portal", "info",
                               "已清掉过期的签名证书，重新准备")
                     return self._certificate(
-                        ctx, portal, team_id, _retried=True)
+                        ctx, portal, team_id, _retried=True,
+                        _force_new=_force_new)
                 self._ask_revoke_certificate(ctx, portal, team_id, entries)
                 return self._certificate(
-                    ctx, portal, team_id, _retried=True)
+                    ctx, portal, team_id, _retried=True,
+                    _force_new=_force_new)
             raise StepError(
                 "portal",
                 "Apple 说这个账号已有签名证书、名额已满，本机没有"
@@ -2870,10 +2979,8 @@ class VendorCore:
                 "导出的 p12，或撤销一张旧证书后重试。",
                 retryable=False,
             ) from exc
-        request = submitted.get("certRequest") if isinstance(submitted, dict) else {}
-        request_id = ""
-        if isinstance(request, dict) and isinstance(request.get("certRequestId"), str):
-            request_id = request["certRequestId"]
+        # 只认私钥配对：requestId 对上但公钥对不上的证书不是
+        # 这把钥匙的，拿它签名/写入就是错证书，宁可等列表刷新。
         for wait in CERT_POLL_WAITS:
             if wait:
                 time.sleep(wait)
@@ -2882,16 +2989,16 @@ class VendorCore:
                 if not isinstance(content, bytes):
                     continue
                 try:
-                    matches = portal_mod.spki_matches(
-                        der.cert_info(content).spki, modulus
-                    )
+                    info = der.cert_info(content)
+                    matches = portal_mod.spki_matches(info.spki, modulus)
                 except ValueError:
                     matches = False
-                if (request_id
-                        and entry.get("certificateId") == request_id) \
-                        or matches:
-                    cert = portal_mod.DevCert.listed(entry, content, key)
-                    cert.machine_id = cert.machine_id or machine_id
+                if matches and not (
+                        info.not_after and info.not_after < time.time()):
+                    cert = portal_mod.DevCert(
+                        content, key, _der_serial(content),
+                        str(entry.get("machineId") or "") or machine_id)
+                    self._persist_certificate(ctx, cert)
                     return cert
         raise StepError(
             "portal", "Apple 已签发证书但列表里还没出现，过一分钟重试。"
@@ -3094,6 +3201,10 @@ class VendorCore:
         if ctx.package is None or (
                 ctx.is_official_seal and ctx.release is None):
             raise StepError("sign", "没有已校验的安装包。", retryable=False)
+        # 本体序列号+私钥配对核对一致才签；顺带整套落库，
+        # 导出 p12 与这次签名用的是同一张。
+        self._verify_signing_certificate(ctx)
+        self._persist_certificate(ctx, ctx.cert)
         if ctx.mode == "refresh":
             previous = ctx.app_record.get("expires") or (
                 ctx.record.get("expires") if ctx.is_seal else 0)

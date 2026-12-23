@@ -170,7 +170,7 @@ class PortalCapabilityTest(unittest.TestCase):
     def _run(self, tmp, *, fail_caps=(), grant=True):
         from seal_installer.vendor.baristore.apple import portal as portal_mod
 
-        _key, cert_der = make_cert()
+        key, cert_der = make_cert()
         calls = {"caps": [], "profile": 0}
         granted = set()
 
@@ -251,7 +251,7 @@ class PortalCapabilityTest(unittest.TestCase):
         core._select_team = lambda c, p: SimpleNamespace(
             id=TEAM, name="Team", free=True)
         core._certificate = lambda c, p, t: SimpleNamespace(
-            serial="1234", der=cert_der, key=None, machine_id="")
+            serial="1234", der=cert_der, key=key, machine_id="")
         core._capture_anisette_identity = lambda c, gs: None
         core._save_session = lambda c: None
         original = portal_mod.Portal

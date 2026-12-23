@@ -528,6 +528,20 @@ def validate_profile(
     certs = plist.get("DeveloperCertificates")
     if not isinstance(certs, list) or cert_der not in certs:
         raise PackageError("描述文件没有包含当前签名证书，已停止")
+    # 声称的序列号必须与证书本体一致：登记/门户条目的旧序列号
+    # 不能冒充正在使用的证书（本体解析不到时只认本体在 profile
+    # 里这一条，不拿假序列号放行或误杀）。
+    if cert_serial:
+        try:
+            from .certshare import serial_from_der
+
+            real_serial = serial_from_der(bytes(cert_der))
+        except Exception:
+            real_serial = ""
+        if real_serial and real_serial.upper().lstrip("0") != \
+                str(cert_serial).strip().upper().lstrip("0"):
+            raise PackageError(
+                "签名证书序列号与证书本体不一致，已停止")
     devices = plist.get("ProvisionedDevices")
     if isinstance(devices, list) and devices:
         normalized = {str(d).replace("-", "").lower() for d in devices}
@@ -751,6 +765,20 @@ def sign_ipa(
         plan_bundles[info.dir] = bundle_mod.Signing(ids[info.dir], profile, entitlements)
 
     leaf = der.cert_info(cert_der)
+    # 私钥必须与证书本体配对：对不上签出来的包装不上/打不开，
+    # 也说明写入的不是正在使用的那张，直接停。
+    from .vendor.baristore import crypto
+    from .vendor.baristore.apple import portal as portal_mod
+
+    try:
+        paired = portal_mod.spki_matches(
+            leaf.spki, crypto.rsa_public_pkcs1(cert_key))
+    except Exception:
+        paired = False
+    if not paired:
+        raise PackageError(
+            "本机私钥与签名证书对不上，已停止签名："
+            "请导入正在使用的证书 p12 后重试。")
     common_name = der.name_value(leaf.subject, "2.5.4.3") or ""
     identity = codesign.Identity(
         cert_der, certificate_chain(cert_der), cert_key, team_id, common_name
