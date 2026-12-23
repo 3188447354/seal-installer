@@ -261,8 +261,7 @@ class GuideBridge:
             self._started_at = time.monotonic()
             return True
 
-    def finish(self, result: Any, summary: str = "",
-               bootstrap_from: Any = None) -> None:
+    def finish(self, result: Any, summary: str = "") -> None:
         with self._lock:
             self._phase = "done"
             self._outcome_seq += 1
@@ -272,11 +271,6 @@ class GuideBridge:
             self._pairing = None
             self._question = None
             self._result = _result_snapshot(result)
-            if bootstrap_from is not None and \
-                    not self._result.get("bootstrap_status"):
-                # 一键续签全部：Seal 不是最后一个时，交接按钮
-                # 不能被最后一个应用的结果盖掉。
-                self._result.update(_bootstrap_snapshot(bootstrap_from))
             if summary:
                 self._result["summary"] = redact_text(summary)
 
@@ -358,7 +352,6 @@ class GuideBridge:
                 "remember_passphrase": False,
                 "reconcile": {"status": "idle", "at": 0, "message": ""},
                 "portal_apps": {},
-                "bootstrap_pending": None,
             }
         try:
             extra = self.extra_provider() or {}
@@ -384,10 +377,6 @@ class GuideBridge:
             # App 签名页服务器记录：必须透传，漏掉页面永远只有本地登记
             "portal_apps": extra.get("portal_apps")
             if isinstance(extra.get("portal_apps"), dict) else {},
-            # 待交接一次性链接：关掉完成抽屉后，已安装 Seal
-            # 操作页还能点开完成交接（过期后端不下发）。
-            "bootstrap_pending": extra.get("bootstrap_pending")
-            if isinstance(extra.get("bootstrap_pending"), dict) else None,
         }
 
     # ---------- 编排回调 ----------
@@ -561,42 +550,6 @@ class GuideBridge:
         return True
 
 
-_BOOTSTRAP_URL_RE = re.compile(
-    r"^seal://bootstrap\?package=[A-Za-z0-9-]{1,64}"
-    r"&key=[A-Za-z0-9_-]{16,128}$"
-)
-
-
-def _bootstrap_snapshot(result: Any) -> dict:
-    """交接结果给页面按钮：状态/一次性链接/失败原因/过期。
-
-    链接带一次性密钥，只进本机会话快照供按钮点开，格式
-    严格校验后才下发；不进日志、不进脱敏文本。failed 时
-    不给链接，页面明说交接没完成。"""
-    if isinstance(result, dict):
-        get = result.get
-    else:
-        get = lambda name, default=None: getattr(result, name, default)
-    status = str(get("bootstrap_status") or "")
-    if status not in ("ready", "opened", "failed"):
-        status = ""
-    url = str(get("bootstrap_url") or "")
-    if status != "ready" or not _BOOTSTRAP_URL_RE.match(url):
-        url = ""
-        if status == "ready":
-            # 说 ready 却没合法链接 = 没法交接，如实降级失败。
-            status = "failed"
-    expires = get("bootstrap_expires_at") or 0
-    return {
-        "bootstrap_status": status,
-        "bootstrap_url": url,
-        "bootstrap_error": redact_text(get("bootstrap_error") or "")
-        if status == "failed" else "",
-        "bootstrap_expires_at": int(expires)
-        if isinstance(expires, (int, float)) else 0,
-    }
-
-
 def _result_snapshot(result: Any) -> dict:
     """结果只暴露版本/到期/模式，不带 main_id（内含 Team ID）。"""
     if isinstance(result, dict):
@@ -617,7 +570,6 @@ def _result_snapshot(result: Any) -> dict:
         "version": redact_text(data.get("version") or ""),
         "expires": int(expires) if isinstance(expires, (int, float)) else 0,
         "profile_only": bool(data.get("profile_only")),
-        **_bootstrap_snapshot(result),
     }
 
 
@@ -1044,7 +996,6 @@ class GuideServer:
             failures: list[str] = []
             successes = 0
             last_result = None
-            bootstrap_result = None
             for position, (job_mode, job_app, job_options) in enumerate(jobs, 1):
                 if cancelled.is_set():
                     break
@@ -1106,8 +1057,6 @@ class GuideServer:
                     self.bridge.queue_failed = len(failures)
                     continue
                 last_result = result
-                if getattr(result, "bootstrap_status", ""):
-                    bootstrap_result = result
                 successes += 1
                 self.bridge.queue_done = successes
                 if self.app_service is not None and job_app is not None:
@@ -1145,15 +1094,7 @@ class GuideServer:
                 summary = ""
                 if len(jobs) > 1:
                     summary = f"{len(jobs)} 个应用已全部续签成功。"
-                    if bootstrap_result is not None and getattr(
-                            bootstrap_result, "bootstrap_status", "") == "failed":
-                        summary += "Seal 交接没完成，见下方提示。"
-                    elif bootstrap_result is not None and getattr(
-                            bootstrap_result, "bootstrap_status", "") == "ready":
-                        summary += "点「打开 Seal 完成交接」完成 Seal 交接。"
-                self.bridge.finish(
-                    last_result, summary=summary,
-                    bootstrap_from=bootstrap_result)
+                self.bridge.finish(last_result, summary=summary)
 
         self._runner_thread = threading.Thread(
             target=run, name="seal-guide-runner", daemon=True
@@ -1355,7 +1296,7 @@ class GuideServer:
                     return 400, {
                         "ok": False,
                         "error": "Seal 不能改名、换图标或改内存限制："
-                                 "会影响交接识别与 Seal 自身续签。",
+                                 "会影响 Seal 自身续签。",
                     }
             if not self._start_run(mode, app, options):
                 return 409, {"ok": False, "error": "正在运行中"}
@@ -2181,7 +2122,7 @@ class AppService:
         不抢会话，明确记 error 让页面提示。结果进快照
         portal_apps，失败带原因，不拿本地登记冒充。"""
         email = str(email or "").strip()
-        if not email:
+        if not email or self.accounts.is_deleted(email):
             return
         key = email.lower()
         now = time.monotonic()
@@ -2609,27 +2550,6 @@ class AppService:
         remember.save(state_dir, passphrase)
         return True
 
-    def pending_bootstrap(self) -> dict | None:
-        """保险库里未过期的待交接链接（页面按钮用）。
-
-        只下发格式合法且未过期的 seal://bootstrap 一次性
-        链接；过期/格式不对返回 None，页面不给假按钮。"""
-        try:
-            from . import secret_store
-
-            pending = secret_store.vault_get_json(
-                self.vault, secret_store.PENDING_BOOTSTRAP)
-        except Exception:
-            return None
-        if not isinstance(pending, dict):
-            return None
-        url = str(pending.get("url") or "")
-        expires = pending.get("expires_at") or 0
-        expires = int(expires) if isinstance(expires, (int, float)) else 0
-        if not _BOOTSTRAP_URL_RE.match(url) or expires <= int(time.time()):
-            return None
-        return {"url": url, "expires_at": expires}
-
     def snapshot_extra(self) -> dict:
         self.accounts.reload()
         current = self.accounts.current() or {}
@@ -2697,7 +2617,6 @@ class AppService:
             "ui_tab": self._ui_tab,
             "ui_view": self._ui_view,
             "installer_version": _disk_version(),
-            "bootstrap_pending": self.pending_bootstrap(),
             "remember_passphrase": _remember.is_remembered(
                 self.config.state_dir),
             "reconcile": dict(self._reconcile_state),
@@ -2768,7 +2687,12 @@ class AppService:
 
     def delete_account(self, email: str) -> bool:
         self.accounts.reload()
-        return self.accounts.delete(email)
+        deleted = self.accounts.delete(email)
+        if deleted:
+            # 页面/门户缓存一并清，删掉的账号不许再出现在快照里
+            with self._portal_apps_lock:
+                self._portal_apps.pop(str(email).strip().lower(), None)
+        return deleted
 
     def delete(self, app_id: str, which: str) -> bool:
         return self.registry.delete(app_id, which)
@@ -2934,12 +2858,8 @@ def install_page(
     def runner(run_mode: str, callbacks: Callbacks,
                cancelled: threading.Event, app: Any = None,
                options: dict | None = None) -> Any:
-        # 页面流程交接靠「打开 Seal 完成交接」按钮点开，
-        # 不自动打开 Seal 冒充已交接。
-        run_options = dict(options or {})
-        run_options["defer_bootstrap_open"] = True
         return Installer(config, callbacks, vault, core=core).run(
-            run_mode, cancelled=cancelled, app=app, options=run_options
+            run_mode, cancelled=cancelled, app=app, options=options
         )
 
     state_dir = getattr(config, "state_dir", None)

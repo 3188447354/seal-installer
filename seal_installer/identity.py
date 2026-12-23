@@ -22,7 +22,7 @@ def seal_bundle_id(team_id: str) -> str:
 def is_seal_bundle_id(bundle_id: object) -> bool:
     """这个 Bundle ID 是不是 Seal 本体。
 
-    内置官方包已去掉、只装用户上传包，交接不能再只认
+    内置官方包已去掉、只装用户上传包，认本体不能只认
     source == "seal"：用户上传的 Seal IPA 原始 ID 是
     com.mjorb.seal，已签名导出再导入的带 Team 后缀
     com.mjorb.seal.<TeamID>，两种都认。扩展 ID

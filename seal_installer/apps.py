@@ -78,8 +78,8 @@ class AppRecord:
     def is_seal_package(self) -> bool:
         """Seal 本体包（官方记录或用户上传的 Seal IPA）。
 
-        交接/签名身份按这个认，不按 source：只装上传包后，
-        上传的 Seal 也必须走 bootstrap 交接。"""
+        签名身份按这个认，不按 source：只装上传包后，
+        上传的 Seal 也按 Seal 本体签。"""
         return self.is_seal or is_seal_bundle_id(self.bundle_id)
 
     @property

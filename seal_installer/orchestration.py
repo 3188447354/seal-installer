@@ -64,9 +64,6 @@ from .state import default_state_dir
 STEP_IDS = tuple(step.step_id for step in INSTALL_STEPS)
 # 证书刚签发/pending 时门户列表滞后：重查间隔（秒），首查不等。
 CERT_POLL_WAITS = (0, 2, 4)
-# 交接写包总时限：桌面已装后交接只是锦上添花，超时对账确认
-# 已装就收尾成功，绝不无限转圈（此前问密码等 10 分钟）。
-HANDOFF_TIMEOUT = 30.0
 # 收到安装完成信号后，等待设备列表同步的轮询间隔。
 INSTALL_RECONCILE_WAITS = (0, 2, 4)
 
@@ -167,8 +164,8 @@ class Context:
     preset_password: str | None = None
     # 导入配对文件：候选记录先验证连接，成功才写保险库（失败不覆盖旧配对）
     candidate_pairing: bytes | None = None
-    # 目标应用：Seal 本体（官方记录或用户上传的 Seal IPA，
-    # 全链含 bootstrap 交接）或普通上传包（不交接）。
+    # 目标应用：Seal 本体（官方记录或用户上传的 Seal IPA）
+    # 或普通上传包。
     # app_bundle_id 是登记的原始 Bundle ID，认 Seal 本体用。
     app_id: str = ""
     app_source: str = "seal"  # seal / upload
@@ -177,7 +174,7 @@ class Context:
     app_record: dict = field(default_factory=dict)
     preset_ipa_path: Path | None = None
     # 用户在签名抽屉改的 Bundle ID；空=默认原 ID 追加当前账号 TeamID。
-    # Seal 官方包同样可改，交接 target 跟随实际签名身份。
+    # Seal 官方包同样可改。
     custom_bundle_id: str = ""
     # 签名抽屉的自定义名/图标/内存限制（仅上传应用；官方包拒绝）。
     # 安装时来自页面选项并存登记，续签不带选项、沿用登记里已装的。
@@ -214,19 +211,6 @@ class Context:
     main_id: str = ""
     ids: dict[str, str] = field(default_factory=dict)
     expires: int = 0
-    # handoff / open
-    bootstrap_url: str = field(default="", repr=False)
-    # 交接结果如实回传页面：""=不适用 / ready=包已写进 Seal
-    # Documents 等点按钮 / opened=已自动打开 Seal /
-    # failed=Seal 已装但交接没送达（bootstrap_error 明说原因，
-    # 不许把整轮说成全成功，也不许把已装说成失败）。
-    bootstrap_status: str = ""
-    bootstrap_error: str = ""
-    bootstrap_expires_at: int = 0
-    # 页面流程交接靠「打开 Seal 完成交接」按钮点开，不自动
-    # 打开（自动打开失败无声、密钥还被当已交付）；终端流程
-    # 没按钮，保持自动打开。
-    defer_bootstrap_open: bool = False
     record: dict = field(default_factory=dict)
 
     @property
@@ -238,8 +222,8 @@ class Context:
     def is_seal(self) -> bool:
         """Seal 本体：官方记录，或用户上传的 Seal IPA。
 
-        只装上传包后交接必须按 Bundle ID 认本体，否则上传
-        Seal 签完不交接、装好还要手动登录配对。包解析后
+        只装上传包后必须按 Bundle ID 认本体，签名身份与
+        打开 Seal 的收尾才对。包解析后
         以包内原始 ID 为准（登记 ID 可能过期）。"""
         if self.is_official_seal:
             return True
@@ -285,13 +269,7 @@ class InstallResult:
     cert_serial: str = ""
     account_email: str = ""
     portal_app_id: str = ""
-    # bootstrap 交接结果（Seal 本体才有）：status ready 时
-    # bootstrap_url 带一次性密钥，只给本机会话页面按钮用，
     # 不进日志/快照脱敏文本；failed 时 error 明说没送达。
-    bootstrap_status: str = ""
-    bootstrap_url: str = field(default="", repr=False)
-    bootstrap_error: str = ""
-    bootstrap_expires_at: int = 0
 
 
 #: 各模式实际执行的步骤。pair/login/check 是「我的」页独立入口，
@@ -363,7 +341,7 @@ class Installer:
         if self.vault is None:
             raise ConfigError("保险库未解锁：先设置或输入保险库口令。")
         # 清单门槛只拦官方下载包；用户上传的 Seal IPA 有本地
-        # 包，不需要清单，照常签名安装并交接。
+        # 包，不需要清单，照常签名安装。
         is_official = app is None or getattr(app, "source", "seal") == "seal"
         is_seal = is_official or is_seal_bundle_id(
             getattr(app, "bundle_id", ""))
@@ -380,8 +358,6 @@ class Installer:
             cancelled=cancelled or threading.Event(),
         )
         if options:
-            ctx.defer_bootstrap_open = bool(
-                options.get("defer_bootstrap_open"))
             ctx.force_pair = bool(options.get("force_pair"))
             ctx.force_login = bool(options.get("force_login"))
             ctx.target_email = accounts_mod.normalize_email(
@@ -417,14 +393,13 @@ class Installer:
                     ctx.custom_app_name or ctx.icon_png
                     or ctx.memory_limit != "auto"
                 ):
-                    # 交接包 target 按 bundleIdentifier/team/证书校验，
-                    # 本身不看显示名；但 Seal 自身续签与已装识别认
+                    # Seal 自身续签与已装识别认
                     # 官方身份与 entitlements 集合，改名/换图标/加减
                     # 内存能力都可能让 Seal 认不出自己或续签时被
                     # profile 授权集合变化卡住，官方包一律拒绝。
                     raise ConfigError(
                         "Seal 不能改名、换图标或改内存限制："
-                        "会影响交接识别与 Seal 自身续签。"
+                        "会影响 Seal 自身续签。"
                     )
             # 密码/候选配对只在内存里过一手，调用方字典立即清空引用；
             # icon_png 不是秘密，留给调用方安装成功后存登记（续签沿用）。
@@ -475,7 +450,7 @@ class Installer:
             for step_id in MODE_STEPS[mode]:
                 ctx.check_cancelled(step_id)
                 if not ctx.is_seal and step_id in ("handoff", "open"):
-                    ctx.event(step_id, "skipped", "上传的应用不需要交接")
+                    ctx.event(step_id, "skipped", "上传的应用不需要打开 Seal")
                     continue
                 if ctx.download_skipped and step_id == "sign":
                     raise StepError(
@@ -521,10 +496,6 @@ class Installer:
                 ),
                 account_email=accounts_mod.normalize_email(ctx.email),
                 portal_app_id=ctx.portal_app_id,
-                bootstrap_status=ctx.bootstrap_status,
-                bootstrap_url=ctx.bootstrap_url,
-                bootstrap_error=ctx.bootstrap_error,
-                bootstrap_expires_at=ctx.bootstrap_expires_at,
             )
         except StepError as exc:
             ctx.event(exc.step or mode, "failed", exc.message)
@@ -1240,8 +1211,7 @@ class VendorCore:
             try:
                 self._fresh_login(ctx, ctx.email, password)
             finally:
-                # 安装/续签保留到交接步用（内存里，run 结束必清）；
-                # 交接步不再单独问密码卡住已装成功的流程。
+                # 安装/续签内存里留一份（run 结束必清）。
                 if ctx.mode not in ("install", "refresh"):
                     ctx.password = None
             if ctx.mode == "login":
@@ -1470,7 +1440,7 @@ class VendorCore:
         """
         registry = self._registry(ctx)
         email = accounts_mod.normalize_email(ctx.email or ctx.target_email)
-        if not email:
+        if not email or registry.is_deleted(email):
             return
         meta: dict[str, Any] = {}
         try:
@@ -1758,7 +1728,9 @@ class VendorCore:
                     {"server": server, "claim": claim, "adv": adv},
                 )
                 self._capture_anisette_identity(ctx, gs)
-                self._save_session(ctx)
+                # 密码新鲜登录=用户显式添加/重新验证，删过的账号
+                # 这时才允许回来（清墓碑）
+                self._save_session(ctx, revive=True)
                 ctx.event(
                     "login", "info", f"登录成功：{bootstrap_package.mask_email(account.email)}"
                 )
@@ -1779,7 +1751,7 @@ class VendorCore:
             message = "Apple 登录失败：" + _redact_text(str(last))
         raise StepError("login", message)
 
-    def _save_session(self, ctx: Context) -> None:
+    def _save_session(self, ctx: Context, revive: bool = False) -> None:
         email = accounts_mod.normalize_email(
             getattr(ctx.account, "email", "") or ctx.email
         )
@@ -1788,7 +1760,11 @@ class VendorCore:
         ctx.email = email
         ctx.target_email = email
         registry = self._registry(ctx)
-        registry.upsert(email)
+        if registry.is_deleted(email) and not revive:
+            # 账号已被删，后台恢复登录的迟到写入不许把会话/
+            # 登记写回来（否则列表复活显示去验证）
+            return
+        registry.upsert(email, revive=revive)
         session_json = _account_to_json(ctx.account)
         if secret_store.vault_get_json(
                 ctx.vault, accounts_mod.session_entry(email)) != session_json:
@@ -3030,281 +3006,33 @@ class VendorCore:
                 retryable=False,
             )
 
-    # -- handoff -------------------------------------------------------------
-
-    def _handoff_failed(self, ctx: Context, reason: str) -> None:
-        """Seal 已装好、交接没送达：如实标记，不假装全成功，
-        也不把已装成功说成失败。页面据此明说并给重试路径。"""
-        ctx.bootstrap_status = "failed"
-        ctx.bootstrap_url = ""
-        ctx.bootstrap_expires_at = 0
-        ctx.bootstrap_error = (
-            f"Seal 已安装，但交接没完成：{reason}"
-            "账号、证书和配对还没有交到 Seal；"
-            "重新签名或续签一次会再交接，或手动打开 Seal 登录配对。"
-        )
-        ctx.password = None
-        ctx.event("handoff", "info", ctx.bootstrap_error)
-        try:
-            self._save_record(ctx)
-        except Exception:
-            pass
+    # -- handoff / open ----------------------------------------------------
+    # 不做 Seal 交接（MJ 不要改 Seal 代码，交接包没人接）：
+    # handoff 步只记录签名状态供续签，绝不生成/写入交接包。
 
     def handoff(self, ctx: Context) -> None:
-        """生成 bootstrap 迁移包并写进 Seal Documents。
-
-        包内：证书无口令 p12 + 账号会话（adsid/authToken，
-        本次新鲜登录有密码则一并）+ RemotePairing 配对 +
-        anisette（有则带）。AES-GCM 一次性加密，密钥只经
-        seal://bootstrap?package=&key= 交给 Seal，不落
-        Documents。写后回读核对一致才算 ready；任何一步
-        失败都标 failed 明说，绝不假装交接成功。"""
-        from .vendor.baristore.device import services
-
-        try:
-            self._handoff(ctx, services)
-        except CancelledError:
-            raise
-        except Exception as exc:  # 已装成功，交接失败不翻整轮
-            self._handoff_failed(ctx, _redact_text(str(exc)) or "未知错误")
-
-    def _handoff(self, ctx: Context, services: Any) -> None:
-        missing = []
-        if ctx.package is None:
-            missing.append("安装包")
-        if ctx.cert is None or not getattr(ctx.cert, "der", None) \
-                or getattr(ctx.cert, "key", None) is None \
-                or not getattr(ctx.cert, "serial", ""):
-            missing.append("签名证书")
-        if ctx.pairing_record is None:
-            missing.append("配对记录")
-        if ctx.account is None \
-                or not getattr(ctx.account, "adsid", "") \
-                or not getattr(ctx.account, "xcode_token", ""):
-            missing.append("账号会话")
-        if ctx.team is None or not getattr(ctx.team, "id", ""):
-            missing.append("签名团队")
-        if not ctx.main_id:
-            missing.append("签名身份")
-        if not ctx.udid:
-            missing.append("设备 UDID")
-        if not (ctx.email or getattr(ctx.account, "email", "")):
-            missing.append("Apple ID")
-        if missing:
-            raise ValueError(
-                "交接所需状态不完整（缺" + "、".join(missing) + "）")
-        pairing_plist = ctx.pairing_record.remote_only_xml()
-        if not pairing_plist:
-            raise ValueError("配对记录为空")
-        # 密码只用本次新鲜登录留在内存里的那份；会话恢复的续签
-        # 没有密码就无密码交接（authToken 照常交），绝不再弹
-        # 提问等 10 分钟——桌面已装好却卡在交接转圈正是这么来的。
-        password = ctx.password
-        now = datetime.now(timezone.utc)
-        expires_at = now + bootstrap_package.PACKAGE_TTL
-        package_id = str(uuid.uuid4())
-        record_id = str(ctx.record.get("account_record_id") or uuid.uuid4())
-        ctx.record["account_record_id"] = record_id
-        main_profile_uuid = ""
-        if ctx.package.main.dir in ctx.profiles:
-            main_profile_uuid = ctx.profiles[ctx.package.main.dir][1].uuid
-        if not main_profile_uuid:
-            raise ValueError("交接所需状态不完整（缺描述文件）")
-        extension_id = ""
-        # 扩展共享主描述文件，扩展 profile UUID 即主 profile。
-        extension_profile_uuid = main_profile_uuid
-        if ctx.package.extensions:
-            ext = ctx.package.extensions[0]
-            extension_id = ctx.ids.get(ext.dir, "")
-            if ext.dir in ctx.profiles:
-                extension_profile_uuid = ctx.profiles[ext.dir][1].uuid
-        anisette_payload = None
-        try:
-            gs_anisette = ctx.gs.anisette
-            if gs_anisette.adi_pb:
-                anisette_payload = {
-                    "identifier": base64.b64encode(gs_anisette.keychain_id).decode(),
-                    "remoteProvisioning": {
-                        "identifier": base64.b64encode(
-                            gs_anisette.keychain_id
-                        ).decode(),
-                        "adiPB": base64.b64encode(gs_anisette.adi_pb).decode(),
-                        "clientInfo": gs_anisette.info.get("client_info", ""),
-                    },
-                    "selectedServerID": ctx.anisette_server,
-                }
-        except Exception:
-            anisette_payload = None
-        payload = bootstrap_package.build_payload(
-            package_id=package_id,
-            created_at=now,
-            expires_at=expires_at,
-            account_record_id=record_id,
-            email=ctx.email or ctx.account.email,
-            password=password,
-            adsid=ctx.account.adsid,
-            auth_token=ctx.account.xcode_token,
-            team_id=ctx.team.id,
-            team_name=ctx.team.name,
-            is_free_team=bool(getattr(ctx.team, "free", True)),
-            cert_der=ctx.cert.der,
-            cert_key=ctx.cert.key,
-            cert_serial=ctx.cert.serial,
-            cert_machine_id=ctx.cert.machine_id or "",
-            profile_uuid=main_profile_uuid,
-            extension_profile_uuid=extension_profile_uuid,
-            app_ids=ctx.app_id_identifiers,
-            bundle_id=ctx.main_id,
-            extension_bundle_id=extension_id,
-            device_udid=ctx.udid,
-            seal_version=ctx.package.main.version,
-            seal_build=ctx.package.main.build,
-            pairing_plist=pairing_plist,
-            host_alt_irk_hex=ctx.pairing_record.host.alt_irk.hex(),
-            pairing_validated_at=now.strftime("%Y-%m-%dT%H:%M:%SZ"),
-            anisette=anisette_payload,
-        )
-        envelope, package_id, key = bootstrap_package.encrypt_package(payload, now=now)
-        url = bootstrap_package.bootstrap_url(package_id, key)
-
-        def write_once(documents_only: bool, path: str) -> None:
-            afc = services.app_container(
-                ctx.session, ctx.main_id, documents_only)
-            try:
-                if not documents_only:
-                    try:
-                        afc.mkdir("/Documents")
-                    except Exception:
-                        pass
-                afc.write_file(path, io.BytesIO(envelope), len(envelope))
-                # 回读核对：写进去的必须和生成的逐字节一致，
-                # 对不上就不许报 ready（Seal 那边解不开）。
-                back = afc.read_file(path, len(envelope) + 1)
-                if back != envelope:
-                    raise RuntimeError("交接包写入后回读不一致")
-            finally:
-                afc.close()
-
-        def write_package() -> None:
-            with self._guard(ctx):
-                try:
-                    # house_arrest VendContainer → Documents/
-                    write_once(
-                        False,
-                        "/Documents/" + bootstrap_package.BOOTSTRAP_FILENAME,
-                    )
-                except Exception as first:
-                    # 容器根写不进时退 VendDocuments（Seal 开了
-                    # 文件共享，Documents 根同一文件）；两条都
-                    # 失败才报失败，错误带两条原因。
-                    try:
-                        write_once(
-                            True,
-                            "/" + bootstrap_package.BOOTSTRAP_FILENAME,
-                        )
-                    except Exception as second:
-                        raise RuntimeError(
-                            "house_arrest 写 Seal Documents 失败："
-                            f"{_redact_text(str(first))}；"
-                            f"{_redact_text(str(second))}"
-                        ) from second
-
-        # 写包限时：AFC 卡住不许拖住已装成功的续签。
-        failure: list[BaseException] = []
-
-        def run_write() -> None:
-            try:
-                write_package()
-            except BaseException as exc:  # noqa: BLE001 - 回主线程判定
-                failure.append(exc)
-
-        worker = threading.Thread(
-            target=run_write, daemon=True, name="handoff-write",
-        )
-        worker.start()
-        worker.join(HANDOFF_TIMEOUT)
         ctx.password = None
-        if worker.is_alive():
-            raise TimeoutError("把交接包放进 Seal 超时")
-        if failure:
-            raise RuntimeError(_redact_text(str(failure[0])))
-        ctx.bootstrap_url = url
-        ctx.bootstrap_status = "ready"
-        ctx.bootstrap_error = ""
-        ctx.bootstrap_expires_at = int(expires_at.timestamp())
-        # 待交接密钥存保险库（不落明文）：页面没点/进程被杀，
-        # 下次打开还能继续交接；过期由 Seal 侧删包拒绝。
-        secret_store.vault_set_json(
-            ctx.vault,
-            secret_store.PENDING_BOOTSTRAP,
-            {
-                "package_id": package_id,
-                "url": url,
-                "expires_at": ctx.bootstrap_expires_at,
-            },
-        )
+        # 清掉旧版留下的待交接链接，不再下发/打开
+        try:
+            ctx.vault.delete(secret_store.PENDING_BOOTSTRAP)
+        except Exception:
+            pass
         self._save_record(ctx)
-        ctx.event(
-            "handoff", "info",
-            "交接包已放进 Seal（30 分钟内有效），"
-            "点「打开 Seal 完成交接」把账号、证书和配对交过去。",
-        )
-
-    # -- open ----------------------------------------------------------------
+        ctx.event("handoff", "info", "Seal 已安装，签名状态已记录。")
 
     def open(self, ctx: Context) -> None:
-        if ctx.bootstrap_status == "failed":
-            ctx.event(
-                "open", "info",
-                "Seal 已安装，交接没完成，原因见上方提示。")
-            return
-        if ctx.bootstrap_status == "ready" and ctx.defer_bootstrap_open:
-            # 页面流程：等用户点「打开 Seal 完成交接」按钮，
-            # 密钥随按钮一次性交付，不自动打开冒充已交接。
-            ctx.event(
-                "open", "info",
-                "点「打开 Seal 完成交接」打开 Seal 完成交接。")
-            return
         from .vendor.baristore import ashell
 
-        url = ctx.bootstrap_url
-        if not url:
-            pending = secret_store.vault_get_json(
-                ctx.vault, secret_store.PENDING_BOOTSTRAP
-            )
-            if pending and int(pending.get("expires_at") or 0) \
-                    > int(time.time()):
-                url = str(pending.get("url") or "")
-                if url and not ctx.bootstrap_status:
-                    ctx.bootstrap_status = "ready"
-                    ctx.bootstrap_url = url
-                    ctx.bootstrap_expires_at = int(
-                        pending.get("expires_at") or 0)
-        if not url:
-            url = "seal://"
         ctx.event("open", "info", "正在打开 Seal…")
         opened = False
         try:
-            opened = bool(ashell.open_url(url))
+            opened = bool(ashell.open_url("seal://"))
         except Exception:
             opened = False
         if not opened:
-            # 已装成功，自动打开失败不许把整轮变失败，也不许
-            # 说交接已完成：包还在 Seal 里，密钥留待按钮/重试。
-            if ctx.bootstrap_status == "ready":
-                ctx.event(
-                    "open", "info",
-                    "自动打开 Seal 没成功，交接还没完成；"
-                    "点「打开 Seal 完成交接」再试。")
-            else:
-                ctx.event("open", "info", "Seal 已安装，请手动打开。")
+            ctx.event("open", "info", "Seal 已安装，请手动打开。")
             return
-        if ctx.bootstrap_status == "ready":
-            ctx.bootstrap_status = "opened"
-            ctx.bootstrap_url = ""
-            ctx.bootstrap_expires_at = 0
-        ctx.vault.delete(secret_store.PENDING_BOOTSTRAP)
-        ctx.record["handoff_opened_at"] = int(time.time())
+        ctx.record["opened_at"] = int(time.time())
         self._save_record(ctx)
 
 # --- 辅助 -------------------------------------------------------------------

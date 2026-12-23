@@ -17,6 +17,12 @@
 旧版单账号条目（apple-session / anisette-route / signing-key）首次
 读取时自动迁移成第一个账号并设为当前，登录态不丢；迁移后删旧条目。
 只有私钥没有会话的旧数据先留着，第一个账号登录时认领。
+
+删除墓碑：registry 里 deleted 记删过的邮箱。后台补记线程持有
+删除前的缓存迟到写入（update_meta/upsert）时，墓碑挡住复活——
+否则账号回来但会话已删，列表显示「去验证」删不掉。只有用户
+显式重新登录（upsert revive=True）才清墓碑。所有变更先重读
+保险库，不拿旧缓存整份写回。
 """
 
 from __future__ import annotations
@@ -59,8 +65,8 @@ class AccountRegistry:
 
     # -- 载入 / 迁移 -----------------------------------------------------
 
-    def _load(self) -> dict:
-        if self._data is not None:
+    def _load(self, force: bool = False) -> dict:
+        if self._data is not None and not force:
             return self._data
         data = secret_store.vault_get_json(self.vault, REGISTRY_ENTRY)
         if not data or not isinstance(data.get("accounts"), list):
@@ -71,8 +77,22 @@ class AccountRegistry:
                 self._save()
             return data
         data.setdefault("current", "")
+        if not isinstance(data.get("deleted"), list):
+            data["deleted"] = []
         self._data = data
         return data
+
+    def _deleted(self, data: dict) -> list:
+        deleted = data.get("deleted")
+        if not isinstance(deleted, list):
+            deleted = []
+            data["deleted"] = deleted
+        return deleted
+
+    def is_deleted(self, email: str) -> bool:
+        email = normalize_email(email)
+        return email in {
+            normalize_email(e) for e in self._deleted(self._load(True))}
 
     def _migrate_legacy(self, data: dict) -> None:
         session = secret_store.vault_get_json(
@@ -249,9 +269,18 @@ class AccountRegistry:
 
     # -- 变更 -------------------------------------------------------------
 
-    def upsert(self, email: str, **meta: Any) -> dict:
+    def upsert(self, email: str, revive: bool = False,
+               **meta: Any) -> dict:
         email = normalize_email(email)
-        data = self._load()
+        # 变更前重读：别的实例/线程刚删的账号不能被旧缓存盖回来
+        data = self._load(True)
+        deleted = self._deleted(data)
+        if email in {normalize_email(e) for e in deleted}:
+            if not revive:
+                # 已删账号的迟到写入（后台补记/会话恢复）：不复活
+                return {}
+            data["deleted"] = [
+                e for e in deleted if normalize_email(e) != email]
         now = int(time.time())
         for account in data["accounts"]:
             if normalize_email(account.get("email")) == email:
@@ -320,12 +349,14 @@ class AccountRegistry:
             self.vault.delete(secret_store.ANISETTE_ROUTE)
 
     def update_meta(self, email: str, **meta: Any) -> None:
-        if self.get(email):
+        self._load(True)
+        if self.get(email) and not self.is_deleted(email):
             self.upsert(email, **meta)
 
     def set_current(self, email: str) -> bool:
         email = normalize_email(email)
-        if not self.get(email):
+        self._load(True)
+        if not self.get(email) or self.is_deleted(email):
             return False
         if normalize_email(self._load().get("current")) != email:
             self._load()["current"] = email
@@ -333,18 +364,45 @@ class AccountRegistry:
         return True
 
     def delete(self, email: str) -> bool:
-        """删账号：会话+路线+证书私钥+登记一起删；当前账号删了顺延下一个。"""
+        """彻底删账号：登记+会话+路线+私钥+证书本体+旧单账号残留
+        +安装记录归属一起清，并留墓碑防后台旧缓存复活。
+
+        登记里没有也照清残留条目（已残留记录能清掉），幂等。
+        旧单账号条目只在属于这个邮箱（旧会话邮箱对上）或删完
+        一个账号不剩时清，不误删其他账号的旧私钥。"""
         email = normalize_email(email)
-        data = self._load()
-        if not self.get(email):
+        if not email:
             return False
+        data = self._load(True)
         data["accounts"] = [
             a for a in data["accounts"]
             if normalize_email(a.get("email")) != email
         ]
+        deleted = self._deleted(data)
+        if email not in {normalize_email(e) for e in deleted}:
+            deleted.append(email)
         for entry in (session_entry(email), route_entry(email),
                       key_entry(email), cert_entry(email)):
             self.vault.delete(entry)
+        legacy_session = secret_store.vault_get_json(
+            self.vault, secret_store.APPLE_SESSION)
+        legacy_email = normalize_email((legacy_session or {}).get("email"))
+        if legacy_email == email or not data["accounts"]:
+            for legacy in (
+                    secret_store.APPLE_SESSION,
+                    secret_store.APPLE_SESSION + "-legacy-plist",
+                    secret_store.ANISETTE_ROUTE,
+                    secret_store.SIGNING_KEY):
+                self.vault.delete(legacy)
+        # 安装记录归属指向已删账号时清掉，免得快照反推把
+        # Team/归属再写回已删账号名下
+        record = secret_store.vault_get_json(
+            self.vault, secret_store.INSTALLER_RECORD)
+        if isinstance(record, dict) and normalize_email(
+                record.get("signing_email")) == email:
+            record["signing_email"] = ""
+            secret_store.vault_set_json(
+                self.vault, secret_store.INSTALLER_RECORD, record)
         if normalize_email(data.get("current")) == email:
             data["current"] = (
                 normalize_email(data["accounts"][0]["email"])

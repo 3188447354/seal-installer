@@ -23,7 +23,7 @@ INSTALL_STEPS: tuple[Step, ...] = (
     Step("portal", "准备证书", "证书与描述文件"),
     Step("sign", "签名", "用你的 Apple ID 给应用签名"),
     Step("install", "安装到手机", "保留已有数据"),
-    Step("handoff", "交接状态", "把账号、证书和配对交到 Seal"),
+    Step("handoff", "交接状态", "记录签名状态供续签"),
     Step("open", "完成", "确认装好"),
 )
 

@@ -519,7 +519,8 @@ class RefreshCancelPairNetworkTest(unittest.TestCase):
 
 
 class HandoffReconcileTest(unittest.TestCase):
-    """桌面已装却卡交接：交接不许拖住已成功的安装/续签。"""
+    """不做 Seal 交接：handoff 步只记录状态，不写交接包、
+    不碰 AFC，更不许拖住已成功的安装/续签。"""
 
     def _ctx(self, tmp, events):
         from types import SimpleNamespace
@@ -592,51 +593,22 @@ class HandoffReconcileTest(unittest.TestCase):
             self.addCleanup(patcher.stop)
         return services
 
-    def test_handoff_afc_hang_times_out_and_reconciles_installed(self):
-        import time as time_mod
-        from unittest import mock
-
+    def test_handoff_writes_no_bootstrap_package(self):
         from seal_installer import orchestration
 
         events = []
         with tempfile.TemporaryDirectory() as tmp:
             ctx = self._ctx(tmp, events)
-
-            def hang_container(session, bundle_id, documents_only):
-                time_mod.sleep(5)
-                raise AssertionError("不应等到 AFC 自己醒")
-
-            self._patch_services(
-                app_container=hang_container,
-                installed_apps=lambda session: [
-                    {"CFBundleIdentifier": ctx.main_id},
-                ],
-            )
-            started = time_mod.monotonic()
-            with mock.patch.object(orchestration, "HANDOFF_TIMEOUT", 0.2):
-                orchestration.VendorCore().handoff(ctx)  # 不抛、不卡
-            self.assertLess(time_mod.monotonic() - started, 3)
-        self.assertTrue(any(
-            e.step == "handoff" and "已安装" in e.message for e in events
-        ))
-
-    def test_handoff_afc_failure_still_succeeds_when_installed(self):
-        from seal_installer import orchestration
-
-        events = []
-        with tempfile.TemporaryDirectory() as tmp:
-            ctx = self._ctx(tmp, events)
+            ctx.vault.set(secret_store.PENDING_BOOTSTRAP, b"stale")
 
             def refuse(session, bundle_id, documents_only):
-                raise RuntimeError("house arrest refused")
+                raise AssertionError("handoff 不许再写交接包进 Seal")
 
-            self._patch_services(
-                app_container=refuse,
-                installed_apps=lambda session: [
-                    {"CFBundleIdentifier": ctx.main_id},
-                ],
-            )
+            self._patch_services(app_container=refuse)
             orchestration.VendorCore().handoff(ctx)
+            # 旧版待交接链接一并清掉
+            self.assertIsNone(
+                ctx.vault.get(secret_store.PENDING_BOOTSTRAP))
         self.assertTrue(any(
             e.step == "handoff" and "已安装" in e.message for e in events
         ))

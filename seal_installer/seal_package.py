@@ -215,7 +215,7 @@ def mapped_ids(
 
     默认原 ID+TeamID（Seal 即 com.mjorb.seal.<TeamID>，随签名账号变）；
     给了 main_id_override（用户自定义或续签沿用的已登记身份）就用它，
-    扩展同步挂到该 ID 之下。Seal 同样可改，交接跟随实际身份。
+    扩展同步挂到该 ID 之下。Seal 同样可改。
     """
     override = (main_id_override or "").strip()
     if seal and not override:
@@ -595,7 +595,7 @@ def sign_ipa(
     （application-identifier 指向主 App），不占 App ID 名额。
 
     app_name/icon_png/memory_limit 是安装抽屉的自定义选项，只作用于
-    主 App；Seal 官方包拒绝三者（改名/图标/内存能力会影响交接与
+    主 App；Seal 官方包拒绝三者（改名/图标/内存能力会影响
     Seal 自身续签识别，见 orchestration 的开跑前校验，这里兜底）。
     """
     from .vendor.baristore import der
@@ -611,7 +611,7 @@ def sign_ipa(
     if seal and (custom_name or custom_icon or memory_mode != "auto"):
         raise PackageError(
             "Seal 官方包不能改名、换图标或改内存限制："
-            "会影响交接识别与 Seal 自身续签，已停止签名。"
+            "会影响 Seal 自身续签，已停止签名。"
         )
     ids = mapped_ids(
         package, team_id, seal=seal, main_id_override=main_id_override
