@@ -1645,6 +1645,62 @@ def _make_handler(guide: GuideServer) -> type[BaseHTTPRequestHandler]:
                  'attachment; filename="SealPairing.mobiledevicepairing"'},
             )
 
+
+        def _iter_request_body(self, limit: int):
+            """流式读请求体：Content-Length 与 chunked 都认。
+
+            a-Shell WKWebView 大文件 fetch 可能用 chunked 传输，
+            BaseHTTPRequestHandler 不解码，旧代码直接报
+            Content-Length 无效/把分块帧当文件内容，上传必失败。
+            超过 limit 抛 ValueError，中断抛 OSError。
+            """
+            total = 0
+            encoding = (self.headers.get("Transfer-Encoding") or "").lower()
+            if "chunked" in encoding:
+                while True:
+                    line = self.rfile.readline(128)
+                    if not line:
+                        raise OSError("上传中断")
+                    try:
+                        size = int(line.split(b";")[0].strip(), 16)
+                    except ValueError:
+                        raise OSError("上传中断")
+                    if size == 0:
+                        # 尾部 trailer 读到空行止
+                        while True:
+                            trailer = self.rfile.readline(8192)
+                            if trailer in (b"\r\n", b"\n", b""):
+                                break
+                        return
+                    remaining = size
+                    while remaining > 0:
+                        chunk = self.rfile.read(min(1 << 20, remaining))
+                        if not chunk:
+                            raise OSError("上传中断")
+                        remaining -= len(chunk)
+                        total += len(chunk)
+                        if total > limit:
+                            raise ValueError("too large")
+                        yield chunk
+                    if self.rfile.read(2) not in (b"\r\n", b"\n\r"):
+                        # 分块尾 CRLF 缺失也容忍：已读字节无法回退，
+                        # 后续解析失败会以中断报错，不静默吞。
+                        pass
+                return
+            try:
+                length = int(self.headers.get("Content-Length") or "")
+            except ValueError:
+                raise ValueError("bad length")
+            if length < 0 or length > limit:
+                raise ValueError("too large" if length > limit else "bad length")
+            remaining = length
+            while remaining > 0:
+                chunk = self.rfile.read(min(1 << 20, remaining))
+                if not chunk:
+                    raise OSError("上传中断")
+                remaining -= len(chunk)
+                yield chunk
+
         def _handle_import_pairing(self) -> None:
             """导入配对文件：原始字节，上限见 MAX_PAIRING_FILE_BYTES。
 
@@ -1676,21 +1732,21 @@ def _make_handler(guide: GuideServer) -> type[BaseHTTPRequestHandler]:
                 reject(409, "运行中不能导入，等当前任务结束")
                 return
             try:
-                length = int(self.headers.get("Content-Length") or "")
-            except ValueError:
-                reject(400, "Content-Length 无效")
+                raw = b"".join(
+                    self._iter_request_body(MAX_PAIRING_FILE_BYTES))
+            except ValueError as exc:
+                if str(exc) == "too large":
+                    reject(413, "配对文件太大了（上限 "
+                               f"{MAX_PAIRING_FILE_BYTES // (1024 * 1024)} MB），"
+                               "这不像配对文件")
+                else:
+                    reject(400, "Content-Length 无效")
                 return
-            if length <= 0:
-                reject(400, "文件是空的")
-                return
-            if length > MAX_PAIRING_FILE_BYTES:
-                reject(413, "配对文件太大了（上限 "
-                           f"{MAX_PAIRING_FILE_BYTES // (1024 * 1024)} MB），"
-                           "这不像配对文件")
-                return
-            raw = self.rfile.read(length)
-            if len(raw) != length:
+            except OSError:
                 reject(400, "上传中断，请重试")
+                return
+            if not raw:
+                reject(400, "文件是空的")
                 return
             try:
                 candidate = parse_pairing_file(raw)
@@ -1737,13 +1793,13 @@ def _make_handler(guide: GuideServer) -> type[BaseHTTPRequestHandler]:
             if guide.bridge.phase == "running":
                 reject(409, "运行中不能上传，等当前任务结束")
                 return
+            # chunked 时没有 Content-Length：长度未知，流式边读边限。
             try:
                 length = int(self.headers.get("Content-Length") or "")
             except ValueError:
+                length = 0
+            if length < 0:
                 reject(400, "Content-Length 无效")
-                return
-            if length <= 0:
-                reject(400, "文件是空的")
                 return
             if length > MAX_UPLOAD_BYTES:
                 reject(413, "文件太大了（上限 2 GB）")
@@ -1757,19 +1813,25 @@ def _make_handler(guide: GuideServer) -> type[BaseHTTPRequestHandler]:
                 free = shutil.disk_usage(temp_path.parent).free
             except OSError:
                 free = None
-            if free is not None and free < length:
+            if free is not None and length and free < length:
                 reject(413, "手机剩余空间不够存这个 IPA，"
                             "清出空间后再导入")
                 return
-            remaining = length
+            written = 0
             try:
                 with open(temp_path, "wb") as handle:
-                    while remaining > 0:
-                        chunk = self.rfile.read(min(1 << 20, remaining))
-                        if not chunk:
-                            raise OSError("上传中断")
+                    for chunk in self._iter_request_body(MAX_UPLOAD_BYTES):
                         handle.write(chunk)
-                        remaining -= len(chunk)
+                        written += len(chunk)
+                if not written:
+                    raise OSError("文件是空的")
+            except ValueError:
+                try:
+                    temp_path.unlink()
+                except OSError:
+                    pass
+                reject(413, "文件太大了（上限 2 GB）")
+                return
             except OSError as exc:
                 try:
                     temp_path.unlink()
@@ -1778,7 +1840,9 @@ def _make_handler(guide: GuideServer) -> type[BaseHTTPRequestHandler]:
                 self.close_connection = True
                 message = (
                     "手机剩余空间不够，清出空间后再导入"
-                    if exc.errno == 28 else "上传中断，请重试")
+                    if exc.errno == 28 else
+                    "文件是空的" if str(exc) == "文件是空的"
+                    else "上传中断，请重试")
                 self._json(
                     400,
                     {"ok": False, "error": message},

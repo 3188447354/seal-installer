@@ -99,6 +99,9 @@
   .navbar .nav-right { margin-left:auto; }
   .navbar .nav-right.text { font-size:17px; }
   .hidden { display:none !important; }
+  /* file input 不能 display:none：a-Shell WKWebView 里 label 点了
+     可能不弹文件选择器（上传 IPA/导入配对都中招）。视觉隐藏但可触发。 */
+  .file-input { position:absolute; opacity:0; width:1px; height:1px; overflow:hidden; }
   .muted { color:var(--muted); font-size:14px; line-height:1.6; }
 
   @keyframes fade-in { from { opacity:0; } to { opacity:1; } }
@@ -2005,7 +2008,7 @@
     <div class="topbar-left">
       <h1 id="page-title">Seal</h1>
     </div>
-    <label class="plus" id="upload-button" title="上传 IPA" aria-label="上传 IPA"><svg class="plus-icon" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><input type="file" id="upload-input" accept=".ipa,application/octet-stream,application/zip" class="hidden"></label>
+    <label class="plus" id="upload-button" title="上传 IPA" aria-label="上传 IPA"><svg class="plus-icon" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><input type="file" id="upload-input" accept=".ipa,application/octet-stream,application/zip" class="file-input"></label>
   </div>
 
   <!-- 应用页 -->
@@ -2081,7 +2084,7 @@
         <label class="wd-action outline" id="import-pairing-row">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v10m0 0 4-4m-4 4-4-4"/><path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>
           <span id="import-pairing-label">导入配对文件</span>
-          <input type="file" id="import-pairing-input" accept=".mobiledevicepairing,.plist,.mobilepair,.json,.txt,application/octet-stream" class="hidden">
+          <input type="file" id="import-pairing-input" accept=".mobiledevicepairing,.plist,.mobilepair,.json,.txt,application/octet-stream" class="file-input">
         </label>
         <button class="wd-action outline" id="export-pairing-row" type="button">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 13V3m0 0 4 4m-4-4-4 4"/><path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>
@@ -6221,20 +6224,13 @@ $("export-pairing-row").addEventListener("click", () => {
 });
 async function exportPairingFile() {
   try {
-    const response = await fetch("/api/export-pairing", {
+    const result = await api("/api/export-pairing", {
       method: "POST",
-      credentials: "same-origin",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Seal-Request": "1",
-        "X-Seal-CSRF": csrf,
-        "X-Seal-Session": sessionToken
-      },
+      headers: {"Content-Type": "application/json"},
       body: JSON.stringify({confirmed: true, mode: "save"})
     });
-    let data = {};
-    try { data = await response.json(); } catch (e) { data = {}; }
-    if (response.status !== 200) {
+    const data = result.data || {};
+    if (result.status !== 200) {
       errorAlert("无法导出配对文件",
         (data.error || "文件没有保存成功。") + "请重试。");
       return;
@@ -6258,21 +6254,20 @@ $("import-pairing-input").addEventListener("change", async (event) => {
   }
   lastPairForce = false;
   toast("正在导入…");
+  const send = () => api("/api/import-pairing", {
+    method: "POST",
+    headers: {"Content-Type": "application/octet-stream"},
+    body: file
+  });
   try {
-    const response = await fetch("/api/import-pairing", {
-      method: "POST",
-      credentials: "same-origin",
-      headers: {
-        "X-Seal-Request": "1",
-        "X-Seal-CSRF": csrf,
-        "X-Seal-Session": sessionToken,
-        "Content-Type": "application/octet-stream"
-      },
-      body: file
-    });
-    let data = {};
-    try { data = await response.json(); } catch (e) { data = {}; }
-    if (response.status === 200 && data.ok) {
+    let result;
+    try { result = await send(); }
+    catch (e) {
+      if (await recoverSession(true)) result = await send();
+      else throw e;
+    }
+    const data = result.data || {};
+    if (result.status === 200 && data.ok) {
       openTaskDrawer("pair");
     } else {
       errorAlert("无法导入配对文件",

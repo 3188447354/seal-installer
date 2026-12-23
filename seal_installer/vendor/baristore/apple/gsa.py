@@ -42,7 +42,7 @@ class WrongPassword(LoginError):
 
 
 class IdentityRefused(LoginError):
-    """Apple refused this anisette identity (-80045/-80046/-23782/-22410)."""
+    """Apple refused this anisette identity (-80045/-80046/-23782/-22410/-29004). -29004 environment mismatch: identity provisioned under another client info."""
 
     def __str__(self):
         return "Apple refused the sign-in identity (%s)" % self.args[0]
@@ -97,7 +97,7 @@ def check(response):
     log("gsa: Apple answered %s" % what)
     if code in (-20101, -20970, -22406):
         raise WrongPassword(what)
-    if code in (-80045, -80046, -23782, -22410):   # -22410: an identity provisioned under another client info
+    if code in (-80045, -80046, -23782, -22410, -29004):   # -22410: an identity provisioned under another client info
         raise IdentityRefused(what)
     if code == -20209:
         raise Stop("Apple locked this Apple Account for security reasons (%s); unlock it at iforgot.apple.com" % what)

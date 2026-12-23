@@ -1538,6 +1538,18 @@ class VendorCore:
                 if not account.token_fresh():
                     gsa.app_token(gs, account)
                 break
+            except gsa.IdentityRefused as exc:
+                # -29004 环境不匹配等：身份与当前客户端信息对不上，
+                # 不是账号失效。忘掉旧身份，落到密码登录轮换新身份。
+                _log("login: identity refused, rotate: %s" % _redact_text(str(exc)))
+                try:
+                    with gs.anisette_lock:
+                        gs.anisette.forget()
+                except Exception:
+                    pass
+                self._forget_anisette_identity(ctx, gs)
+                ctx.event("login", "info", "登录身份已刷新，重新登录")
+                return False
             except (gsa.SessionEnded, gsa.Refused) as exc:
                 _log("login: saved session ended: %s" % _redact_text(str(exc)))
                 ctx.event("login", "info", "保存的登录已失效，重新登录")
@@ -1667,10 +1679,19 @@ class VendorCore:
                     "login", "info", f"登录成功：{bootstrap_package.mask_email(account.email)}"
                 )
                 return
-        raise StepError(
-            "login",
-            "Apple 登录失败：" + _redact_text(str(last) if last else "登录服务无响应"),
-        )
+        if isinstance(last, gsa.IdentityRefused):
+            message = ("Apple 不认当前登录身份（环境不匹配），已自动换身份重试仍失败。"
+                       "稍后再试，或换个网络重试。")
+        elif isinstance(last, gsa.ServiceRefused):
+            message = "Apple 登录服务拒绝了当前客户端，稍后再试。"
+        elif isinstance(last, gsa.NoCode):
+            message = ("Apple 发不出验证码。确认账号有受信任手机号，"
+                       "或稍后再试。")
+        elif last is None:
+            message = "Apple 登录服务无响应，检查网络后重试。"
+        else:
+            message = "Apple 登录失败：" + _redact_text(str(last))
+        raise StepError("login", message)
 
     def _save_session(self, ctx: Context) -> None:
         email = accounts_mod.normalize_email(
