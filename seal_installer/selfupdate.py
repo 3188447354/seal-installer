@@ -15,6 +15,7 @@ import os
 import re
 import shutil
 import tarfile
+import time
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -57,7 +58,9 @@ def _fetch(url: str, limit: int, timeout: float) -> bytes:
     if urlsplit(url).scheme != "https":
         raise ValueError("只接受 https 地址")
     request = urllib.request.Request(
-        url, headers={"User-Agent": "SealInstaller"}
+        url, headers={"User-Agent": "SealInstaller",
+                      "Cache-Control": "no-cache",
+                      "Pragma": "no-cache"}
     )
     with urllib.request.urlopen(request, timeout=timeout) as response:
         if urlsplit(response.geturl()).scheme != "https":
@@ -76,8 +79,13 @@ def fetch_installer_info(manifest_urls, public_key: bytes | None,
         return None
     fetch = fetcher or _fetch
     for url in manifest_urls:
+        # Pages/CDN 给 manifest.json 带 max-age=600 缓存：不加
+        # 时间戳绕缓存，发版后 10 分钟内查到的还是旧清单，
+        # 自动更新会误判「已是最新」。
+        bust = ("&" if "?" in url else "?") + f"_={int(time.time())}"
         try:
-            text = fetch(url, _MAX_MANIFEST_BYTES, timeout).decode("utf-8")
+            text = fetch(url + bust, _MAX_MANIFEST_BYTES,
+                         timeout).decode("utf-8")
             manifest = verify_signed_manifest(text, public_key, min_sequence)
         except Exception:
             continue
@@ -172,7 +180,7 @@ def stage_update(manifest_urls, public_key: bytes | None,
                  min_sequence: int, *, timeout: float = 6.0,
                  app_dir: Path | None = None,
                  bin_path: Path | None = None,
-                 current_version: str = __version__,
+                 current_version: str | None = None,
                  fetcher=None) -> UpdateResult:
     """查新版并下载校验暂存，不换入运行中的程序文件。
 
@@ -181,6 +189,14 @@ def stage_update(manifest_urls, public_key: bytes | None,
     旧版原样保留。
     """
     fetch = fetcher or _fetch
+    if current_version is None:
+        # exec 重启失败时磁盘已是新版、进程还是旧版：按磁盘版
+        # 比较，同一版不重复下载换入，更高版照常更新。
+        target0 = app_dir if app_dir is not None else install_dir()
+        on_disk = disk_version(target0) if target0 is not None else __version__
+        current_version = max(
+            (__version__, on_disk),
+            key=lambda v: _version_key(v) or ())
     info = fetch_installer_info(
         manifest_urls, public_key, min_sequence, timeout, fetcher)
     if info is None:

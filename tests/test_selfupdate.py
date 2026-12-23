@@ -86,7 +86,7 @@ class SelfUpdateTest(unittest.TestCase):
 
     def _fetcher(self, manifest_bytes, tarball):
         def fetch(url, limit, timeout):
-            return manifest_bytes if url.endswith("manifest.json") else tarball
+            return manifest_bytes if "manifest.json" in url else tarball
         return fetch
 
     def _run(self, version="9.9.9", tarball=None, manifest=None):

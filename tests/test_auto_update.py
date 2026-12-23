@@ -93,7 +93,7 @@ class StageApplyTest(unittest.TestCase):
             app_dir=self.app, bin_path=self.root / "bin" / "seal",
             current_version="0.1.78",
             fetcher=lambda url, limit, timeout:
-                manifest if url.endswith("manifest.json") else tarball)
+                manifest if "manifest.json" in url else tarball)
 
     def test_stage_does_not_swap_until_apply(self):
         result = self._stage(_tarball())
@@ -122,7 +122,7 @@ class AutoUpdateLoopTest(unittest.TestCase):
             server.stop()
 
     def _server(self, *, phase="idle", apply_status="updated",
-                interval=0.05):
+                interval=0.05, initial_delay=0.01):
         applied = threading.Event()
         restarted = threading.Event()
         staged = SimpleNamespace(version="9.9.9")
@@ -143,7 +143,7 @@ class AutoUpdateLoopTest(unittest.TestCase):
             log_provider=lambda: [],
             update_stager=stager, update_applier=applier,
             restart_handler=restart,
-            update_initial_delay=0.01, update_interval=interval,
+            update_initial_delay=initial_delay, update_interval=interval,
             update_busy_wait=0.02,
         )
         server.bridge._phase = phase
@@ -278,6 +278,118 @@ class HandoffTest(unittest.TestCase):
             self.assertIsNotNone(server._exchange_bootstrap("same-code"))
         finally:
             server.stop()
+
+
+class WakeCheckTest(unittest.TestCase):
+    """页面打开/回前台/轮询主动唤醒，不等 60 秒周期。"""
+
+    def setUp(self):
+        self.servers = []
+
+    def tearDown(self):
+        for server in self.servers:
+            server.stop()
+
+    def test_wake_interrupts_long_initial_delay(self):
+        helper = AutoUpdateLoopTest()
+        helper.servers = self.servers
+        server, applied, restarted = helper._server(
+            interval=30, initial_delay=30)
+        time.sleep(0.2)
+        self.assertFalse(applied.is_set())  # 还在等首查周期
+        self.assertTrue(server.request_update_check(force=True))
+        self.assertTrue(applied.wait(5))
+        self.assertTrue(restarted.wait(5))
+
+    def test_request_throttled(self):
+        helper = AutoUpdateLoopTest()
+        helper.servers = self.servers
+        server, applied, _restarted = helper._server(
+            interval=30, initial_delay=30)
+        server._update_last_check = time.monotonic()
+        # 刚查过：普通轮询与回前台都不重复刷清单
+        self.assertFalse(server.request_update_check())
+        self.assertFalse(server.request_update_check(force=True))
+        # 6 秒前查过：回前台可立即查，普通轮询仍节流
+        server._update_last_check = time.monotonic() - 6
+        self.assertFalse(server.request_update_check())
+        self.assertTrue(server.request_update_check(force=True))
+
+    def test_restart_failure_keeps_checking(self):
+        checks = []
+        staged = SimpleNamespace(version="9.9.9")
+
+        def stager():
+            checks.append(1)
+            if len(checks) == 1:
+                return UpdateResult("staged", "9.9.9", staged=staged)
+            return UpdateResult("current", "9.9.9")
+
+        server = GuideServer(
+            lambda mode, cb, cancelled: {}, "install",
+            log_provider=lambda: [],
+            update_stager=stager,
+            update_applier=lambda item: UpdateResult("updated", "9.9.9"),
+            restart_handler=lambda guide: False,  # exec 没成
+            update_initial_delay=0.01, update_interval=0.05,
+            update_busy_wait=0.02,
+        )
+        server.start()
+        self.servers.append(server)
+        deadline = time.time() + 5
+        while len(checks) < 3 and time.time() < deadline:
+            time.sleep(0.02)
+        # exec 失败后循环没死，后续版本仍能被查到
+        self.assertGreaterEqual(len(checks), 3)
+        self.assertFalse(server._restarting)
+
+    def test_page_poll_wakes_update_check(self):
+        page = (Path(__file__).resolve().parent.parent
+                / "seal_installer" / "page.html").read_text(encoding="utf-8")
+        self.assertIn('"/api/state" + (force ? "?wake=1" : "")', page)
+
+
+class ManifestCacheBustTest(unittest.TestCase):
+    def test_manifest_fetch_busts_cdn_cache(self):
+        seen = []
+        key, public = _keypair()
+        tarball = _tarball()
+        manifest = _manifest(key, "9.9.9", tarball)
+
+        def fetcher(url, limit, timeout):
+            seen.append(url)
+            return manifest if "manifest.json" in url else tarball
+
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Path(tmp) / ".seal" / "app"
+            (app / "seal_installer").mkdir(parents=True)
+            (app / "seal_installer" / "__init__.py").write_text(
+                '__version__ = "0.1.79"\n')
+            result = stage_update(
+                ("https://example.com/manifest.json",), public, 1,
+                app_dir=app, current_version="0.1.79", fetcher=fetcher)
+        self.assertEqual(result.status, "staged")
+        # Pages 给 manifest.json 带 10 分钟 CDN 缓存，必须绕开
+        self.assertIn("manifest.json?_=", seen[0])
+
+    def test_disk_newer_than_process_not_restaged(self):
+        # exec 重启失败：磁盘 9.9.9、进程旧版，清单还是 9.9.9
+        # 时按磁盘版判「已是最新」，不重复下载换入。
+        key, public = _keypair()
+        tarball = _tarball()
+        manifest = _manifest(key, "9.9.9", tarball)
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Path(tmp) / ".seal" / "app"
+            (app / "seal_installer").mkdir(parents=True)
+            (app / "seal_installer" / "__init__.py").write_text(
+                '__version__ = "9.9.9"\n')
+            result = stage_update(
+                ("https://example.com/manifest.json",), public, 1,
+                app_dir=app,
+                fetcher=lambda url, limit, timeout:
+                    manifest if "manifest.json" in url else tarball)
+        self.assertEqual(result.status, "current")
+        self.assertEqual(result.version, "9.9.9")
 
 
 if __name__ == "__main__":

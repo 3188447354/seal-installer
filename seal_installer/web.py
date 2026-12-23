@@ -36,7 +36,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from .orchestration import Callbacks, CancelledError, Event, StepError
 from .plan import DOCTOR_STEP, INSTALL_STEPS
@@ -742,6 +742,11 @@ class GuideServer:
         # 我的页版本行状态：暂存好等空闲/正在换入/失败待重试
         self._update_state = {"status": "idle", "version": ""}
         self._update_state_lock = threading.Lock()
+        # 页面打开/回前台/轮询主动唤醒检查，不等 60 秒周期；
+        # a-Shell 后台冻结恢复后第一次轮询即触发。
+        self._update_wake = threading.Event()
+        self._update_last_check = 0.0
+        self._applied_update_version = ""
         self.bridge.update_provider = self._update_state_snapshot
         self._active_posts = 0
         self._active_posts_lock = threading.Lock()
@@ -804,35 +809,88 @@ class GuideServer:
         with self._active_posts_lock:
             return self._active_posts == 0
 
+    def request_update_check(self, force: bool = False) -> bool:
+        """页面打开/回前台/轮询时主动触发检查（节流防刷清单）。
+
+        普通轮询两次检查至少隔 20 秒；回前台 force 至少隔
+        5 秒。返回是否已唤醒更新循环。
+        """
+        if self.update_stager is None and self.update_checker is None:
+            return False
+        if self._shutdown.is_set() or self._restarting:
+            return False
+        gap = 5.0 if force else 20.0
+        if self._update_last_check and \
+                time.monotonic() - self._update_last_check < gap:
+            return False
+        self._update_wake.set()
+        return True
+
+    def _wait_for_update(self, delay: float) -> bool:
+        """等周期或页面唤醒；返回 True 表示服务要停了。"""
+        deadline = time.monotonic() + max(0.0, delay)
+        while not self._shutdown.is_set():
+            if self._update_wake.is_set():
+                self._update_wake.clear()
+                return False
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            self._update_wake.wait(min(remaining, 0.5))
+        return True
+
     def _update_loop(self) -> None:
         # 后台自动更新：定期查签名清单 → 下载校验暂存（不换文件，
         # 不打断进行中的签名）→ 空闲时原子换入并重启进程加载新
         # 代码；页面盯版本号自动刷新，停留在当前页。失败保留旧版，
-        # 下个周期重试，绝不砖。
-        if self._shutdown.wait(self._update_initial_delay):
+        # 下个周期重试，绝不砖。页面打开/回前台/轮询可提前唤醒，
+        # 不必等满 60 秒；每次检查结果写日志，不再静默失败。
+        if self._wait_for_update(self._update_initial_delay):
             return
         staged = None
         while not self._shutdown.is_set():
             if staged is None:
+                self._update_wake.clear()
+                self._update_last_check = time.monotonic()
                 try:
                     if self.update_stager is not None:
                         result = self.update_stager()
-                        if getattr(result, "status", "") == "staged":
+                        status = getattr(result, "status", "")
+                        _log_line(
+                            "auto-update: check -> "
+                            f"{status or 'unknown'} "
+                            f"{getattr(result, 'version', '')} "
+                            f"{getattr(result, 'message', '')}".strip())
+                        if status == "staged":
                             staged = result.staged
                             self._set_update_state(
                                 "waiting", staged.version)
-                        elif getattr(result, "status", "") == "failed":
+                        elif status == "failed":
                             # 有新版但下载/校验失败，下个周期重试
                             self._set_update_state("failed")
                         else:  # current / unavailable：无新版或查不到
                             self._set_update_state("idle")
                     elif self.bridge._phase != "running":
                         self.update_checker()
-                except Exception:
+                except Exception as exc:
                     staged = None
                     self._set_update_state("idle")
+                    _log_line(f"auto-update: check error {exc}")
                 if staged is None:
-                    if self._shutdown.wait(self._update_interval):
+                    if self._wait_for_update(self._update_interval):
+                        return
+                    continue
+                if staged.version == self._applied_update_version:
+                    # 已换入但 exec 没成：同版不重复换，等更高版。
+                    try:
+                        from .selfupdate import discard_staged
+
+                        discard_staged(staged)
+                    except Exception:
+                        pass
+                    staged = None
+                    self._set_update_state("idle")
+                    if self._wait_for_update(self._update_interval):
                         return
                     continue
             if not self._idle_for_update():
@@ -854,6 +912,8 @@ class GuideServer:
                     # 换入失败已回滚旧版：清暂存，下个周期重新下载。
                     self._restarting = False
                     self._set_update_state("failed", staged.version)
+                    _log_line(
+                        f"auto-update: apply failed {staged.version}")
                     try:
                         from .selfupdate import discard_staged
 
@@ -861,24 +921,33 @@ class GuideServer:
                     except Exception:
                         pass
                     staged = None
-                    if self._shutdown.wait(self._update_interval):
+                    if self._wait_for_update(self._update_interval):
                         return
                     continue
                 _log_line(
                     f"auto-update: applied {staged.version}, restarting")
+                self._applied_update_version = staged.version
                 staged = None
+                restarted = False
                 if self.restart_handler is not None:
                     try:
                         # 成功时 exec 换进程不返回；返回 False/抛错
                         # 说明重启没成，旧进程继续服务（文件已是新版，
-                        # 页面刷新拿新页面，下次输 seal 加载新代码）。
-                        self.restart_handler(self)
-                    except Exception:
-                        pass
+                        # 页面刷新拿新页面）。循环不能就此退出，
+                        # 否则之后的新版再也不会自动更新。
+                        restarted = bool(self.restart_handler(self))
+                    except Exception as exc:
+                        _log_line(f"auto-update: restart error {exc}")
                 # 文件已是新版：版本行回到只显示当前版本
                 self._set_update_state("idle")
                 self._restarting = False
-                return
+                if restarted:
+                    return
+                _log_line(
+                    "auto-update: restart did not exec, "
+                    "keep checking for newer versions")
+                if self._wait_for_update(self._update_interval):
+                    return
 
     def stop(self) -> None:
         self._shutdown.set()
@@ -1582,6 +1651,7 @@ def _make_handler(guide: GuideServer) -> type[BaseHTTPRequestHandler]:
                            {"Location": "/", "Set-Cookie": cookie})
                 return
             if path == "/":
+                guide.request_update_check(force=True)
                 # 页面外壳不含秘密；引导码在 URL fragment 里，由页面 JS
                 # POST /api/bootstrap 换会话（内置浏览器不存 cookie）。
                 html, nonce = guide._page_html()
@@ -1592,6 +1662,10 @@ def _make_handler(guide: GuideServer) -> type[BaseHTTPRequestHandler]:
                 self._error(401, SESSION_INVALID)
                 return
             if path == "/api/state":
+                # 轮询主动触发更新检查（服务端节流）；回前台的
+                # force 轮询带 wake=1，立即查不等 60 秒周期。
+                wake = parse_qs(urlsplit(self.path).query).get("wake")
+                guide.request_update_check(force=bool(wake))
                 self._json(200, {"ok": True, "state": guide.bridge.snapshot()})
             elif path == "/api/log":
                 try:

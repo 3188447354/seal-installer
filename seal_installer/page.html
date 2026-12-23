@@ -5990,7 +5990,7 @@ async function poll(force) {
   const timer = controller
     ? setTimeout(() => controller.abort(), 5000) : null;
   try {
-    const result = await api("/api/state",
+    const result = await api("/api/state" + (force ? "?wake=1" : ""),
       controller ? {signal: controller.signal} : {});
     refreshLog();
     if (result.status === 200 && result.data.state) {
@@ -6682,7 +6682,7 @@ async function bootstrapSession() {
   /* 有存的令牌先直接用，失效时 api() 自动恢复；
      没有就走恢复链（引导码 → 记住口令 → 口令框）。 */
   if (!sessionToken) await recoverSession();
-  poll();
+  poll(true);  /* 打开页面立即触发更新检查，不等周期 */
 }
 
 /* 本地恢复原页面/页签（切后台重载后停在原处） */
