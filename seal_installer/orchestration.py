@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import io
 import json
 import os
@@ -3386,8 +3387,15 @@ class VendorCore:
             )
 
     # -- handoff / open ----------------------------------------------------
-    # 不做 Seal 交接（MJ 不要改 Seal 代码，交接包没人接）：
-    # handoff 步只记录签名状态供续签，绝不生成/写入交接包。
+    # Seal 不改代码、没有账号交接入口：Apple ID 密码/会话在 Seal 钥匙串
+    # 与加密保险库里（钥匙也在钥匙串），安装器写不进去，不生成交接包。
+    # 能走 Seal 现有入口的只有两件，失败都不阻塞已成功的安装：
+    # 1. 配对：Seal 的 Pairing.plist 在 Application Support，缺失时经
+    #    house_arrest VendContainer 直写安装器刚验证过的配对记录；
+    #    已有配对绝不覆盖。
+    # 2. 证书：p12+描述文件 zip 放进 Seal Documents/Inbox，Seal 打开时
+    #    自动扫描并弹证书导入确认，用户点一次「导入证书」。
+    #    同一张证书只放一次（保险库记指纹），续签不放。
 
     def handoff(self, ctx: Context) -> None:
         ctx.password = None
@@ -3398,6 +3406,105 @@ class VendorCore:
             pass
         self._save_record(ctx)
         ctx.event("handoff", "info", "Seal 已安装，签名状态已记录。")
+        if ctx.is_seal and ctx.session is not None and ctx.main_id:
+            self._seed_seal_pairing(ctx)
+            if ctx.mode == "install":
+                self._seed_seal_certificate(ctx)
+
+    def _seed_seal_pairing(self, ctx: Context) -> None:
+        payload = _seal_pairing_plist(ctx)
+        if payload is None:
+            return
+        from .vendor.baristore.device import services
+
+        directory = "/Library/Application Support/Seal"
+        path = directory + "/Pairing.plist"
+        afc = None
+        try:
+            afc = services.app_container(ctx.session, ctx.main_id, False)
+            try:
+                existing = afc.read_file(path, 1 << 20)
+            except Exception:
+                existing = b""
+            if existing:
+                ctx.event("handoff", "info", "Seal 已有配对，未覆盖。")
+                return
+            for parent in ("/Library", "/Library/Application Support",
+                           directory):
+                try:
+                    afc.mkdir(parent)
+                except Exception:
+                    pass  # 已存在
+            afc.write_file(path, io.BytesIO(payload), len(payload))
+            ctx.event("handoff", "info", "配对已写入 Seal，打开即可用。")
+        except Exception:
+            ctx.event("handoff", "info",
+                      "配对没能写入 Seal，打开 Seal 后在配对页导入或重新配对。")
+        finally:
+            if afc is not None:
+                try:
+                    afc.close()
+                except Exception:
+                    pass
+
+    def _seed_seal_certificate(self, ctx: Context) -> None:
+        cert = ctx.cert
+        profiles = [bytes(data) for data, _info in ctx.profiles.values()
+                    if data]
+        if cert is None or not getattr(cert, "der", None) \
+                or getattr(cert, "key", None) is None or not profiles:
+            return
+        fingerprint = hashlib.sha256(
+            bytes(cert.der)
+            + b"".join(hashlib.sha256(p).digest()
+                       for p in sorted(profiles))
+        ).hexdigest()
+        marker = "seal-cert-seeded:" + ctx.main_id
+        try:
+            if ctx.vault.get(marker) == fingerprint.encode():
+                return
+        except Exception:
+            pass
+        try:
+            p12 = bootstrap_package.no_password_p12(
+                bytes(cert.der), cert.key)
+        except Exception:
+            return
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("seal.p12", p12)
+            for index, profile in enumerate(profiles):
+                archive.writestr(
+                    "profile-%d.mobileprovision" % index, profile)
+        payload = buffer.getvalue()
+
+        from .vendor.baristore.device import services
+
+        afc = None
+        try:
+            afc = services.app_container(ctx.session, ctx.main_id, True)
+            try:
+                afc.mkdir("/Inbox")
+            except Exception:
+                pass  # 已存在
+            afc.write_file("/Inbox/SealCertificate.zip",
+                           io.BytesIO(payload), len(payload))
+        except Exception:
+            ctx.event("handoff", "info",
+                      "证书没能放入 Seal，可在签名证书页导出 p12 再导入。")
+            return
+        finally:
+            if afc is not None:
+                try:
+                    afc.close()
+                except Exception:
+                    pass
+        try:
+            ctx.vault.set(marker, fingerprint.encode())
+        except Exception:
+            pass
+        ctx.event("handoff", "info",
+                  "证书已放入 Seal，打开后点「导入证书」确认，密码留空。")
 
     def open(self, ctx: Context) -> None:
         from .vendor.baristore import ashell
@@ -3415,6 +3522,57 @@ class VendorCore:
         self._save_record(ctx)
 
 # --- 辅助 -------------------------------------------------------------------
+
+
+def _seal_pairing_plist(ctx: Context) -> bytes | None:
+    """Seal PairingStore 能直接读的 RemotePairing plist。
+
+    字段对齐 Seal normalizedRemotePairingDictionary：public_key /
+    private_key（32 字节）/ identifier / alt_irk（16 字节）/ UDID。
+    材料不全返回 None，绝不写半截配对。
+    """
+    record: dict = {}
+    pairing = ctx.pairing_record
+    host = getattr(pairing, "host", None)
+    base_dict = getattr(host, "base_dict", None)
+    if callable(base_dict):
+        try:
+            record = dict(base_dict())
+        except Exception:
+            record = {}
+    if not record:
+        try:
+            raw = ctx.vault.get(secret_store.PAIRING_RECORD)
+        except Exception:
+            raw = None
+        if raw:
+            try:
+                parsed = plistlib.loads(bytes(raw))
+            except Exception:
+                parsed = None
+            if isinstance(parsed, dict):
+                record = {key: parsed[key] for key in
+                          ("public_key", "private_key", "identifier",
+                           "alt_irk") if key in parsed}
+    private = record.get("private_key")
+    public = record.get("public_key")
+    identifier = record.get("identifier")
+    if not (isinstance(private, (bytes, bytearray)) and len(private) == 32
+            and isinstance(public, (bytes, bytearray)) and len(public) == 32
+            and isinstance(identifier, str) and identifier.strip()):
+        return None
+    result = {
+        "public_key": bytes(public),
+        "private_key": bytes(private),
+        "identifier": identifier,
+    }
+    alt_irk = record.get("alt_irk")
+    if isinstance(alt_irk, (bytes, bytearray)) and len(alt_irk) == 16:
+        result["alt_irk"] = bytes(alt_irk)
+    udid = ctx.udid or getattr(getattr(pairing, "peer", None), "udid", "")
+    if udid:
+        result["UDID"] = str(udid)
+    return plistlib.dumps(result, fmt=plistlib.FMT_XML)
 
 
 def _route_message(error: str) -> str:
