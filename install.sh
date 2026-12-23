@@ -28,17 +28,11 @@ else
     ok=0
   fi
 
-  if [ "$ok" = 1 ]; then
-    echo "正在下载 Seal 安装器..."
-    curl -fsSL -o "$WORK/seal-installer.tar.gz" "$TARBALL" || {
-      echo "下载失败：检查网络后重新运行这一行。"
-      ok=0
-    }
-  fi
-
-  # 校验下载包。正式发布时 EXPECTED_SHA 由发布清单注入；
-  # 找不到任何校验工具时拒绝安装，不裸奔。
-  if [ "$ok" = 1 ] && [ -n "$EXPECTED_SHA" ]; then
+  # 校验下载包：算 SHA-256 与 EXPECTED_SHA 比对。
+  # a-Shell mini 没有 sha256sum/shasum/openssl，用自带 python3 脚本文件算
+  # （不用 python3 -c，ios_system 会重新拆分参数）。
+  # 找不到任何校验工具时 actual 为空，校验不过，拒绝裸奔。
+  verify_pkg() {
     actual=""
     if command -v sha256sum >/dev/null 2>&1; then
       actual=$(sha256sum "$WORK/seal-installer.tar.gz" | awk '{print $1}')
@@ -47,17 +41,54 @@ else
     elif command -v openssl >/dev/null 2>&1; then
       actual=$(openssl dgst -sha256 "$WORK/seal-installer.tar.gz" | awk '{print $NF}')
     elif command -v python3 >/dev/null 2>&1; then
-      # a-Shell mini 没有 sha256sum/shasum/openssl，用自带 python3 算。
       printf '%s\n' 'import hashlib,sys' 'print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' > "$WORK/sha256.py"
       actual=$(python3 "$WORK/sha256.py" "$WORK/seal-installer.tar.gz")
     fi
-    if [ -z "$actual" ]; then
-      echo "找不到 SHA-256 校验工具，拒绝安装未校验的包。"
-      ok=0
-    elif [ "$actual" != "$EXPECTED_SHA" ]; then
-      echo "安装包校验失败（SHA-256 不一致），拒绝安装。"
-      ok=0
-    fi
+    [ -n "$actual" ] && [ "$actual" = "$EXPECTED_SHA" ]
+  }
+
+  # 下载救援：真机 github.com 下载常被掐（截断后大小/SHA 不一致）。
+  # 主地址用 shell 循环重试 3 次（a-Shell curl 的 --retry 支持性未知）；
+  # 下载失败或 SHA 不一致，自动改走 Pages 镜像 b64，解码后照常验 SHA；
+  # 镜像也失败才报错。
+  pkg_ok=0
+  if [ "$ok" = 1 ]; then
+    echo "正在下载 Seal 安装器..."
+    attempt=1
+    while [ "$attempt" -le 3 ]; do
+      if curl -fsSL -o "$WORK/seal-installer.tar.gz" "$TARBALL"; then
+        if [ -z "$EXPECTED_SHA" ] || verify_pkg; then
+          pkg_ok=1
+          break
+        fi
+      fi
+      attempt=$((attempt + 1))
+      [ "$attempt" -le 3 ] && sleep 2
+    done
+  fi
+
+  if [ "$ok" = 1 ] && [ "$pkg_ok" = 0 ]; then
+    echo "主地址下载不完整，改走镜像..."
+    attempt=1
+    while [ "$attempt" -le 3 ]; do
+      if curl -fsSL -o "$WORK/seal-installer.tar.gz.b64" "$BASE/seal-installer.tar.gz.b64" &&
+        command -v python3 >/dev/null 2>&1; then
+        printf '%s\n' 'import base64,sys' 'data=open(sys.argv[1],"rb").read()' 'open(sys.argv[2],"wb").write(base64.b64decode(data))' > "$WORK/decode_b64.py"
+        if python3 "$WORK/decode_b64.py" "$WORK/seal-installer.tar.gz.b64" "$WORK/seal-installer.tar.gz"; then
+          if [ -z "$EXPECTED_SHA" ] || verify_pkg; then
+            pkg_ok=1
+            break
+          fi
+        fi
+      fi
+      attempt=$((attempt + 1))
+      [ "$attempt" -le 3 ] && sleep 2
+    done
+  fi
+
+  if [ "$ok" = 1 ] && [ "$pkg_ok" = 0 ]; then
+    echo "下载失败或安装包校验不一致：检查网络后重新运行这一行。"
+    ok=0
   fi
 
   if [ "$ok" = 1 ]; then
