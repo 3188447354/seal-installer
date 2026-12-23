@@ -21,7 +21,10 @@
       源自 BariStore MIT，见 VENDOR.md；商店/JIT/LiveContainer 已裁掉）
 - [x] 安装编排层（doctor→配对→登录→下载→门户→签名→安装→交接→打开，
       含 `seal refresh` 描述文件快捷刷新；回调接口供命令行与后续本地页面共用）
-- [x] 交接包生成侧（AES-GCM 一次性加密包 + 无口令 P12 + `seal://bootstrap`）
+- [x] 交接包生成侧（AES-GCM 一次性加密包 + 无口令 P12 + `seal://bootstrap`；
+      签 Seal 本体——含用户上传的 Seal IPA，按 Bundle ID 识别——自动生成，
+      house_arrest 写 Seal Documents 并回读核对，引导页「打开 Seal 完成交接」
+      按钮交付一次性密钥；交接失败明说，不假装成功）
 - [ ] 原生 Seal bootstrap 导入（Seal 侧未实现，见 BOOTSTRAP.md）
 - [x] 本地引导页面（127.0.0.1 一次性会话、CSRF/CSP、最小 API、
       配对码画中画保活；a-Shell 内默认页面，--terminal 走终端）

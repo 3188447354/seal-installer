@@ -24,7 +24,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from .assetcar import MAX_CAR_BYTES, convert_cgbi_png, extract_car_icon
-from .identity import CANONICAL_BUNDLE_ID
+from .identity import CANONICAL_BUNDLE_ID, is_seal_bundle_id
 from .state import StateStore
 
 MAX_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024
@@ -75,6 +75,14 @@ class AppRecord:
         return self.source == "seal"
 
     @property
+    def is_seal_package(self) -> bool:
+        """Seal 本体包（官方记录或用户上传的 Seal IPA）。
+
+        交接/签名身份按这个认，不按 source：只装上传包后，
+        上传的 Seal 也必须走 bootstrap 交接。"""
+        return self.is_seal or is_seal_bundle_id(self.bundle_id)
+
+    @property
     def pending(self) -> bool:
         # 内置 Seal 已去掉：待安装只放用户上传的包；
         # 已装的 Seal 记录保留在已安装可续签，不再回待安装。
@@ -97,6 +105,7 @@ class AppRecord:
         data = {
             "id": self.id,
             "source": self.source,
+            "is_seal_package": self.is_seal_package,
             "name": self.name,
             "version": self.version,
             "installed_version": self.installed_version or self.version,
@@ -605,6 +614,18 @@ class AppRegistry:
                 return None
             if record is None and not (installed_at and signed_id):
                 return None
+            if record is None and signed_id:
+                # 上传的 Seal 包安装后保险库记录也会同步到这里：
+                # 已有同签名身份的上传记录就认它，不再造一条
+                # seal-official 重复记录（已安装列表出现两个 Seal）。
+                existing = next(
+                    (r for r in self._records.values()
+                     if r.installed
+                     and r.signed_id.lower() == signed_id.lower()),
+                    None,
+                )
+                if existing is not None:
+                    return existing
             if record is None:
                 record = AppRecord(
                     id=SEAL_APP_ID,

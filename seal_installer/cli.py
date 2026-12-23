@@ -242,8 +242,17 @@ def _run_installer(mode: str, use_page: bool | None = None) -> int:
             if result.expires
             else "7 天后"
         )
-        print(f"\nSeal {result.version} 已安装并打开，可用到 {until}。")
+        print(f"\nSeal {result.version} 已安装，可用到 {until}。")
         print("过期后回到 a-Shell mini 运行 seal refresh 救援。")
+    # 交接状态如实说，不假装已交接；一次性密钥不打印到终端。
+    if result.bootstrap_status == "failed":
+        print(result.bootstrap_error)
+    elif result.bootstrap_status == "ready":
+        print("交接包已放进 Seal，但还没打开完成交接；"
+              "运行 seal 打开页面，点已安装 Seal 里的"
+              "「打开 Seal 完成交接」（30 分钟内有效）。")
+    elif result.bootstrap_status == "opened":
+        print("已打开 Seal 完成交接，账号、证书和配对会在 Seal 里自动导入。")
     return 0
 
 

@@ -22,6 +22,14 @@ before it was a rule; PAIRING.md tells the whole story):
 * a-Shell must keep running while Settings is in front: that is the page's
   job (a silent sound and Picture in Picture, PAIRING.md); a second that took
   much longer than a second is reported as a suspension.
+* The network is re-discovered while announcing. The pair card itself tells
+  the user to check Wi-Fi and the loopback VPN, so both may be toggled
+  after tapping Pair: an announcement pinned to the Wi-Fi address found at
+  tap time then goes to an address this device no longer has, its A record
+  points nowhere, and Settings lists nothing. On a change the ways, the
+  query sockets and the A record are rebuilt around the same identity,
+  name, port and code (the cache-flush A record replaces the old address;
+  no goodbye, which would withdraw the PTR/SRV/TXT names too).
 """
 
 import json
@@ -40,6 +48,9 @@ from . import host, identity, mdns, netinfo, ways
 FAST_FOR = float("inf")
 MAX_TRIES = 3
 SERVICE = identity.SERVICE_TYPE + ".local"
+# 广播期间重探网络的间隔：用户点配对后切 Wi-Fi/回环 VPN，
+# 旧地址广播发到不存在的地址、A 记录指空，系统里没有选项。
+NET_REFRESH = 5.0
 
 
 def new_code():
@@ -97,6 +108,12 @@ class Announcer:
         self.query_socks = []
         self.questions_seen = 0
         self._last_answer = 0.0
+        self._discover = netinfo.discover
+        self._net_key = None
+        self._net_checked = 0.0
+        self._net_lost = False
+        self._query_expected = 0
+        self._query_reopen_at = 0.0
         self.net = None
         self.listener = None
         self.ann = None
@@ -113,25 +130,22 @@ class Announcer:
     def start(self):
         os.makedirs(self.dir, exist_ok=True)
         self.sweep()
-        info = self.info or netinfo.discover()
+        info = self.info or self._discover()
         net = ways.Net(info)
         self.net = net
+        self._net_key = self._key_of(net)
+        self._net_checked = time.time()
         if not net.ip:
             self.error = "no Wi-Fi IPv4 address: join Wi-Fi"
             self._set("failed", self.error)
             return False
-        for wid in self.way_ids:
-            w = ways.Way(net, wid)
-            try:
-                w.open()
-                self.ways.append(w)
-            except (OSError, ValueError) as e:
-                self.log("way %s not used: %s" % (wid, ways.err_text(e) if isinstance(e, OSError) else e))
+        self.ways = self._open_ways(net)
         if not self.ways:
             self.error = "no way to announce on this network"
             self._set("failed", self.error)
             return False
         self.query_socks = self._open_query_sockets(net)
+        self._query_expected = len(self.query_socks)
         self.identity = identity.HostIdentity.generate()
         self.listener = listen()
         port = self.listener.getsockname()[1]
@@ -154,6 +168,68 @@ class Announcer:
         return True
 
     # -- the loop ---------------------------------------------------------------------
+
+    def _open_ways(self, net):
+        opened = []
+        for wid in self.way_ids:
+            w = ways.Way(net, wid)
+            try:
+                w.open()
+                opened.append(w)
+            except (OSError, ValueError) as e:
+                self.log("way %s not used: %s" % (wid, ways.err_text(e) if isinstance(e, OSError) else e))
+        return opened
+
+    @staticmethod
+    def _key_of(net):
+        return (net.ip, net.broadcast, net.iface, net.ifindex,
+                net.v6, tuple(net.v6_global))
+
+    def _refresh_net(self):
+        """Re-discover the network; rebuild ways/query sockets/A record
+        around the same identity, name, port and code when it changed
+        (Wi-Fi or VPN toggled after tapping Pair). Injected net_info is
+        fixed by the caller and never refreshed. A temporarily lost
+        Wi-Fi keeps the old ways and retries next cycle: withdrawing
+        would only make the entry vanish for good."""
+        if self.info is not None or self.ann is None:
+            return
+        net = ways.Net(self._discover())
+        if not net.ip:
+            if not self._net_lost:
+                self._net_lost = True
+                self.log("Wi-Fi address gone while announcing; "
+                         "waiting for it to come back")
+            return
+        self._net_lost = False
+        if self._key_of(net) == self._net_key:
+            return
+        opened = self._open_ways(net)
+        if not opened:
+            self.log("network changed to %s but no way opens on it; "
+                     "keeping the old ways" % net.ip)
+            return
+        old_ways, self.ways = self.ways, opened
+        for w in old_ways:
+            w.close()
+        for sock in self.query_socks:
+            try:
+                sock.close()
+            except OSError:
+                pass
+        self.query_socks = self._open_query_sockets(net)
+        self._query_expected = len(self.query_socks)
+        self.net = net
+        self._net_key = self._key_of(net)
+        # 同身份/同名/同端口，只换 A 记录地址：cache-flush 的
+        # A 记录顶掉旧地址，PTR/SRV/TXT 不动，系统列表不闪退。
+        self.ann = mdns.Announcement(
+            self.ann.service, self.ann.instance, self.ann.host,
+            [net.ip], self.ann.port, self.ann.txt)
+        self._remember()
+        self.log("network changed; re-announcing “%s” on %s through %s"
+                 % (self.name, net.ip, ", ".join(w.id for w in self.ways)))
+        self._send(self.ttl)
 
     def _send(self, ttl):
         packet = self.ann.packet(ttl)
@@ -269,7 +345,18 @@ class Announcer:
                 data, addr = sock.recvfrom(9000)
             except (BlockingIOError, InterruptedError):
                 return
-            except OSError:
+            except OSError as e:
+                # 挂起/切网后提问 socket 可能已死：留在 select 集里
+                # 会一直报可读、空转烧 CPU，还永远听不到系统提问。
+                # 摘掉关掉，循环里定时重开。
+                self.log("query listener died (%s); reopening" % ways.err_text(e))
+                if sock in self.query_socks:
+                    self.query_socks.remove(sock)
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+                self._query_reopen_at = time.time() + 2.0
                 return
             for dest, packet in self._answer_query(data, addr):
                 try:
@@ -292,10 +379,49 @@ class Announcer:
                         self.log("announced sent %s" % ", ".join(
                             "%s=%d/%d" % (w.id, w.sent, w.failed)
                             for w in self.ways))
+                if now - self._net_checked >= NET_REFRESH:
+                    self._net_checked = now
+                    try:
+                        self._refresh_net()
+                    except Exception as e:
+                        # 重探失败不能杀广播线程：旧路继续发。
+                        self.log("network re-check failed: %s" % e)
+                if (self._query_expected
+                        and len(self.query_socks) < self._query_expected
+                        and now >= self._query_reopen_at
+                        and self.net is not None):
+                    for sock in self.query_socks:
+                        try:
+                            sock.close()
+                        except OSError:
+                            pass
+                    self.query_socks = self._open_query_sockets(self.net)
+                    if self.query_socks:
+                        self._query_expected = len(self.query_socks)
+                    # 一只都开不出来时保留期望数，5 秒后再试，
+                    # 不把提问应答一次性放弃。
+                    self._query_reopen_at = now + 5.0
                 for w in self.ways:
-                    w.drain()
-                ready = select.select(
-                    [self.listener] + self.query_socks, [], [], 0.2)[0]
+                    try:
+                        w.drain()
+                    except Exception:
+                        pass
+                try:
+                    ready = select.select(
+                        [self.listener] + self.query_socks, [], [], 0.2)[0]
+                except (OSError, ValueError) as e:
+                    # select 集里有已死 socket：清掉提问 socket
+                    # 定时重开，广播本身继续，绝不退出循环撤公告。
+                    self.log("announce loop select failed (%s); "
+                             "dropping query listeners" % e)
+                    for sock in self.query_socks:
+                        try:
+                            sock.close()
+                        except OSError:
+                            pass
+                    self.query_socks = []
+                    self._query_reopen_at = now + 2.0
+                    continue
                 for sock in ready:
                     if sock is not self.listener:
                         self._drain_queries(sock)
@@ -424,7 +550,7 @@ class Announcer:
             return
         a = mdns.Announcement(r["service"], r["instance"], r["host"], r["addresses"], r["port"],
                               [tuple(kv) for kv in r["txt"]])
-        net = ways.Net(self.info or netinfo.discover())
+        net = ways.Net(self.info or self._discover())
         # goodbye 走 ways.DEFAULT：绑 5353 的 socket 会抢
         # mDNSResponder 的包（见 flow.py），sweep 时也不能开。
         for wid in ways.DEFAULT:

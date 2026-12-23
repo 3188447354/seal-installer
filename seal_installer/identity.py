@@ -19,6 +19,28 @@ def seal_bundle_id(team_id: str) -> str:
     return f"{CANONICAL_BUNDLE_ID}.{team}"
 
 
+def is_seal_bundle_id(bundle_id: object) -> bool:
+    """这个 Bundle ID 是不是 Seal 本体。
+
+    内置官方包已去掉、只装用户上传包，交接不能再只认
+    source == "seal"：用户上传的 Seal IPA 原始 ID 是
+    com.mjorb.seal，已签名导出再导入的带 Team 后缀
+    com.mjorb.seal.<TeamID>，两种都认。扩展 ID
+    （com.mjorb.seal.LiveActivity 等）不是本体，不认——
+    后缀必须是 TeamID 形态（6–12 位字母数字且含数字或
+    全大写，避开 LiveActivity 这类纯字母驼峰后缀）。"""
+    text = str(bundle_id or "").strip()
+    if text.lower() == CANONICAL_BUNDLE_ID:
+        return True
+    prefix = CANONICAL_BUNDLE_ID + "."
+    if not text.lower().startswith(prefix):
+        return False
+    suffix = text[len(prefix):]
+    if not _TEAM_RE.match(suffix):
+        return False
+    return any(c.isdigit() for c in suffix) or suffix.upper() == suffix
+
+
 def extension_bundle_id(original: str, mapped_main: str) -> str:
     """把扩展 Bundle ID 映射到已映射的主 Bundle ID 之下。"""
     original_lower = original.lower()

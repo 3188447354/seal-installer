@@ -21,8 +21,9 @@ def fresh_display_name():
     """每次配对一个带随机后缀的新名字。系统配对列表里已有旧身份
     （Seal/旧 Seal Installer）时，恒定名可能被系统归入已配对、
     不在「其他设备」列出；新 identifier 配新名字，系统必列新
-    选项。"""
-    return "%s %04X" % (DISPLAY_NAME, int.from_bytes(os.urandom(2), "big"))
+    选项。后缀 6 位十六进制：配对次数多了 4 位后缀会与某个
+    已配对旧名撞名，又被归入已配对不列出。"""
+    return "%s %06X" % (DISPLAY_NAME, int.from_bytes(os.urandom(3), "big"))
 TRIES = announcer.MAX_TRIES
 WAIT_FOR_DEVICE = 10 * 60
 # The first sends happen with a-Shell in front (the tap on Pair), where iOS

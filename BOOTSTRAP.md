@@ -111,6 +111,24 @@ Seal 才能做到装好即长期可用。不交接则 authToken 过期后
   设备 UDID 五项与 Seal 的 ProvisioningProfileBinding 一致。
 - 版本字段不改写，主 App 与扩展版本同步。
 
+## 安装器侧实现状态
+
+- 签 Seal 本体自动交接：官方记录与用户上传的 Seal IPA
+  （原始 ID `com.mjorb.seal` 或带 Team 后缀）都认，
+  普通上传包不交接。签名身份/Info.plist 改写走 Seal 规则。
+- 生成前校验证书/账号会话/配对/团队/UDID/描述文件齐全，
+  缺任一不写半截包，明说交接没完成。
+- house_arrest 先 VendContainer 写
+  `Documents/SealBootstrap.sealbootstrap`，失败退
+  VendDocuments 写 Documents 根；写后回读逐字节核对，
+  一致才报 ready。
+- 页面流程不自动打开：完成抽屉与已安装 Seal 操作页给
+  「打开 Seal 完成交接」按钮，点开
+  `seal://bootstrap?package=&key=` 一次性密钥（30 分钟
+  过期后按钮禁用/不下发）；终端流程保持自动打开。
+- 交接失败（写包/回读/状态不全）整轮仍报 Seal 已安装，
+  但结果标 failed 并明说原因与重试路径，不假装已交接。
+
 ## 待真机验证
 
 1. house_arrest 写 Seal Documents 的路径形态与未首启时目录是否存在。

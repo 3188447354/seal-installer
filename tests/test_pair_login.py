@@ -1206,5 +1206,105 @@ class QueryResponderKeepaliveTest(unittest.TestCase):
         self.assertIn("a-Shell", pair_card)
 
 
+class AnnouncerNetworkChangeTest(unittest.TestCase):
+    """点配对后切 Wi-Fi/回环 VPN：广播不能钉死在点按时的旧
+    地址上发、A 记录不能指空，否则开发者模式里没有选项。
+    网络变了同身份/同名/同端口/同码重建投递与 A 记录；
+    Wi-Fi 暂时没了保留旧路等它回来，不撤公告。"""
+
+    def _net(self, addr):
+        return {"wifi": {"addr": addr,
+                         "broadcast": "127.255.255.255",
+                         "iface": "en0", "ifindex": 1},
+                "v6": None, "inet6s": []}
+
+    def test_network_change_rebuilds_ways_and_a_record(self):
+        from seal_installer.vendor.baristore.pairing import announcer
+        events = []
+        ann = announcer.Announcer(
+            tempfile.mkdtemp(), "Seal Installer ABC123",
+            way_ids=("uni-wifi",),
+            on_state=lambda st, text: events.append((st, text)))
+        ann._discover = lambda: self._net("127.0.0.1")
+        try:
+            self.assertTrue(ann.start())
+            code, instance, host = ann.code, ann.ann.instance, ann.ann.host
+            port, txt = ann.ann.port, list(ann.ann.txt)
+            old_ways = list(ann.ways)
+            self.assertEqual(ann.ann.addresses, ["127.0.0.1"])
+            # 网络没变：不重建
+            ann._refresh_net()
+            self.assertEqual(ann.ways, old_ways)
+            # Wi-Fi 地址变了：同身份/名/端口/码，换投递与 A 记录
+            ann._discover = lambda: self._net("127.0.0.2")
+            ann._refresh_net()
+            self.assertEqual(ann.net.ip, "127.0.0.2")
+            self.assertEqual(ann.ann.addresses, ["127.0.0.2"])
+            self.assertEqual(
+                (ann.code, ann.ann.instance, ann.ann.host,
+                 ann.ann.port, ann.ann.txt),
+                (code, instance, host, port, txt))
+            self.assertNotEqual(ann.ways, old_ways)
+            self.assertEqual(ann.ways[0].dests,
+                             [("127.0.0.2", 5353)])
+            # Wi-Fi 暂时没了：保留旧路与公告，等它回来再重建
+            kept_ways, kept_ann = list(ann.ways), ann.ann
+            ann._discover = lambda: {"wifi": None, "v6": None,
+                                     "inet6s": []}
+            ann._refresh_net()
+            self.assertEqual(ann.ways, kept_ways)
+            self.assertIs(ann.ann, kept_ann)
+            ann._discover = lambda: self._net("127.0.0.3")
+            ann._refresh_net()
+            self.assertEqual(ann.ann.addresses, ["127.0.0.3"])
+        finally:
+            ann.stop()
+
+    def test_dead_query_socket_dropped_and_reopen_scheduled(self):
+        # 挂起/切网后提问 socket 已死：留在 select 集里空转且
+        # 永远听不到系统提问。必须摘除并安排重开。
+        from seal_installer.vendor.baristore.pairing import announcer
+        ann = announcer.Announcer("/tmp", "Seal Installer ABC123")
+
+        class DeadSock:
+            closed = False
+
+            def recvfrom(self, size):
+                raise OSError(32, "Broken pipe")
+
+            def close(self):
+                self.closed = True
+
+        sock = DeadSock()
+        ann.query_socks = [sock]
+        ann._drain_queries(sock)
+        self.assertEqual(ann.query_socks, [])
+        self.assertTrue(sock.closed)
+        self.assertGreater(ann._query_reopen_at, 0)
+
+    def test_display_name_suffix_six_hex(self):
+        # 后缀 4 位配对多了会与已配对旧名撞名被归入已配对
+        from seal_installer.vendor.baristore.pairing import flow
+        for _ in range(20):
+            self.assertRegex(flow.fresh_display_name(),
+                             r"^Seal Installer [0-9A-F]{6}$")
+
+    def test_page_keepalive_recovery_paths(self):
+        page = Path("seal_installer/page.html").read_text()
+        start = page.index("function startPip() {")
+        body = page[start:page.index("function stopPip() {")]
+        # PiP 不支持/开不了不能 return 掉静音音频+保活定时器
+        self.assertNotIn("return;", body)
+        self.assertIn("pipUnsupported = true", body)
+        self.assertLess(body.index("startKeepaliveAudio();"),
+                        body.index("webkitSetPresentationMode"))
+        # 安装/续签触发广播的弹窗按钮在手势内补开保活
+        self.assertIn("onClick: () => startPip()", page)
+        # 页面重载后点配对卡任意处补开保活
+        self.assertIn('$("pair-card").addEventListener("click"', page)
+        # 广播中保活没开时明说先开画中画再切设置
+        self.assertIn("切到系统设置前先点「开启画中画」保活", page)
+
+
 if __name__ == "__main__":
     unittest.main()

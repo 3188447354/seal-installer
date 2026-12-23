@@ -3684,7 +3684,7 @@ function buildDrawerSkeleton() {
     const nameRow = addRow("App 名称");
     nodes.nameVal = el("span", "meta-val", signNameValue);
     nameRow.appendChild(nodes.nameVal);
-    if (app.source !== "seal") {
+    if (!app.is_seal_package) {
       nameRow.classList.add("clickable");
       nameRow.appendChild(chevNode());
       nameRow.addEventListener("click", openNameSubDrawer);
@@ -3693,7 +3693,7 @@ function buildDrawerSkeleton() {
     nodes.iconVal = el("span", "meta-val",
       app.custom_icon ? "已更换" : "使用原图");
     iconRow.appendChild(nodes.iconVal);
-    if (app.source !== "seal") {
+    if (!app.is_seal_package) {
       iconRow.classList.add("clickable");
       iconRow.appendChild(chevNode());
       iconRow.addEventListener("click", openIconSubDrawer);
@@ -3714,7 +3714,7 @@ function buildDrawerSkeleton() {
     nodes.memoryVal = el("span", "meta-val",
       {auto: "自动", off: "关闭", on: "开启"}[signMemory] || "自动");
     memoryRow.appendChild(nodes.memoryVal);
-    if (app.source !== "seal") {
+    if (!app.is_seal_package) {
       memoryRow.classList.add("clickable");
       memoryRow.appendChild(chevNode());
       memoryRow.addEventListener("click", openMemorySubDrawer);
@@ -3758,6 +3758,17 @@ function buildDrawerSkeleton() {
       ["签名账户", "本机私钥", "描述文件", "有效期至", "Bundle ID"]);
     nodes.metaVals = meta.vals;
     body.appendChild(meta.card);
+    nodes.bootstrapButton = el("button", "big hidden",
+      "打开 Seal 完成交接");
+    nodes.bootstrapButton.type = "button";
+    nodes.bootstrapUrl = "";
+    nodes.bootstrapButton.addEventListener("click", () => {
+      const url = nodes.bootstrapUrl || "";
+      if (url.indexOf("seal://bootstrap?package=") === 0) {
+        window.location.href = url;
+      }
+    });
+    foot.appendChild(nodes.bootstrapButton);
     nodes.renew = el("button", "big", "立即续签");
     nodes.renew.type = "button";
     nodes.renew.addEventListener("click", () => {
@@ -3781,6 +3792,20 @@ function buildDrawerSkeleton() {
     nodes.segments = progress.segments;
     body.appendChild(progress.card);
     /* 进度抽屉只留进度卡：账户/证书/Bundle ID 在应用操作页看 */
+    /* Seal 交接：包已写进 Seal Documents 后给按钮，点开
+       seal://bootstrap 一次性密钥链接完成交接；没就位不显示，
+       不给假按钮。 */
+    nodes.bootstrapButton = el("button", "big hidden",
+      "打开 Seal 完成交接");
+    nodes.bootstrapButton.type = "button";
+    nodes.bootstrapUrl = "";
+    nodes.bootstrapButton.addEventListener("click", () => {
+      const url = nodes.bootstrapUrl || "";
+      if (url.indexOf("seal://bootstrap?package=") === 0) {
+        window.location.href = url;
+      }
+    });
+    foot.appendChild(nodes.bootstrapButton);
     /* wd 失败态 footer 有重试入口（primaryRecoveryTitle/重试） */
     nodes.retryButton = el("button",
       "big retry-reserve " + (isTask ? "hidden" : "reserve-hidden"), "重试");
@@ -3868,6 +3893,21 @@ function updateFootButton(running, done, failed) {
   setClass(nodes.footButton,
     running || canRetry ? "big outline" : "big");
   setText(nodes.footButton, running ? "取消" : (done ? "完成" : "关闭"));
+}
+function updateBootstrapButton(state) {
+  const nodes = drawerNodes;
+  if (!nodes || !nodes.bootstrapButton) return;
+  const result = (state && state.result) || {};
+  const ready = state && state.phase === "done" &&
+    result.bootstrap_status === "ready" && result.bootstrap_url;
+  nodes.bootstrapButton.classList.toggle("hidden", !ready);
+  nodes.bootstrapUrl = ready ? result.bootstrap_url : "";
+  if (!ready) return;
+  const expired = result.bootstrap_expires_at &&
+    result.bootstrap_expires_at * 1000 <= Date.now();
+  nodes.bootstrapButton.disabled = !!expired;
+  setText(nodes.bootstrapButton, expired
+    ? "交接包已过期，重新续签再交接" : "打开 Seal 完成交接");
 }
 function phaseNotCancelled() {
   return !lastState || lastState.phase !== "cancelled";
@@ -4285,6 +4325,15 @@ function renderDrawer(state) {
       ["Bundle ID", app.signed_id || app.bundle_id || "—"]
     ]);
     setText(nodes.del, "删除记录");
+    const pending = state && state.bootstrap_pending;
+    const showBootstrap = !!(app.is_seal_package && pending
+      && pending.url
+      && (!pending.expires_at
+        || pending.expires_at * 1000 > Date.now()));
+    if (nodes.bootstrapButton) {
+      nodes.bootstrapButton.classList.toggle("hidden", !showBootstrap);
+      nodes.bootstrapUrl = showBootstrap ? pending.url : "";
+    }
     return;
   }
 
@@ -4331,8 +4380,12 @@ function renderDrawer(state) {
   /* 进度抽屉：正在签名 / 正在续签 */
   const kind = drawerKind;
   const queueTotal = state ? (state.queue_total || 0) : 0;
+  const bootstrap = done && state && state.result
+    ? (state.result.bootstrap_status || "") : "";
+  updateBootstrapButton(state);
   setText($("drawer-title"), done
-    ? (queueTotal > 1 ? "全部续签完成"
+    ? (bootstrap === "failed" ? "交接未完成"
+      : queueTotal > 1 ? "全部续签完成"
       : kind === "refresh" ? "续签完成" : "签名完成")
     : failed
       ? (phase === "cancelled" ? "已取消"
@@ -4342,7 +4395,11 @@ function renderDrawer(state) {
         ? "一键续签全部 " + state.queue_position + "/" + queueTotal
         : (kind === "refresh" ? "正在续签" : "正在签名"));
   setStageTitle(nodes.stageTitle, done
-    ? (queueTotal > 1 ? "全部续签成功"
+    ? (bootstrap === "failed"
+        ? (kind === "refresh" ? "续签成功，交接未完成"
+          : "安装成功，交接未完成")
+      : bootstrap === "ready" ? "Seal 已安装，待完成交接"
+      : queueTotal > 1 ? "全部续签成功"
       : kind === "refresh" ? "续签成功" : "签名并安装成功")
     : failed
       ? ((state && state.error && state.error.title) || "失败")
@@ -4353,6 +4410,14 @@ function renderDrawer(state) {
         "，已完成 " + (state.queue_done || 0) + "/" + queueTotal +
         "。请保持页面打开。"
       : "请保持页面打开，不要锁屏或切换 App。")
+    : bootstrap === "ready"
+      ? "Seal 已安装，账号、证书和配对已打包放进 Seal。"
+        + "30 分钟内点下方「打开 Seal 完成交接」，Seal 会自动导入。"
+    : bootstrap === "opened"
+      ? "已打开 Seal 完成交接，账号、证书和配对会在 Seal 里自动导入。"
+    : bootstrap === "failed"
+      ? ((state.result && state.result.bootstrap_error)
+        || "Seal 已安装，但交接没完成。重新签名或续签一次会再交接。")
     : done && state && state.result && state.result.summary
       ? state.result.summary
     : done && state && state.result
@@ -4407,6 +4472,7 @@ function ensurePipStream() {
   video.muted = true;
 }
 let keepaliveAudio = null;
+let pipUnsupported = false;
 function startKeepaliveAudio() {
   /* 静音循环声保活：上游真机验证的是静音声+画中画一起才让
      a-Shell 在设置页前台时不被挂起；只有画中画时 muted 视频
@@ -4445,41 +4511,46 @@ function startPip() {
      小窗开不了 → 切设置 a-Shell 被挂起 → 广播停发 → 系统里
      没有配对选项。 */
   const video = $("pip-video");
-  if (!video) return;
+  /* 静音音频先开、且不因画中画开不了就放弃：保活是双路，
+     PiP 不支持/被拒时音频+定时器照样要跑，只剩一路也比
+     切设置立刻被挂起、广播停发强。 */
   startKeepaliveAudio();
-  ensurePipStream();
-  drawPipCanvas(lastPairCode, lastPairAttempt);
-  try {
-    if (video.webkitSetPresentationMode &&
-        video.webkitSupportsPresentationMode &&
-        video.webkitSupportsPresentationMode("picture-in-picture")) {
-      if (video.webkitPresentationMode !== "picture-in-picture") {
-        video.webkitSetPresentationMode("picture-in-picture");
+  if (video) {
+    ensurePipStream();
+    drawPipCanvas(lastPairCode, lastPairAttempt);
+    try {
+      if (video.webkitSetPresentationMode &&
+          video.webkitSupportsPresentationMode &&
+          video.webkitSupportsPresentationMode("picture-in-picture")) {
+        if (video.webkitPresentationMode !== "picture-in-picture") {
+          video.webkitSetPresentationMode("picture-in-picture");
+        }
+      } else if (document.pictureInPictureEnabled &&
+          video.requestPictureInPicture) {
+        if (document.pictureInPictureElement !== video) {
+          const req = video.requestPictureInPicture();
+          if (req && req.catch) req.catch(() => {
+            $("pip-note").textContent = "画中画未开启，请保持 a-Shell 在前台。";
+          });
+        }
+      } else {
+        pipUnsupported = true;
+        $("pip-note").textContent = "不支持画中画，请保持 a-Shell 在前台。";
       }
-    } else if (document.pictureInPictureEnabled &&
-        video.requestPictureInPicture) {
-      if (document.pictureInPictureElement !== video) {
-        const req = video.requestPictureInPicture();
-        if (req && req.catch) req.catch(() => {
-          $("pip-note").textContent = "画中画未开启，请保持 a-Shell 在前台。";
-        });
-      }
-    } else {
-      $("pip-note").textContent = "不支持画中画，请保持 a-Shell 在前台。";
-      return;
+      const played = video.play();
+      if (played && played.catch) played.catch(() => {});
+      updatePipButton();
+    } catch (e) {
+      $("pip-note").textContent = "画中画未开启，请保持 a-Shell 在前台。";
     }
-    const played = video.play();
-    if (played && played.catch) played.catch(() => {});
-    updatePipButton();
-  } catch (e) {
-    $("pip-note").textContent = "画中画未开启，请保持 a-Shell 在前台。";
   }
   if (!pipTimer) {
     pipTimer = setInterval(() => {
       drawPipCanvas(lastPairCode, lastPairAttempt);
       /* 切后台 WebKit 会暂停小窗，暂停了就再播，保活不中断 */
-      if (pipActive() && $("pip-video").paused) {
-        const played = $("pip-video").play();
+      const pipVideo = $("pip-video");
+      if (pipVideo && pipActive() && pipVideo.paused) {
+        const played = pipVideo.play();
         if (played && played.catch) played.catch(() => {});
       }
       if (keepaliveAudio && keepaliveAudio.state === "suspended") {
@@ -4517,6 +4588,13 @@ function updatePipButton() {
     "小窗已开，切到系统设置输入配对码，a-Shell 在后台保活。";
 }
 $("pip-button").addEventListener("click", startPip);
+/* 广播中点配对卡任意处也补开保活：页面重载后 PiP/静音音频
+   都没了、广播还在发，用户点卡的手势内补开，不必找按钮；
+   切设置前没保活，a-Shell 被挂起，开发者模式里没有选项。 */
+$("pair-card").addEventListener("click", (event) => {
+  if (event.target && event.target.id === "pip-button") return;
+  if (lastPairCode && !pipActive()) startPip();
+});
 /* 点预览视频本身也开小窗（手势内触发）。绑定防空：元素不在
    DOM 时绝不抛错中断脚本，后面的上传/导航/轮询还要挂。 */
 const pipVideoEl = $("pip-video");
@@ -4596,10 +4674,14 @@ function renderPairing(pairing, state) {
           (pairing && pairing.code
             ? "配对码 " + pairing.code + "：到设置 → 隐私与安全性 → 开发者模式，点 Pair with Seal Installer 开头的选项输入。"
             : "也可以到「我的 → 设备」页配对。"),
+        /* 两个按钮都在用户手势内：顺手开 PiP+静音音频保活。
+           安装/续签里触发的广播没经过点配对的手势，不开保活
+           切设置 a-Shell 就被挂起、广播停发、没有配对选项。 */
         buttons: [
           {label: "去设备页配对", onClick: () => {
-            closeDrawer(); setView("device"); }},
-          {label: "在这里配对", role: "default"}
+            startPip(); closeDrawer(); setView("device"); }},
+          {label: "在这里配对", role: "default",
+           onClick: () => startPip()}
         ]});
     }
   } else if (!broadcasting) {
@@ -4635,6 +4717,14 @@ function renderPairing(pairing, state) {
   if (pairing.code !== lastPairCode) {
     lastPairCode = pairing.code;
     drawPipCanvas(pairing.code, pairing.attempt);
+  }
+  /* 广播中但保活没开（页面重载、安装流程触发、PiP 被拒）：
+     明说先点开启画中画再切设置，不然广播被挂起、开发者
+     模式里永远没有 Pair with Seal Installer 选项。 */
+  if (!pipActive() && !pipUnsupported) {
+    setText($("pip-note"),
+      "切到系统设置前先点「开启画中画」保活，不然广播会被挂起、开发者模式里没有配对选项。");
+    setText($("pip-button"), "开启画中画");
   }
 }
 
@@ -5869,7 +5959,13 @@ function render(state) {
       ? new Date(state.result.expires * 1000).toLocaleDateString()
       : "7 天后";
     const name = state.result.app_name || "Seal";
-    const text = state.result.summary ||
+    const bootstrapText =
+      state.result.bootstrap_status === "failed"
+        ? (state.result.bootstrap_error || "Seal 已安装，但交接没完成。")
+      : state.result.bootstrap_status === "ready"
+        ? "Seal 已安装，交接包已就位；点已安装 Seal 里的「打开 Seal 完成交接」。"
+        : "";
+    const text = bootstrapText || state.result.summary ||
       ((state.result.mode === "refresh" ? "续签完成" : "安装完成") +
       "：" + name + " " + (state.result.version || "") +
       " 可用到 " + until + "。");
