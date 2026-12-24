@@ -99,13 +99,14 @@ class HandoffWriteTest(unittest.TestCase):
                  "xcode_token": "xt", "xcode_expiry_ms": 123})
         return ctx
 
-    def _run(self, ctx, documents):
+    def _run(self, ctx, documents, container=None):
         from unittest import mock
 
         from seal_installer import orchestration
         from seal_installer.vendor.baristore.device import services
 
-        containers = {False: FakeAfc(), True: documents}
+        containers = {False: container if container is not None
+                      else FakeAfc(), True: documents}
 
         def app_container(session, bundle_id, documents_only):
             return containers[documents_only]
@@ -188,7 +189,8 @@ class HandoffWriteTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             ctx = self._ctx(tmp, events)
             documents = FailingAfc()
-            self._run(ctx, documents)  # 不抛、不阻塞
+            # 两条通道都写不进才算失败（Documents 失败会回退容器）
+            self._run(ctx, documents, container=FailingAfc())
             self.assertEqual(ctx.handoff_url, "")
             self.assertFalse(any("seal-handoff-" in n
                                  for n in documents.files))
@@ -229,6 +231,120 @@ class HandoffPageTest(unittest.TestCase):
                     encoding="utf-8")
         self.assertIn("打开 Seal 完成导入", page)
         self.assertIn("result.handoff_url", page)
+
+
+
+class DocumentsFallbackTest(unittest.TestCase):
+    """真机：VendDocuments 被拒（Seal 未声明文件共享），配对走
+    VendContainer 能写。证书/交接包须回退同一通道写 /Documents。"""
+
+    def _ctx(self, tmp, events):
+        ctx = make_ctx(tmp, events)
+        ctx.email = EMAIL
+        ctx.team = SimpleNamespace(id=TEAM)
+        ctx.account = SimpleNamespace(
+            email=EMAIL, adsid="1", idms_token="tok",
+            session_key=b"key", c=b"c", first_name="A", last_name="B",
+            xcode_token="xt", xcode_expiry_ms=123)
+        return ctx
+
+    def test_vend_documents_refused_falls_back_to_container(self):
+        from unittest import mock
+
+        from seal_installer import orchestration
+        from seal_installer.vendor.baristore.device import services
+
+        events, logs = [], []
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx = self._ctx(tmp, events)
+            container = FakeAfc()
+
+            def app_container(session, bundle_id, documents_only):
+                if documents_only:
+                    raise OSError(
+                        "cannot open the container: "
+                        "'InstallationLookupFailed'")
+                return container
+
+            with mock.patch.object(services, "app_container",
+                                   app_container), \
+                    mock.patch.object(orchestration, "_log",
+                                      logs.append):
+                orchestration.VendorCore().handoff(ctx)
+
+            # 三样都落到容器通道的 /Documents 下，Inbox 自动建
+            self.assertIn("/Documents/SealCertificate.p12",
+                          container.files)
+            self.assertIn("/Documents/Inbox/SealCertificate.zip",
+                          container.files)
+            handoff = [n for n in container.files
+                       if n.startswith("/Documents/Inbox/seal-handoff-")]
+            self.assertEqual(len(handoff), 1, container.files.keys())
+            self.assertIn("/Documents", container.mkdirs)
+            self.assertIn("/Documents/Inbox", container.mkdirs)
+            self.assertTrue(ctx.handoff_url.startswith(
+                "seal://installer-handoff?id="))
+            self.assertFalse(any("没能" in e.message for e in events),
+                             [e.message for e in events])
+            # 失败日志含服务/路径/错误，不含文件内容与密钥
+            joined = "\n".join(logs)
+            self.assertIn("service=house_arrest/VendDocuments", joined)
+            self.assertIn("path=/Inbox/seal-handoff-", joined)
+            self.assertIn("InstallationLookupFailed", joined)
+            key = parse_qs(urlparse(ctx.handoff_url).query)["key"][0]
+            self.assertNotIn(key, joined)
+
+    def test_both_channels_fail_logs_reason(self):
+        from unittest import mock
+
+        from seal_installer import orchestration
+        from seal_installer.vendor.baristore.device import services
+
+        events, logs = [], []
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx = self._ctx(tmp, events)
+
+            def app_container(session, bundle_id, documents_only):
+                raise OSError("AFC error 10 (operation 0xD)")
+
+            with mock.patch.object(services, "app_container",
+                                   app_container), \
+                    mock.patch.object(orchestration, "_log",
+                                      logs.append):
+                orchestration.VendorCore().handoff(ctx)
+
+            self.assertEqual(ctx.handoff_url, "")
+            joined = "\n".join(logs)
+            self.assertIn("handoff-package", joined)
+            self.assertIn("VendDocuments", joined)
+            self.assertIn("VendContainer", joined)
+            self.assertIn("path=/Documents/Inbox/seal-handoff-", joined)
+            self.assertIn("AFC error 10", joined)
+
+
+class AfcChunkTest(unittest.TestCase):
+    def test_write_file_chunks_at_1mib(self):
+        import io as _io
+
+        from seal_installer.vendor.baristore.device import services
+
+        writes = []
+
+        class RecordingAfc(services.Afc):
+            def __init__(self):
+                self.s, self.packet = None, 0
+
+            def _op(self, op, header_payload, data=b""):
+                if op == services.OP_OPEN:
+                    return (7).to_bytes(8, "little")
+                if op == services.OP_WRITE:
+                    writes.append(len(data))
+                return b""
+
+        data = b"x" * (2 * (1 << 20) + 123)
+        RecordingAfc().write_file(
+            "/Documents/big.bin", _io.BytesIO(data), len(data))
+        self.assertEqual(writes, [1 << 20, 1 << 20, 123])
 
 
 if __name__ == "__main__":

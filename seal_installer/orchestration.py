@@ -3769,27 +3769,11 @@ class VendorCore:
             payload, serial)
         body = json.dumps(
             envelope, ensure_ascii=False, sort_keys=True).encode("utf-8")
-        from .vendor.baristore.device import services
-
-        afc = None
-        try:
-            afc = services.app_container(ctx.session, ctx.main_id, True)
-            try:
-                afc.mkdir("/Inbox")
-            except Exception:
-                pass  # 已存在
-            afc.write_file("/Inbox/" + filename,
-                           io.BytesIO(body), len(body))
-        except Exception:
+        if not _write_seal_documents_file(
+                ctx, "/Inbox/" + filename, body, "handoff-package"):
             ctx.event("handoff", "info",
                       "交接包没能写入 Seal，打开 Seal 后手动登录并导入证书。")
             return
-        finally:
-            if afc is not None:
-                try:
-                    afc.close()
-                except Exception:
-                    pass
         # 密钥只在链接里：不写文件、不进日志、不进事件文案。
         ctx.handoff_url = link
         ctx.event("handoff", "info",
@@ -3822,7 +3806,10 @@ class VendorCore:
                     pass  # 已存在
             afc.write_file(path, io.BytesIO(payload), len(payload))
             ctx.event("handoff", "info", "配对已写入 Seal，打开即可用。")
-        except Exception:
+        except Exception as exc:
+            _log("handoff: pairing write failed "
+                 "service=house_arrest/VendContainer path=%s error=%s"
+                 % (path, _redact_text(str(exc)) or type(exc).__name__))
             ctx.event("handoff", "info",
                       "配对没能写入 Seal，打开 Seal 后在配对页导入或重新配对。")
         finally:
@@ -3889,46 +3876,25 @@ class VendorCore:
                         "profile-%d.mobileprovision" % (index + 1), profile)
             payload = buffer.getvalue()
 
-        from .vendor.baristore.device import services
-
-        # 一条 Documents 通道写两份，任一份失败只提示、不阻塞另一份，
-        # 失败的那份不记标记，下次签名重试。
+        # 两份各自写（Documents 通道失败回退 VendContainer，见
+        # _write_seal_documents_file），任一份失败只提示、不阻塞
+        # 另一份，失败的那份不记标记，下次签名重试。
         zip_done = p12_done = False
-        afc = None
-        try:
-            afc = services.app_container(ctx.session, ctx.main_id, True)
-            if p12_needed:
-                try:
-                    afc.write_file("/SealCertificate.p12",
-                                   io.BytesIO(p12), len(p12))
-                    p12_done = True
-                except Exception:
-                    ctx.event("handoff", "info",
-                              "证书文件没能放入 Seal，可在签名证书页"
-                              "导出 p12 再导入。")
-            if zip_needed:
-                try:
-                    try:
-                        afc.mkdir("/Inbox")
-                    except Exception:
-                        pass  # 已存在
-                    afc.write_file("/Inbox/SealCertificate.zip",
-                                   io.BytesIO(payload), len(payload))
-                    zip_done = True
-                except Exception:
-                    ctx.event("handoff", "info",
-                              "证书包没能放入 Seal，可在签名证书页"
-                              "导出 p12 再导入。")
-        except Exception:
-            ctx.event("handoff", "info",
-                      "证书没能放入 Seal，可在签名证书页导出 p12 再导入。")
-            return
-        finally:
-            if afc is not None:
-                try:
-                    afc.close()
-                except Exception:
-                    pass
+        if p12_needed:
+            p12_done = _write_seal_documents_file(
+                ctx, "/SealCertificate.p12", p12, "certificate-p12")
+            if not p12_done:
+                ctx.event("handoff", "info",
+                          "证书文件没能放入 Seal，可在签名证书页"
+                          "导出 p12 再导入。")
+        if zip_needed:
+            zip_done = _write_seal_documents_file(
+                ctx, "/Inbox/SealCertificate.zip", payload,
+                "certificate-zip")
+            if not zip_done:
+                ctx.event("handoff", "info",
+                          "证书包没能放入 Seal，可在签名证书页"
+                          "导出 p12 再导入。")
         try:
             if zip_done:
                 ctx.vault.set(zip_marker, zip_fingerprint.encode())
@@ -3963,6 +3929,54 @@ class VendorCore:
         self._save_record(ctx)
 
 # --- 辅助 -------------------------------------------------------------------
+
+
+def _write_seal_documents_file(ctx: Context, rel_path: str,
+                               data: bytes, label: str) -> bool:
+    """写一份文件进 Seal 的 Documents，rel_path 以 / 开头。
+
+    先走 house_arrest VendDocuments（根即 Documents）；Seal 没声明
+    文件共享时这条通道会被设备拒绝（真机实证：配对走 VendContainer
+    能写、证书/交接包走 VendDocuments 三样全失败，含根目录小文件，
+    与目录/大小无关）。拒绝或写失败就回退配对同款 VendContainer，
+    写 /Documents + rel_path。两条路的失败都打日志（服务/路径/错误，
+    不打文件内容），成功返回 True。
+    """
+    from .vendor.baristore.device import services
+
+    parent = rel_path.rsplit("/", 1)[0]
+    for documents_only, prefix in ((True, ""), (False, "/Documents")):
+        service = "VendDocuments" if documents_only else "VendContainer"
+        path = prefix + rel_path
+        afc = None
+        try:
+            afc = services.app_container(
+                ctx.session, ctx.main_id, documents_only)
+            # 逐级建目录（Documents/Inbox 可能不存在）；已存在时
+            # mkdir 报错忽略，真建不了会在 write_file 处暴露并打日志。
+            current = ""
+            for part in (prefix + parent).split("/"):
+                if not part:
+                    continue
+                current += "/" + part
+                try:
+                    afc.mkdir(current)
+                except Exception:
+                    pass
+            afc.write_file(path, io.BytesIO(data), len(data))
+            return True
+        except Exception as exc:
+            _log("handoff: %s write failed service=house_arrest/%s "
+                 "path=%s error=%s"
+                 % (label, service, path,
+                    _redact_text(str(exc)) or type(exc).__name__))
+        finally:
+            if afc is not None:
+                try:
+                    afc.close()
+                except Exception:
+                    pass
+    return False
 
 
 def _seal_pairing_plist(ctx: Context) -> bytes | None:

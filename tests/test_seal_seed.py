@@ -29,6 +29,7 @@ class FakeAfc:
     def __init__(self, files=None):
         self.files = dict(files or {})
         self.writes = []
+        self.mkdirs = []
         self.closed = False
 
     def read_file(self, path, limit):
@@ -37,7 +38,7 @@ class FakeAfc:
         return self.files[path][:limit]
 
     def mkdir(self, path):
-        pass
+        self.mkdirs.append(path)
 
     def write_file(self, path, fileobj, total):
         data = fileobj.read()
@@ -116,7 +117,8 @@ class SealSeedTest(unittest.TestCase):
         for result in containers.values():
             if isinstance(result, FakeAfc):
                 result.writes = [w for w in result.writes
-                                 if "seal-handoff-" not in w]
+                                 if "seal-handoff-" not in w
+                                 and not w.endswith("Pairing.plist")]
         return calls
 
     def test_pairing_written_when_absent_and_cert_zip_dropped_once(self):
@@ -130,8 +132,9 @@ class SealSeedTest(unittest.TestCase):
             self.assertEqual(
                 calls,
                 [("com.mjorb.seal.CT8QZ7352B", False),
+                 # p12、zip、交接包各开一条 Documents 通道
                  ("com.mjorb.seal.CT8QZ7352B", True),
-                 # 交接包再开一条 Documents 通道
+                 ("com.mjorb.seal.CT8QZ7352B", True),
                  ("com.mjorb.seal.CT8QZ7352B", True)])
             pairing = plistlib.loads(container.files[
                 "/Library/Application Support/Seal/Pairing.plist"])
@@ -249,7 +252,7 @@ class SealSeedTest(unittest.TestCase):
     def test_p12_write_failure_does_not_block_zip(self):
         class PickyAfc(FakeAfc):
             def write_file(self, path, fileobj, total):
-                if path == "/SealCertificate.p12":
+                if path.endswith("/SealCertificate.p12"):
                     raise OSError("denied")
                 super().write_file(path, fileobj, total)
 
@@ -257,7 +260,8 @@ class SealSeedTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             ctx = make_ctx(tmp, events)
             documents = PickyAfc()
-            self._run(ctx, {False: FakeAfc(), True: documents})
+            # 两条通道都拒 p12：Documents 失败回退 VendContainer 也失败
+            self._run(ctx, {False: documents, True: documents})
             self.assertEqual(documents.writes,
                              ["/Inbox/SealCertificate.zip"])
             self.assertTrue(any("证书文件没能放入" in e.message
@@ -346,7 +350,7 @@ class SealSeedTest(unittest.TestCase):
                             True: OSError("denied")})
             self.assertTrue(any("配对没能写入" in e.message
                                 for e in events))
-            self.assertTrue(any("证书没能放入" in e.message
+            self.assertTrue(any("证书文件没能放入" in e.message
                                 for e in events))
 
 
