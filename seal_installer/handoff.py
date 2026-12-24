@@ -1,7 +1,9 @@
 """Seal 交接包：安装器 → Seal 的加密一次性交接。
 
 协议（Seal 侧已接入，按规格原样）：
-- 包文件写到 Seal Documents/Inbox/seal-handoff-<uuid>.json，
+- 包文件写到 Seal Documents/InstallerHandoff/seal-handoff-<uuid>.json
+  （旧 Documents/Inbox 路径只作兼容尝试，任一成功即成功；Seal 侧
+  同步改读 InstallerHandoff），
   信封 {v:1, id, created, expires=created+600, alg:"AES-256-GCM",
   nonce, ciphertext, certSerial}，nonce/ciphertext 为标准 base64。
 - 明文 payload {email, teamID, session, certificate:{serial, p12,

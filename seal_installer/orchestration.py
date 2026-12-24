@@ -3718,14 +3718,17 @@ class VendorCore:
 
     # -- handoff / open ----------------------------------------------------
     # Seal 已接入交接接口：签/续签成功后写加密交接包到 Seal
-    # Documents/Inbox，成功页按钮带一次性密钥打开 Seal 完成导入
+    # Documents/InstallerHandoff（Inbox 是 iOS 系统托管目录，真机
+    # AFC 外部写两条通道均 error 8；旧 Inbox 路径只作兼容尝试，
+    # 任一成功即成功），成功页按钮带一次性密钥打开 Seal 完成导入
     # （账号会话+证书+配对，密码绝不进包）。另保留两条旧入口兜底，
     # 失败都不阻塞已成功的安装：
     # 1. 配对：Seal 的 Pairing.plist 在 Application Support，缺失时经
     #    house_arrest VendContainer 直写安装器刚验证过的配对记录；
     #    已有配对绝不覆盖。
-    # 2. 证书：p12+描述文件 zip 放进 Seal Documents/Inbox，Seal 打开时
-    #    自动扫描并弹证书导入确认，用户点一次「导入证书」；同一张
+    # 2. 证书：p12+描述文件 zip 放进 Seal Documents/InstallerHandoff
+    #    （兼容尝试旧 Inbox），Seal 打开时自动扫描并弹证书导入确认，
+    #    用户点一次「导入证书」；同一张
     #    配对证书的无口令 p12 再单独放一份到 Documents 根目录
     #    SealCertificate.p12，供账号证书行「导入开发证书」直接选，
     #    私钥才落到账号那行（zip 导入只是独立导入证书）。
@@ -3749,7 +3752,7 @@ class VendorCore:
             self._write_seal_handoff(ctx)
 
     def _write_seal_handoff(self, ctx: Context) -> None:
-        """写加密交接包到 Seal Inbox，链接只留内存给成功页按钮。
+        """写加密交接包到 Seal InstallerHandoff，链接只留内存给成功页按钮。
 
         会话取保险库已保存的登录会话；无会话只打包证书+配对，
         email/teamID 照填。写包失败只提示，不阻塞已成功的安装，
@@ -3811,7 +3814,9 @@ class VendorCore:
         body = json.dumps(
             envelope, ensure_ascii=False, sort_keys=True).encode("utf-8")
         written, reason = _write_seal_documents_file(
-            ctx, "/Inbox/" + filename, body, "handoff-package")
+            ctx,
+            ("/InstallerHandoff/" + filename, "/Inbox/" + filename),
+            body, "handoff-package")
         if not written:
             ctx.handoff_error = reason
             ctx.event("handoff", "info",
@@ -3933,8 +3938,10 @@ class VendorCore:
                           "导出 p12 再导入。")
         if zip_needed:
             zip_done, _reason = _write_seal_documents_file(
-                ctx, "/Inbox/SealCertificate.zip", payload,
-                "certificate-zip")
+                ctx,
+                ("/InstallerHandoff/SealCertificate.zip",
+                 "/Inbox/SealCertificate.zip"),
+                payload, "certificate-zip")
             if not zip_done:
                 ctx.event("handoff", "info",
                           "证书包没能放入 Seal，可在签名证书页"
@@ -3988,53 +3995,77 @@ class VendorCore:
 # --- 辅助 -------------------------------------------------------------------
 
 
-def _write_seal_documents_file(ctx: Context, rel_path: str,
-                               data: bytes, label: str) -> tuple[bool, str]:
-    """写一份文件进 Seal 的 Documents，rel_path 以 / 开头。
+def _write_seal_documents_file(
+        ctx: Context, rel_paths: str | tuple[str, ...],
+        data: bytes, label: str) -> tuple[bool, str]:
+    """写一份文件进 Seal 的 Documents，候选路径均以 / 开头。
 
-    先走 house_arrest VendDocuments（根即 Documents）；Seal 没声明
-    文件共享时这条通道会被设备拒绝（真机实证：配对走 VendContainer
-    能写、证书/交接包走 VendDocuments 三样全失败，含根目录小文件，
-    与目录/大小无关）。拒绝或写失败就回退配对同款 VendContainer，
-    写 /Documents + rel_path。两条路的失败都打日志（服务/路径/错误，
-    不打文件内容），返回 (成功, 失败原因)：原因带通道与错误码，
-    透传到页面提示，不再只说「没能写入」。
+    候选路径按传入顺序逐个尝试（交接包/证书 zip 先
+    /InstallerHandoff/...，再兼容旧 /Inbox/...；p12 只传根目录
+    单路径）。每个候选先走 house_arrest VendDocuments（根即
+    Documents），失败再回退配对同款 VendContainer 写
+    /Documents + 候选路径；任一写成功立即返回，不再写其余候选。
+
+    父目录逐级检查/创建：read_dir 能读说明目录已存在，不重复
+    mkdir；读不了才 mkdir，mkdir 失败必须打日志并记入本次失败
+    原因，不再静默吞掉（仍继续尝试 write_file，避免目录已存在
+    但 read_dir/mkdir 语义异常时错过可写机会）。每次失败与最终
+    成功都打日志（服务/实际路径/错误，不打文件内容），返回
+    (成功, 失败原因)；原因带通道、路径与错误码，透传页面提示。
     """
     from .vendor.baristore.device import services
 
-    parent = rel_path.rsplit("/", 1)[0]
+    if isinstance(rel_paths, str):
+        rel_paths = (rel_paths,)
     reasons: list[str] = []
-    for documents_only, prefix in ((True, ""), (False, "/Documents")):
-        service = "VendDocuments" if documents_only else "VendContainer"
-        path = prefix + rel_path
-        afc = None
-        try:
-            afc = services.app_container(
-                ctx.session, ctx.main_id, documents_only)
-            # 逐级建目录（Documents/Inbox 可能不存在）；已存在时
-            # mkdir 报错忽略，真建不了会在 write_file 处暴露并打日志。
-            current = ""
-            for part in (prefix + parent).split("/"):
-                if not part:
-                    continue
-                current += "/" + part
-                try:
-                    afc.mkdir(current)
-                except Exception:
-                    pass
-            afc.write_file(path, io.BytesIO(data), len(data))
-            return True, ""
-        except Exception as exc:
-            reason = _redact_text(str(exc)) or type(exc).__name__
-            reasons.append("%s：%s" % (service, reason))
-            _log("handoff: %s write failed service=house_arrest/%s "
-                 "path=%s error=%s" % (label, service, path, reason))
-        finally:
-            if afc is not None:
-                try:
-                    afc.close()
-                except Exception:
-                    pass
+    for rel_path in rel_paths:
+        parent = rel_path.rsplit("/", 1)[0]
+        for documents_only, prefix in ((True, ""), (False, "/Documents")):
+            service = "VendDocuments" if documents_only else "VendContainer"
+            path = prefix + rel_path
+            attempt_errors: list[str] = []
+            afc = None
+            try:
+                afc = services.app_container(
+                    ctx.session, ctx.main_id, documents_only)
+                current = ""
+                for part in (prefix + parent).split("/"):
+                    if not part:
+                        continue
+                    current += "/" + part
+                    try:
+                        afc.read_dir(current)
+                        continue
+                    except Exception:
+                        pass
+                    try:
+                        afc.mkdir(current)
+                    except Exception as exc:
+                        reason = (_redact_text(str(exc))
+                                  or type(exc).__name__)
+                        attempt_errors.append(
+                            "mkdir %s：%s" % (current, reason))
+                        _log("handoff: %s mkdir failed "
+                             "service=house_arrest/%s path=%s error=%s"
+                             % (label, service, current, reason))
+                afc.write_file(path, io.BytesIO(data), len(data))
+                _log("handoff: %s write succeeded "
+                     "service=house_arrest/%s path=%s"
+                     % (label, service, path))
+                return True, ""
+            except Exception as exc:
+                reason = _redact_text(str(exc)) or type(exc).__name__
+                attempt_errors.append(reason)
+                reasons.append("%s %s：%s" % (
+                    service, path, "；".join(attempt_errors)))
+                _log("handoff: %s write failed service=house_arrest/%s "
+                     "path=%s error=%s" % (label, service, path, reason))
+            finally:
+                if afc is not None:
+                    try:
+                        afc.close()
+                    except Exception:
+                        pass
     return False, "；".join(reasons)
 
 
