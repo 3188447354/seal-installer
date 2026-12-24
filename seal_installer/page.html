@@ -98,6 +98,7 @@
   }
   .navbar .nav-right { margin-left:auto; }
   .navbar .nav-right.text { font-size:17px; }
+  .navbar .nav-right:disabled { opacity:.38; }
   .hidden { display:none !important; }
   /* file input 不能 display:none：a-Shell WKWebView 里 label 点了
      可能不弹文件选择器（上传 IPA/导入配对都中招）。视觉隐藏但可触发。 */
@@ -2601,9 +2602,60 @@ function presentNextAlert() {
   $("sys-scrim").classList.add("open");
   $("sys-alert").classList.add("open");
 }
-function errorAlert(title, message) {
+function errorAlert(title, message, buttons) {
   showAlert({title: title, message: message,
-             buttons: [{label: "知道了", role: "default"}]});
+             buttons: buttons ||
+               [{label: "知道了", role: "default"}]});
+}
+/* 失败文案组装：message 与 fix 去重（fix 已含在 message 里
+   不再重复一遍），标题前缀剥掉。弹窗/抽屉/登录内联错误共用。 */
+function errorParts(error, title) {
+  const parts = [];
+  [error && error.message, error && error.fix].forEach((text) => {
+    let value = String(text || "").trim();
+    if (title && (value.startsWith(title + "：") ||
+        value.startsWith(title + ":"))) {
+      value = value.slice(title.length + 1).trim();
+    }
+    if (!value || value === title) return;
+    if (parts.some((part) => part.includes(value) ||
+        value.includes(part))) return;
+    parts.push(value);
+  });
+  return parts;
+}
+/* 重置登录环境共用确认流程：「我的」诊断行、添加账号右上角、
+   登录失败弹窗/抽屉按钮都走这里。清身份环境不删账号和已签
+   应用；重置后停在当前页，添加账号页清掉失败提示可立即重登。 */
+function confirmResetLoginEnv() {
+  showAlert({
+    title: "重置登录环境？",
+    message: "清登录身份环境，下次登录重新生成，不删账号和已签应用。",
+    buttons: [
+      {label: "取消", role: "cancel"},
+      {label: "重置", role: "destructive", onClick: async () => {
+        const result = await action({
+          action: "reset_login_environment", confirmed: true
+        });
+        if (result && result.status === 200) {
+          toast((result.data && result.data.message) ||
+            "登录环境已重置，下次登录重新生成。");
+          if (view === "addaccount" && !drawerOpen && !verifyMode) {
+            setLoginError("");
+            updateLoginButton();
+            const field = $("login-email").value.trim()
+              ? $("login-password") : $("login-email");
+            try { field.focus({preventScroll: true}); }
+            catch (e) { field.focus(); }
+          }
+        } else {
+          toast((result && result.data && result.data.error) ||
+            "重置失败，请重试");
+        }
+        poll(true);
+      }}
+    ]
+  });
 }
 
 /* iOS context menu 复刻：毛玻璃卡、SF 风格图标、弹簧缩放、
@@ -3823,6 +3875,7 @@ function buildDrawerSkeleton() {
       "big retry-reserve " + (isTask ? "hidden" : "reserve-hidden"), "重试");
     nodes.retryButton.type = "button";
     nodes.retryButton.addEventListener("click", () => {
+      if (nodes.footReset) { confirmResetLoginEnv(); return; }
       const app = drawerApp;
       if (drawerKind === "install" && app) {
         openProgressDrawer(app, "install");
@@ -3891,19 +3944,26 @@ function updateDrawerHead(app) {
 function updateFootButton(running, done, failed) {
   const nodes = drawerNodes;
   if (!nodes.footButton) return;
-  /* 登录失败无重试（密码不保存），其余失败给「重试」+「关闭」 */
+  /* 登录失败无重试（密码不保存），其余失败给「重试」+「关闭」；
+     环境/服务器/会话类登录失败把重试位换成「重置登录环境」
+     直接可点（后端 can_reset_login_env 判定，密码错误不给）。 */
   const canRetry = failed && phaseNotCancelled() &&
     drawerKind !== "login";
+  const canReset = failed && phaseNotCancelled() && !!(lastState &&
+    lastState.error && lastState.error.can_reset_login_env);
+  nodes.footReset = canReset;
   if (nodes.retryButton) {
-    nodes.retryButton.classList.toggle("reserve-hidden", !canRetry);
+    const showAction = canRetry || canReset;
+    nodes.retryButton.classList.toggle("reserve-hidden", !showAction);
     nodes.retryButton.classList.toggle("hidden",
-      !canRetry && (drawerKind === "pair" || drawerKind === "check" ||
+      !showAction && (drawerKind === "pair" || drawerKind === "check" ||
         drawerKind === "login"));
-    nodes.retryButton.disabled = !canRetry;
+    nodes.retryButton.disabled = !showAction;
+    setText(nodes.retryButton, canReset ? "重置登录环境" : "重试");
   }
   nodes.footMode = running ? "cancel" : "close";
   setClass(nodes.footButton,
-    running || canRetry ? "big outline" : "big");
+    running || canRetry || canReset ? "big outline" : "big");
   setText(nodes.footButton, running ? "取消" : (done ? "完成" : "关闭"));
 }
 function phaseNotCancelled() {
@@ -4359,8 +4419,7 @@ function renderDrawer(state) {
         : "请保持页面打开，不要锁屏或切换 App。")
       : done ? ""
         : (failed && state && state.error)
-          ? (state.error.message || "") +
-            (state.error.fix ? " " + state.error.fix : "")
+          ? errorParts(state.error).join(" ")
           : "");
     return;
   }
@@ -4395,8 +4454,7 @@ function renderDrawer(state) {
     : done && state && state.result
       ? "有效期至 " + fmtExpiry(state.result.expires) + "。"
       : failed && state && state.error
-        ? (state.error.message || "") +
-          (state.error.fix ? " " + state.error.fix : "")
+        ? errorParts(state.error).join(" ")
         : "请保持页面打开，不要锁屏或切换 App。");
   updateSegments(nodes.segments, state, step, phase);
 }
@@ -5993,25 +6051,22 @@ function render(state) {
     setCancelVisible(!!(state.can_cancel && !drawerOpen));
     return;
   }
+  const canResetLoginEnv = !!(state.error &&
+    state.error.can_reset_login_env);
   if (!drawerShowsOutcome && state.phase === "failed" && state.error &&
-      !(state.mode === "login" && view === "addaccount")) {
-    const title = (state.error.title || "操作") + "失败";
-    const parts = [];
-    [state.error.message, state.error.fix].forEach((text) => {
-      let value = String(text || "").trim();
-      if (value.startsWith(title + "：") ||
-          value.startsWith(title + ":")) {
-        value = value.slice(title.length + 1).trim();
-      }
-      if (!value || value === title) return;
-      if (parts.some((p) => p.includes(value) ||
-          value.includes(p))) return;
-      parts.push(value);
-    });
+      (!(state.mode === "login" && view === "addaccount") ||
+        canResetLoginEnv)) {
+    const title = state.error.step === "login" ? "登录失败"
+      : (state.error.title || "操作") + "失败";
+    const parts = errorParts(state.error, title);
     const sig = "failed|" + title + "|" + parts.join("|");
     if (sig !== outcomeShownSig) {
       outcomeShownSig = sig;
-      errorAlert(title, parts.join("\n"));
+      errorAlert(title, parts.join("\n"), canResetLoginEnv ? [
+        {label: "知道了", role: "cancel"},
+        {label: "重置登录环境", role: "default",
+         onClick: () => confirmResetLoginEnv()}
+      ] : undefined);
     }
   } else if (!drawerShowsOutcome && state.phase === "cancelled") {
     if (outcomeShownSig !== "cancelled") {
@@ -6124,9 +6179,7 @@ function renderLoginState(state) {
   if (state.phase !== "running") loginSubmitting = false;
   if (state.mode === "login" && state.phase === "failed" &&
       view === "addaccount" && state.error) {
-    const parts = [state.error.message, state.error.fix]
-      .map((text) => String(text || "").trim()).filter(Boolean);
-    setLoginError(parts.join(" "));
+    setLoginError(errorParts(state.error).join(" "));
   }
   updateLoginButton();
 }
@@ -6197,6 +6250,8 @@ function setView(next) {
     right.replaceChildren();
     right.className = "nav-right reserve-hidden";
     right.onclick = null;
+    right.title = "";
+    right.disabled = false;
     if (view === "addaccount") {
       left.className = "nav-left cancel";
       left.textContent = "取消";
@@ -6211,6 +6266,13 @@ function setView(next) {
       setText($("nav-title"), verifyMode
         ? "双重认证"
         : (replacingAccount ? "重新验证" : "添加账号"));
+      right.innerHTML = REFRESH_ICON;
+      right.className = "nav-right";
+      right.setAttribute("aria-label", "重置登录环境");
+      right.title = "重置登录环境";
+      right.disabled = !!(lastState &&
+        lastState.phase === "running");
+      right.onclick = () => confirmResetLoginEnv();
     } else {
       left.className = "nav-left circle";
       const chev = el("span", "chev");
@@ -6303,6 +6365,9 @@ function updateLoginButton() {
   const empty = !$("login-email").value.trim() ||
     !$("login-password").value;
   button.disabled = running || loginSubmitting || empty;
+  if (view === "addaccount") {
+    $("nav-right").disabled = running || loginSubmitting;
+  }
   setBusyButton(button, loggingIn,
     replacingAccount ? "重新验证账号" : "添加账号", "正在登录…");
 }
@@ -6771,28 +6836,8 @@ async function tapUpdate() {
 $("me-version-row").addEventListener("click", tapUpdate);
 $("update-banner").addEventListener("click", tapUpdate);
 
-$("reset-login-env-row").addEventListener("click", () => {
-  showAlert({
-    title: "重置登录环境？",
-    message: "清登录身份环境，下次登录重新生成，不删账号和已签应用。",
-    buttons: [
-      {label: "取消", role: "cancel"},
-      {label: "重置", role: "destructive", onClick: async () => {
-        const result = await action({
-          action: "reset_login_environment", confirmed: true
-        });
-        if (result && result.status === 200) {
-          toast((result.data && result.data.message) ||
-            "登录环境已重置，下次登录重新生成。");
-        } else {
-          toast((result && result.data && result.data.error) ||
-            "重置失败，请重试");
-        }
-        poll(true);
-      }}
-    ]
-  });
-});
+$("reset-login-env-row").addEventListener("click",
+  () => confirmResetLoginEnv());
 
 $("quit-button").addEventListener("click", () => {
   showAlert({

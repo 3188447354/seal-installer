@@ -1935,17 +1935,16 @@ class VendorCore:
                     no_bag += 1
                     if no_bag >= 2:
                         raise StepError(
-                            "login", "Apple 登录服务没有响应，稍后再试。"
+                            "login", "Apple 登录服务没有响应。"
                         ) from exc
                     continue
                 self._inject_anisette_identity(ctx, gs)
                 if attempts:
                     time.sleep(3 * attempts)
                 attempts += 1
-                _log("login: attempt %d server=%s claim=%s "
+                _log("login: attempt %d claim=%s "
                      "client_info=%s adi=%s"
-                     % (attempts, server.removeprefix("https://"),
-                        claim, (getattr(gs, "info", None) or {}).get("client_info", ""),
+                     % (attempts, claim, (getattr(gs, "info", None) or {}).get("client_info", ""),
                         "present" if getattr(gs.anisette, "adi_pb", None)
                         else "absent, will provision fresh"))
                 ctx.event(
@@ -2039,21 +2038,19 @@ class VendorCore:
                 return
         if isinstance(last, gsa.IdentityRefused):
             message = ("Apple 不认当前登录身份（环境不匹配），已自动换新身份重试仍失败。"
-                       "可在「我的」点「重置登录环境」后重试，或换个网络再试。")
+                       "请重新登录；还不行就重置登录环境后再登。")
         elif isinstance(last, gsa.ServiceRefused):
-            message = "Apple 登录服务拒绝了当前客户端，稍后再试。"
+            message = "Apple 登录服务拒绝了当前客户端。"
         elif isinstance(last, gsa.NoCode):
-            message = ("Apple 发不出验证码。确认账号有受信任手机号，"
-                       "或稍后再试。")
+            message = "Apple 发不出验证码。"
         elif last is None:
-            message = "Apple 登录服务无响应，检查网络后重试。"
+            message = "Apple 登录服务无响应。"
         elif isinstance(last, gsa.UrlBagFailed) or any(
                 mark in str(last) for mark in (
                     "URL bag", "truncated", "broke off",
                     "no element found", "not a complete plist")):
             # 响应被网络截断不是账号密码问题，别让用户去改密码。
-            message = ("网络连接 Apple 时响应被截断（不是账号密码问题），"
-                       "检查 Wi-Fi 后重试。")
+            message = "网络连接 Apple 时响应被截断（不是账号密码问题）。"
         else:
             message = "Apple 登录失败：" + _redact_text(str(last))
         raise StepError("login", message)

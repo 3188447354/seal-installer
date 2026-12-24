@@ -182,7 +182,7 @@ class GrandSlam:
         self.http = http_client()
         a = anisette.Anisette.for_claim(server, adv, claim)
         if a is None:
-            raise RuntimeError("%s cannot sign in as %s" % (server, claim))
+            raise RuntimeError("登录服务器不能用这个身份登录")
         self.anisette = a
         self.anisette_lock = threading.Lock()
         self.info = a.info
@@ -861,30 +861,29 @@ def login(email, password, ask, status, store_client):
                 if no_bag >= 2:
                     raise last
                 continue
-            host = server.removeprefix("https://")
             attempts += 1
             status("Signing in to Apple" if attempts == 1 else "Signing in to Apple (attempt %d)" % attempts)
-            log("gsa: trying %s as %s (%s)" % (host, claim, gs.info["client_info"]))
+            log("gsa: trying as %s (%s)" % (claim, gs.info["client_info"]))
             try:
                 account = login_on(gs, email, password, ask)
                 _save_route(server, claim, adv)
                 return gs, account
             except ServiceRefused as e:
-                log("gsa: %s as %s: %s" % (host, claim, e.args[0]))
+                log("gsa: as %s: %s" % (claim, e.args[0]))
                 refused.append(claim)
                 last = e
             except NoCode as e:
-                log("gsa: %s as %s: Apple sent no code (%s)" % (host, claim, e.args[0]))
+                log("gsa: as %s: Apple sent no code (%s)" % (claim, e.args[0]))
                 no_code.append(claim)
                 last = e
             except LegacyMacRefused as e:
-                log("gsa: %s as %s: legacy identity refused (%s)" % (host, claim, e.args[0]))
+                log("gsa: as %s: legacy identity refused (%s)" % (claim, e.args[0]))
                 last = e
                 if claim == anisette.ADVERTISED and anisette.COMPATIBLE_MAC not in claims \
                         and anisette.fits(adv, anisette.COMPATIBLE_MAC):
                     claims.append(anisette.COMPATIBLE_MAC)
             except IdentityRefused as e:
-                log("gsa: %s as %s: identity refused (%s)" % (host, claim, e.args[0]))
+                log("gsa: as %s: identity refused (%s)" % (claim, e.args[0]))
                 with gs.anisette_lock:
                     gs.anisette.forget()   # upstream: brand-new identity
                 last = e
@@ -894,7 +893,7 @@ def login(email, password, ask, status, store_client):
             except (WrongPassword, Stop, Cancelled):
                 raise
             except Other as e:
-                log("gsa: %s as %s: %s" % (host, claim, e))
+                log("gsa: as %s: %s" % (claim, e))
                 last = e
     raise last
 

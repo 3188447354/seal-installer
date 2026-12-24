@@ -379,7 +379,7 @@ class PageInitTest(unittest.TestCase):
             "border-radius:20px; padding:0 16px; overflow:hidden; }",
             # 报错系统弹窗/成功 toast，无悬浮卡片压列表，文案去重
             "outcomeShownSig", "errorAlert(title, parts.join",
-            "parts.some((p) => p.includes(value)",
+            "parts.some((part) => part.includes(value)", "errorParts(state.error",
             # 账号详情应用行：应用名/App ID/Bundle ID/有效期，
             # 应用名单行省略不拉长
             'teamId + "." + item.appBundle',

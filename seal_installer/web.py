@@ -76,7 +76,7 @@ _STEP_TITLES = {step.step_id: step.title
 _STEP_FIXES = {
     "doctor": "连接 Wi-Fi 并开启回环隧道后重试。",
     "pair": "确认开发者模式、Wi-Fi 与回环 VPN 后重试；iOS 27 以下导入配对文件。",
-    "login": "检查 Wi-Fi 后重试。",
+    "login": "请重新登录；还不行就重置登录环境后再登。",
     "portal": "按提示处理证书或 App ID 名额。",
     "sign": "重新运行安装。",
     "install": "删掉一个不用的自签 App 后重试。",
@@ -86,21 +86,61 @@ _STEP_FIXES = {
 }
 
 
+# 登录失败给「重置登录环境」出路的类别：身份环境被拒
+# （-29004 等）、登录服务器没响应、会话失效。密码错误、限流、
+# 验证码、账号锁定、纯网络截断重置没用，不误导用户去重置。
+_LOGIN_RESET_MARKERS = (
+    "环境不匹配", "-29004", "-80045", "-80046", "-22410",
+    "不认当前登录身份", "拒绝了当前客户端", "登录服务器",
+    "会话失效", "登录已失效", "重置登录环境",
+)
+_LOGIN_NO_RESET_MARKERS = (
+    "密码不对", "邮箱或密码", "限制登录", "429", "验证码",
+    "锁定", "停用", "已取消",
+)
+_LOGIN_NETWORK_MARKERS = (
+    "截断", "URL bag", "网络", "无响应", "没有响应", "Wi-Fi",
+    "truncated", "broke off", "no element found",
+    "connection reset", "timed out", "timeout",
+)
+
+
+def _can_reset_login_env(step: str, message: str) -> bool:
+    """这次登录失败值不值得给「重置登录环境」按钮。"""
+    if step != "login":
+        return False
+    text = str(message or "")
+    if any(mark in text for mark in _LOGIN_NO_RESET_MARKERS):
+        return False
+    if any(mark in text for mark in _LOGIN_RESET_MARKERS):
+        return True
+    if any(mark in text for mark in _LOGIN_NETWORK_MARKERS):
+        return False
+    # 说不清的登录失败：先重新登录，还不行重置环境再登
+    # （重置不删账号和已签应用，试错成本低）。
+    return True
+
+
 def _fix_for(step: str, message: str) -> str:
     """失败提示按原因分：网络截断/无响应只说查网络，绝不甩锅
-    账号密码；只有 Apple 明说密码不对才提示确认密码。
-    portal 步同理：描述文件下载被 connection reset 是网络
-    被断开，不提示处理证书/App ID 名额。"""
+    账号密码；只有 Apple 明说密码不对才提示确认密码，且不推
+    重置登录环境。环境/服务器/会话类失败明确给重新登录或
+    重置登录环境两条路。portal 步同理：描述文件下载被
+    connection reset 是网络被断开，不提示处理证书/App ID 名额。"""
     text = str(message or "")
     if step == "login":
-        if "环境不匹配" in text or "重置登录环境" in text:
-            return "可在「我的」点「重置登录环境」后重试。"
         if "密码不对" in text or "邮箱或密码" in text:
-            return "确认账号密码后重试，不要反复试密码。"
-        if any(mark in text for mark in (
-                "截断", "URL bag", "网络", "无响应", "Wi-Fi",
-                "truncated", "broke off", "no element found")):
-            return "检查 Wi-Fi 后重试。"
+            return "确认密码后重新登录，不要反复试密码。"
+        if "限制登录" in text or "429" in text:
+            return "稍后再重新登录，不要反复试。"
+        if "验证码" in text:
+            return "确认验证码或受信任手机号后重新登录。"
+        if "锁定" in text or "停用" in text:
+            return "按 Apple 提示处理后再重新登录。"
+        if _can_reset_login_env(step, text):
+            return "请重新登录；还不行就重置登录环境后再登。"
+        if any(mark in text for mark in _LOGIN_NETWORK_MARKERS):
+            return "检查 Wi-Fi 后重新登录。"
     if step == "portal" and any(mark in text for mark in (
             "网络连接被断开", "connection reset", "broke off",
             "truncated", "截断", "无响应", "Wi-Fi",
@@ -344,6 +384,10 @@ class GuideBridge:
                 "title": _STEP_TITLES.get(step, "安装"),
                 "message": redact_text(message),
                 "fix": _fix_for(step, message),
+                # 页面据此在失败弹窗/抽屉带「重置登录环境」按钮；
+                # 密码错误等重置没用的失败为 False，不误导。
+                "can_reset_login_env":
+                    _can_reset_login_env(step, message),
             }
 
     def cancel(self) -> None:
@@ -1527,7 +1571,7 @@ class GuideServer:
                 return 400, {"ok": False, "error": "账号列表未就绪"}
             if self.bridge.phase == "running":
                 return 409, {"ok": False,
-                             "error": "正在签名或续签，完成后再重置"}
+                             "error": "正在运行，完成后再重置"}
             try:
                 cleared = self.app_service.reset_login_environment()
             except Exception:
@@ -1699,7 +1743,7 @@ class GuideServer:
                     try:
                         custom = validate_bundle_id(raw_bundle_id)
                     except ValueError as exc:
-                        return 400, {"ok": False, "error": str(exc)}
+                        return 400, {"ok": False, "error": redact_text(exc)}
                     options = {"bundle_id": custom}
                 raw_account = payload.get("account_email")
                 if raw_account is not None:
@@ -1753,7 +1797,7 @@ class GuideServer:
                             icon_png=validate_icon_png(icon_bytes),
                         )
                 except ValueError as exc:
-                    return 400, {"ok": False, "error": str(exc)}
+                    return 400, {"ok": False, "error": redact_text(exc)}
                 from .identity import is_seal_bundle_id
 
                 if (getattr(app, "source", "") == "seal"
@@ -2240,7 +2284,7 @@ def _make_handler(guide: GuideServer) -> type[BaseHTTPRequestHandler]:
             try:
                 candidate = parse_pairing_file(raw)
             except ValueError as exc:
-                self._json(400, {"ok": False, "error": str(exc)})
+                self._json(400, {"ok": False, "error": redact_text(exc)})
                 return
             if not guide._start_run(
                 "pair", options={"candidate_pairing": candidate}
@@ -2751,7 +2795,7 @@ class AppService:
                             "status": "error", "at": int(time.time()),
                             "checked_at": time.monotonic(),
                             "team_id": "", "app_ids": [],
-                            "error": str(result.get("error")
+                            "error": redact_text(result.get("error")
                                          or "查不到 Apple 服务器记录。"),
                         }
             except Exception as exc:
@@ -2760,7 +2804,7 @@ class AppService:
                         "status": "error", "at": int(time.time()),
                         "checked_at": time.monotonic(),
                         "team_id": "", "app_ids": [],
-                        "error": "查不到 Apple 服务器记录：%s" % exc,
+                        "error": "查不到 Apple 服务器记录：%s" % redact_text(exc),
                     }
             finally:
                 with self._portal_apps_lock:
@@ -3301,7 +3345,7 @@ class AppService:
         try:
             raw = certshare.export_p12(self.vault, email, password)
         except certshare.CertShareError as exc:
-            return 400, {"ok": False, "error": str(exc)}
+            return 400, {"ok": False, "error": redact_text(exc)}
         folder = Path(self.config.state_dir).parent / "Seal"
         try:
             folder.mkdir(parents=True, exist_ok=True)
@@ -3373,7 +3417,7 @@ class AppService:
         if not isinstance(result, dict) or not result.get("ok"):
             error = (result.get("error") if isinstance(result, dict)
                      else "") or "导入证书失败。"
-            return 400, {"ok": False, "error": str(error)}
+            return 400, {"ok": False, "error": redact_text(error)}
         self.accounts.reload()
         return 200, {"ok": True}
 
@@ -3420,7 +3464,7 @@ class AppService:
                 temp_path.unlink()
             except OSError:
                 pass
-            return 400, {"ok": False, "error": str(exc)}
+            return 400, {"ok": False, "error": redact_text(exc)}
         except OSError as exc:
             try:
                 temp_path.unlink()

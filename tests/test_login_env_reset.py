@@ -13,6 +13,7 @@ from seal_installer.accounts import (cert_entry, key_entry, route_entry,
                                      session_entry)
 from seal_installer.orchestration import InstallResult, InstallerConfig
 from seal_installer.vendor.baristore.apple import anisette
+from seal_installer import web as web_mod
 from seal_installer.web import AppService, GuideBridge, GuideServer
 from tests.test_apps import FakeVault
 from tests.test_seal_seed import make_ctx
@@ -141,6 +142,68 @@ class ResetLoginEnvironmentTest(unittest.TestCase):
             "清登录身份环境，下次登录重新生成，不删账号和已签应用。",
             page)
         self.assertIn("reset_login_environment", page)
+        # 添加账号页右上角也有重置入口（导航栏图标钮），
+        # 与「我的」行、失败弹窗/抽屉共用同一确认流程
+        self.assertIn(
+            'right.setAttribute("aria-label", "重置登录环境")', page)
+        self.assertGreaterEqual(page.count("confirmResetLoginEnv"), 5)
+        # 登录失败弹窗带可直接点的重置按钮
+        self.assertIn('{label: "重置登录环境", role: "default"', page)
+        self.assertIn("can_reset_login_env", page)
+
+
+class LoginFailureResetCopyTest(unittest.TestCase):
+    """登录失败出路：环境/服务器/会话类给重新登录或重置；
+    密码错误只确认密码重新登录，绝不推重置。"""
+
+    def test_env_mismatch_offers_relogin_or_reset(self):
+        message = ("Apple 不认当前登录身份（环境不匹配），"
+                   "已自动换新身份重试仍失败。")
+        fix = web_mod._fix_for("login", message)
+        self.assertIn("请重新登录", fix)
+        self.assertIn("重置登录环境", fix)
+        self.assertTrue(web_mod._can_reset_login_env("login", message))
+
+    def test_server_no_response_and_session_ended_offer_reset(self):
+        for message in ("登录服务器没有响应：timeout",
+                        "Apple 登录失败：-29004 environment mismatch",
+                        "会话失效，请处理。",
+                        "登录已失效。"):
+            self.assertTrue(
+                web_mod._can_reset_login_env("login", message), message)
+            self.assertIn("重置登录环境",
+                          web_mod._fix_for("login", message))
+
+    def test_wrong_password_never_pushes_reset(self):
+        message = "Apple ID 或密码不对，已停止。确认后重试。"
+        fix = web_mod._fix_for("login", message)
+        self.assertIn("确认密码后重新登录", fix)
+        self.assertNotIn("重置", fix)
+        self.assertFalse(web_mod._can_reset_login_env("login", message))
+
+    def test_rate_limit_code_and_network_no_reset(self):
+        for message in ("Apple 正在限制登录，已停止。",
+                        "Apple 发不出验证码。",
+                        "网络连接 Apple 时响应被截断（不是账号密码问题）。",
+                        "Apple 登录服务无响应。"):
+            self.assertFalse(
+                web_mod._can_reset_login_env("login", message), message)
+            self.assertNotIn("重置登录环境",
+                             web_mod._fix_for("login", message))
+
+    def test_bridge_error_carries_reset_flag(self):
+        bridge = GuideBridge()
+        bridge.fail("login", "Apple 不认当前登录身份（环境不匹配）。")
+        error = bridge.snapshot()["error"]
+        self.assertTrue(error["can_reset_login_env"])
+        self.assertIn("重置登录环境", error["fix"])
+        bridge.fail("login", "Apple ID 或密码不对，已停止。")
+        error = bridge.snapshot()["error"]
+        self.assertFalse(error["can_reset_login_env"])
+        self.assertNotIn("重置", error["fix"])
+        # 非登录步不给重置按钮
+        self.assertFalse(web_mod._can_reset_login_env(
+            "portal", "环境不匹配"))
 
 
 class AutoHandoffTest(unittest.TestCase):

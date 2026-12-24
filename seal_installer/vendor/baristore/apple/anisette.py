@@ -149,12 +149,12 @@ def advertised(client, server):
             raise http.HttpError("HTTP %d" % r.status)
         info = r.json()
     except http.HttpError as e:
-        raise RuntimeError("%s: %s" % (server, e)) from e
+        raise RuntimeError("登录服务器没有响应：%s" % e) from e
     if not isinstance(info, dict) or not isinstance(info.get("client_info"), str):
-        raise RuntimeError("%s: bad client_info" % server)
+        raise RuntimeError("登录服务器返回的身份信息不对")
     info = {"client_info": info["client_info"], "user_agent": str(info.get("user_agent") or "")}
     if android_adi(info) or not info["client_info"].strip():
-        raise RuntimeError("%s runs Apple's Android ADI library, which Apple refuses (-80046)" % server)
+        raise RuntimeError("登录服务器身份类型不对，Apple 会拒绝（-80046）")
     return info
 
 
@@ -293,7 +293,7 @@ class Anisette:
                                str(reply.get("X-Apple-I-MD-RINFO") or "17106176"), self.device_id(),
                                self.local_user())
             message = str(reply.get("message") or json.dumps(reply))
-            log("anisette: %s get_headers: %s" % (self.server, message))
+            log("anisette: get_headers: %s" % message)
             if "-45061" in message:
                 self.forget()   # upstream: server lost this identity
                 continue
@@ -316,10 +316,10 @@ class Anisette:
                 first = first or e
                 continue
             if server != self.server and reply.get("result") != "Headers":
-                log("anisette: %s cannot use this identity: %s" % (server, reply.get("message") or reply))
+                log("anisette: cannot use this identity: %s" % (reply.get("message") or reply))
                 continue
             if server != self.via:
-                log("anisette: %s answers for %s's identity" % (server, self.server))
+                log("anisette: answered for this identity")
                 self.via = server
                 if self.adi_pb is not None:
                     self._save()
@@ -334,7 +334,7 @@ class Anisette:
                 r = client.post(server + "/v3/get_headers", json=body, timeout=20)
                 if r.status >= 500 and asked < 3:
                     r.read()
-                    log("anisette: %s answered %d; asking again" % (server, r.status))
+                    log("anisette: answered %d; asking again" % r.status)
                     time.sleep(1)
                     continue
                 if not r.ok:
@@ -343,16 +343,16 @@ class Anisette:
                 return reply if isinstance(reply, dict) else {}
             except http.HttpError as e:
                 if asked < 3:
-                    log("anisette: %s: %s; asking again" % (server, e))
+                    log("anisette: %s; asking again" % e)
                     time.sleep(1)
                     continue
-                raise RuntimeError("%s: %s" % (server, e)) from e
-        raise RuntimeError("%s: no answer" % server)
+                raise RuntimeError("登录服务器没有响应：%s" % e) from e
+        raise RuntimeError("登录服务器没有响应")
 
     def _provision(self, gs):
         start, finish = gs.url("midStartProvisioning"), gs.url("midFinishProvisioning")
         if not self.server.startswith("https://"):
-            raise RuntimeError("anisette server must use https: %s" % self.server)
+            raise RuntimeError("登录服务器必须用 https")
         ws_url = "wss" + self.server[len("https"):] + "/v3/provisioning_session"
         try:
             ws = http.websocket(ws_url, timeout=30)
@@ -380,7 +380,7 @@ class Anisette:
                 elif result == "ProvisioningSuccess":
                     self.adi_pb = base64.b64decode(m.get("adi_pb") or "")
                     self._save()
-                    log("anisette: provisioned with %s" % self.server)
+                    log("anisette: provisioned")
                     return
                 else:
                     raise RuntimeError("anisette provisioning failed: %s %s" % (result, m.get("message") or ""))

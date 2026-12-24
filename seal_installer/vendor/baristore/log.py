@@ -21,6 +21,16 @@ _file = None
 _written = 0
 
 _REDACTIONS = [
+    # 服务器地址：报错和日志都不带域名/URL（MJ 2026-12-24）。
+    # 安装行是用户主动要的命令，不走这里。
+    (re.compile(r"\b(?:https?|wss?)://[^\s<>\"')\]]+"), "服务器"),
+    (re.compile(r"(?<![\w@.-])(?!(?:com|org|net)\.)(?:[A-Za-z0-9-]+\.)+"
+                r"(?:xyz|com|io|app|net|org|cc|cn)(?::\d+)?"
+                r"(?:/[^\s<>\"')\]]*)?"), "服务器"),
+    # IPv6 地址（时间戳纯数字冒号串不命中：要求含十六进制字母）
+    (re.compile(r"\b(?=[0-9A-Fa-f:]*[A-Fa-f])"
+                r"[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{0,4}){2,7}\b"),
+     "***IP***"),
     # email
     (re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"), "***@***"),
     # device UDID shapes

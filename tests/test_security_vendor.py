@@ -23,6 +23,23 @@ class LogRedactionTests(unittest.TestCase):
         self.assertNotIn("192.168.1.23", out)
         self.assertNotIn("key=secret", out)
 
+    def test_redacts_server_addresses(self):
+        # 报错和日志不带服务器地址（MJ 2026-12-24）
+        for text in (
+            "https://ani.749863.xyz/v3/client_info failed",
+            "ani.749863.xyz: timeout",
+            "gsa: trying ani.749863.xyz as advertised",
+            "https://gsa.apple.com/grandslam?k=1",
+            "developerservices2.apple.com refused",
+        ):
+            out = vendor_log.redact(text)
+            self.assertNotIn("749863", out)
+            self.assertNotIn("apple.com", out)
+            self.assertIn("服务器", out)
+        # 时间戳、Bundle ID、版本号、文件名不能被误伤
+        keep = "09:37:40 com.example.app com.mjorb.seal.CT8QZ7352B v1.1.36.27 SealCertificate.p12"
+        self.assertEqual(vendor_log.redact(keep), keep)
+
 
 class LogClearTests(unittest.TestCase):
     def test_clear_deletes_file_and_recent_then_recreates(self):
