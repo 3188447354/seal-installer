@@ -31,12 +31,12 @@ from .vault import Vault, VaultError
 _STEP_TITLES = {step.step_id: step.title for step in INSTALL_STEPS}
 _STEP_INDEX = {step.step_id: i + 1 for i, step in enumerate(INSTALL_STEPS)}
 
-# 启动自更新总预算：每次输 seal 都查清单，有新版才下载换入，
-# 同版本不下载直接打开。预算要够分片下载下完新版（真机
-# 8KB 一片、几十片加重试），又不能静默挂死：每步打印进度，
-# 超时明示原因并用当前版打开。清单本身只有约 1KB，单地址
-# 拉取另有短超时，同版本检查不会等满这个预算。
-_STARTUP_UPDATE_TIMEOUT = 180.0
+# 启动自更新：每次输 seal 都查清单，有新版才下载换入，
+# 同版本不下载直接打开。下载不设硬性总时长杀掉正在下的包：
+# curl/Python 都按停滞判定（低于 1KB/s 持续 15 秒才判卡死
+# 换线路），300 秒只是兜底上限，有进度就下完。进度条
+# 终端实时可见；失败明示原因、用当前版打开并给安装行。
+_STARTUP_UPDATE_TIMEOUT = 300.0
 _DEFAULT_INSTALL_LINE = (
     "curl -fsSL https://3188447354.github.io/seal-installer/install.sh | sh"
 )
@@ -335,11 +335,37 @@ def _self_update() -> bool:
 
     _say(f"正在检查更新（当前版 {__version__}）…")
 
+    bar_active = False
+
+    def _finish_bar() -> None:
+        nonlocal bar_active
+        if bar_active:
+            print(flush=True)
+            bar_active = False
+
     def _progress(status: str, version: str) -> None:
+        nonlocal bar_active
         if status == "available":
+            _finish_bar()
             _say(f"发现新版 {version}。")
         elif status == "downloading":
+            _finish_bar()
             _say(f"正在下载更新 {version}…")
+        elif status == "retry":
+            _finish_bar()
+            _say("这条线路没下成，换一条重试…")
+        elif status.startswith("percent:"):
+            try:
+                percent = max(0, min(100, int(status.split(":", 1)[1])))
+            except ValueError:
+                return
+            filled = percent * 20 // 100
+            bar = "#" * filled + "-" * (20 - filled)
+            print(f"\r下载进度 [{bar}] {percent}%",
+                  end="", flush=True)
+            bar_active = True
+            if percent >= 100:
+                _finish_bar()
 
     try:
         result = check_and_update(
@@ -349,11 +375,13 @@ def _self_update() -> bool:
             total_timeout=_STARTUP_UPDATE_TIMEOUT,
         )
     except Exception as exc:
+        _finish_bar()
         _say(f"检查更新失败：{exc}。用当前版 {__version__} 打开；"
              f"如需立即更新，跑安装行：{_install_line()}")
         _self_update.last_status = "failed"
         return False
     _self_update.last_status = result.status
+    _finish_bar()
     if result.status == "updated":
         _say(result.message or f"已更新到 {result.version}。")
         return True

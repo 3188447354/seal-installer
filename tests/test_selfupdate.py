@@ -8,8 +8,9 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
-from seal_installer import remember
+from seal_installer import remember, selfupdate
 from seal_installer.release import canonical_json
 from seal_installer.selfupdate import check_and_update, disk_version
 from seal_installer.vault import Vault
@@ -162,6 +163,189 @@ class SelfUpdateTest(unittest.TestCase):
             ("https://example.com/manifest.json",), self.public, 1,
             app_dir=self.app, current_version="0.1.28", fetcher=fetch)
         self.assertEqual(result.status, "unavailable")
+
+
+    def _run_curl(self, curl_fetcher, python_tarball=None,
+                  on_progress=None):
+        tarball = _tarball()
+        manifest = _manifest(self.key, "9.9.9", tarball)
+
+        def fetch(url, limit, timeout):
+            if "manifest.json" in url:
+                return manifest
+            if python_tarball is None:
+                raise AssertionError("不该走 Python 下载")
+            return python_tarball
+
+        result = check_and_update(
+            ("https://example.com/manifest.json",), self.public, 1,
+            app_dir=self.app, bin_path=self.bin,
+            current_version="0.1.28", fetcher=fetch,
+            curl_fetcher=curl_fetcher, on_progress=on_progress)
+        return result, tarball
+
+    def test_curl_success_first_no_python(self):
+        calls, seen = [], []
+
+        def curl(url, limit, deadline=None, on_percent=None,
+                 expected_size=None):
+            calls.append(url)
+            for percent in (0, 55, 100):
+                on_percent(percent)
+            return _tarball()
+
+        result, _ = self._run_curl(
+            curl, on_progress=lambda status, version:
+            seen.append(status))
+        self.assertEqual(result.status, "updated")
+        self.assertEqual(calls, ["https://example.com/seal-installer.tar.gz"])
+        self.assertIn("percent:55", seen)
+        self.assertIn("percent:100", seen)
+        self.assertEqual(disk_version(self.app), "9.9.9")
+
+    def test_curl_main_stall_switches_to_mirror(self):
+        calls = []
+
+        def curl(url, limit, deadline=None, on_percent=None,
+                 expected_size=None):
+            calls.append(url)
+            if url.endswith(".b64"):
+                return base64.b64encode(_tarball())
+            raise selfupdate._StallTimeout("下载卡住")
+
+        result, _ = self._run_curl(curl)
+        self.assertEqual(result.status, "updated")
+        # 主地址卡住立刻切镜像，不在主地址重试耗预算
+        self.assertEqual(calls, [
+            "https://example.com/seal-installer.tar.gz",
+            "https://example.com/seal-installer.tar.gz.b64"])
+
+    def test_curl_all_fail_falls_back_to_python(self):
+        curl_calls, python_calls = [], []
+        tarball = _tarball()
+        manifest = _manifest(self.key, "9.9.9", tarball)
+
+        def curl(url, limit, deadline=None, on_percent=None,
+                 expected_size=None):
+            curl_calls.append(url)
+            raise ConnectionError("下载失败，连接没通")
+
+        def fetch(url, limit, timeout):
+            if "manifest.json" in url:
+                return manifest
+            python_calls.append(url)
+            return tarball
+
+        result = check_and_update(
+            ("https://example.com/manifest.json",), self.public, 1,
+            app_dir=self.app, bin_path=self.bin,
+            current_version="0.1.28", fetcher=fetch,
+            curl_fetcher=curl)
+        self.assertEqual(result.status, "updated")
+        self.assertTrue(curl_calls)
+        self.assertEqual(python_calls,
+                         ["https://example.com/seal-installer.tar.gz"])
+
+    def test_curl_bad_bytes_never_swapped_in(self):
+        def curl(url, limit, deadline=None, on_percent=None,
+                 expected_size=None):
+            return b"wrong bytes"
+
+        result, _ = self._run_curl(curl, python_tarball=b"also wrong")
+        self.assertEqual(result.status, "failed")
+        self.assertEqual(disk_version(self.app), "0.1.28")
+        self.assertEqual(
+            (self.app / "seal_installer" / "page.html").read_text(),
+            "old")
+
+    def test_curl_command_stall_detection_not_hard_60(self):
+        payload = b"x" * 4096
+        seen_cmd, percents = [], []
+
+        class FakePopen:
+            def __init__(self, cmd, stdout=None, stderr=None):
+                seen_cmd.extend(cmd)
+                out = cmd[cmd.index("--output") + 1]
+                Path(out).write_bytes(payload)
+                self.stderr = io.BytesIO(b"##### 100%")
+
+            def wait(self, timeout=None):
+                return 0
+
+        with mock.patch.object(selfupdate.shutil, "which",
+                               return_value="/usr/bin/curl"), \
+                mock.patch.object(selfupdate.subprocess, "Popen",
+                                  FakePopen):
+            data = selfupdate._curl_fetch(
+                "https://example.com/seal-installer.tar.gz",
+                1 << 20, on_percent=percents.append,
+                expected_size=len(payload))
+        self.assertEqual(data, payload)
+        pairs = dict(zip(seen_cmd, seen_cmd[1:]))
+        self.assertIn("--fail", seen_cmd)
+        self.assertIn("--location", seen_cmd)
+        self.assertIn("--progress-bar", seen_cmd)
+        self.assertEqual(pairs["--connect-timeout"], "10")
+        self.assertEqual(pairs["--speed-limit"], "1024")
+        self.assertEqual(pairs["--speed-time"], "15")
+        # 300 秒兜底，不是 60 秒硬杀正在下载的包
+        self.assertEqual(pairs["--max-time"], "300")
+        self.assertEqual(percents[-1], 100)
+
+    def test_curl_missing_raises_for_fallback(self):
+        with mock.patch.object(selfupdate.shutil, "which",
+                               return_value=None):
+            with self.assertRaises(FileNotFoundError):
+                selfupdate._curl_fetch(
+                    "https://example.com/seal-installer.tar.gz", 1024)
+
+    def test_stall_guard_rate_not_total_duration(self):
+        slow = selfupdate._StallGuard(now=0.0)
+        slow.add(100, now=14.0)          # 宽限期内不判
+        with self.assertRaises(selfupdate._StallTimeout):
+            slow.add(100, now=16.0)      # 16 秒只下 200 字节
+        fast = selfupdate._StallGuard(now=0.0)
+        for step in range(1, 31):        # 2KB/s 下满 300 秒不判
+            fast.add(20000, now=step * 10.0)
+        self.assertEqual(fast.total, 600000)
+
+    def test_python_fetch_reports_percent(self):
+        payload = b"y" * 20000
+
+        class Resp:
+            status = 200
+            headers = {}
+
+            def __init__(self):
+                self.pos = 0
+
+            def geturl(self):
+                return "https://example.com/seal-installer.tar.gz"
+
+            def read1(self, size=65536):
+                piece = payload[self.pos:self.pos + 5000]
+                self.pos += len(piece)
+                return piece
+
+            read = read1
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        percents = []
+        with mock.patch.object(selfupdate.urllib.request, "urlopen",
+                               lambda req, timeout=None: Resp()):
+            data = selfupdate._fetch(
+                "https://example.com/seal-installer.tar.gz",
+                1 << 20, 30.0, on_percent=percents.append,
+                expected_size=len(payload))
+        self.assertEqual(data, payload)
+        self.assertEqual(percents[0], 0)
+        self.assertEqual(percents[-1], 100)
+        self.assertEqual(percents, sorted(percents))
 
 
 class RememberTest(unittest.TestCase):

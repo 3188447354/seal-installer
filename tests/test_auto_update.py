@@ -419,10 +419,7 @@ class DownloadRetryTest(unittest.TestCase):
             '__version__ = "0.2.0"\n')
         (self.app / "seal_installer" / "page.html").write_text("old")
         self.key, self.public = _keypair()
-        patcher = mock.patch(
-            "seal_installer.selfupdate._RETRY_DELAYS", (0, 0, 0))
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        # 换线路不再睡觉重试，测试不用 mock 间隔
 
     def tearDown(self):
         self.tmp.cleanup()

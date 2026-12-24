@@ -141,6 +141,9 @@ class CliStartupOutputTest(unittest.TestCase):
             seen.update(kwargs)
             kwargs["on_progress"]("available", "9.9.9")
             kwargs["on_progress"]("downloading", "9.9.9")
+            kwargs["on_progress"]("percent:42", "9.9.9")
+            kwargs["on_progress"]("retry", "9.9.9")
+            kwargs["on_progress"]("percent:100", "9.9.9")
             return UpdateResult(
                 "failed", "9.9.9",
                 "更新到 9.9.9 失败（下载超时，网络不稳），用当前版打开。",
@@ -158,6 +161,12 @@ class CliStartupOutputTest(unittest.TestCase):
         self.assertIn("正在检查更新", text)
         self.assertIn("发现新版 9.9.9", text)
         self.assertIn("正在下载更新 9.9.9", text)
+        self.assertIn("下载进度 [", text)
+        self.assertIn("42%", text)
+        self.assertIn("换一条重试", text)
+        self.assertIn("100%", text)
+        # 300 秒兜底 + 停滞判定，不是 60 秒硬杀
+        self.assertEqual(cli._STARTUP_UPDATE_TIMEOUT, 300.0)
         self.assertIn("下载超时", text)
         self.assertIn("用当前版打开", text)
         self.assertIn("install.sh | sh", text)

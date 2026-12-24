@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import collections
 import hashlib
 import http.client
 import io
@@ -16,6 +17,9 @@ import os
 import re
 import shutil
 import socket
+import subprocess
+import tempfile
+import threading
 import ssl
 import tarfile
 import time
@@ -54,9 +58,17 @@ class UpdateResult:
     reason: str = ""
 
 
-# 下载重试间隔（秒）：真机 GitHub release 跳转常被掐/超时，
-# 一次失败就报「更新失败」等于永远升不上去。
-_RETRY_DELAYS = (1.5, 4.0, 8.0)
+# 下载停滞判定（MJ 2026-12-24）：不设硬性总时长杀掉正在
+# 下载的包；低于 1KB/s 持续 15 秒才判定卡死、换线路。
+# 连接超时 10 秒，总上限 300 秒只作兜底，有进度就下完。
+_STALL_SPEED_LIMIT = 1024
+_STALL_SECONDS = 15.0
+_CONNECT_TIMEOUT = 10
+_DOWNLOAD_TOTAL_TIMEOUT = 300.0
+
+
+class _StallTimeout(TimeoutError):
+    """下载卡住（低速持续过久）：换线路，不在原地重试。"""
 
 
 def failure_reason(exc: BaseException) -> str:
@@ -68,6 +80,8 @@ def failure_reason(exc: BaseException) -> str:
         if isinstance(inner, BaseException):
             return failure_reason(inner)
         return "连不上下载服务器"
+    if isinstance(exc, _StallTimeout):
+        return "下载卡住（速度太低），网络不稳"
     if isinstance(exc, (TimeoutError, socket.timeout)):
         return "下载超时，网络不稳"
     if isinstance(exc, ssl.SSLError):
@@ -98,7 +112,9 @@ def failure_reason(exc: BaseException) -> str:
 
 
 def _retryable(exc: BaseException) -> bool:
-    """网络类失败才重试；校验/包损坏重试也没用。"""
+    """网络类失败才重试；校验/包损坏/卡住同线路重试也没用。"""
+    if isinstance(exc, _StallTimeout):
+        return False
     if isinstance(exc, urllib.error.HTTPError):
         return exc.code in (403, 408, 429) or exc.code >= 500
     if isinstance(exc, ValueError):
@@ -121,7 +137,47 @@ _RANGE_SLICE = 8192
 _SLICE_RETRY_DELAYS = (0.5, 1.5)
 
 
-def _read_body(response, limit: int, deadline: float) -> bytes:
+class _StallGuard:
+    """速率停滞判定：低于 speed_limit 持续 window 秒才判卡死。
+
+    前 window 秒是宽限期（建连/慢启动）；之后看最近 window
+    秒的平均速率，有正常进度永远不触发，总时长再长也让它
+    下完（300 秒总上限在 deadline 处兜底）。
+    """
+
+    def __init__(self, speed_limit: int = _STALL_SPEED_LIMIT,
+                 window: float = _STALL_SECONDS, now=None):
+        self.speed_limit = speed_limit
+        self.window = window
+        self.started = time.monotonic() if now is None else now
+        self.total = 0
+        self.samples = collections.deque([(self.started, 0)])
+
+    def add(self, count: int, now=None) -> None:
+        self.total += count
+        self._check(time.monotonic() if now is None else now)
+
+    def check(self, now=None) -> None:
+        self._check(time.monotonic() if now is None else now)
+
+    def _check(self, now: float) -> None:
+        self.samples.append((now, self.total))
+        cutoff = now - self.window
+        # 保留窗口外最后一个样本作速率起点
+        while len(self.samples) > 2 and self.samples[1][0] <= cutoff:
+            self.samples.popleft()
+        if now - self.started < self.window:
+            return
+        since, base = self.samples[0]
+        span = now - since
+        if span >= self.window and \
+                (self.total - base) / span < self.speed_limit:
+            raise _StallTimeout(
+                "下载卡住（低于 1KB/s 持续 15 秒）")
+
+
+def _read_body(response, limit: int, deadline: float,
+               on_bytes=None) -> bytes:
     chunks: list[bytes] = []
     total = 0
     read_chunk = getattr(response, "read1", None) or response.read
@@ -135,16 +191,20 @@ def _read_body(response, limit: int, deadline: float) -> bytes:
         if total > limit:
             raise ValueError("下载内容过大")
         chunks.append(chunk)
+        if on_bytes is not None:
+            on_bytes(len(chunk), total)
     return b"".join(chunks)
 
 
 def _fetch_slice(url: str, start: int, limit: int, timeout: float,
-                 deadline: float) -> tuple[int, bytes, int | None]:
+                 deadline: float, on_bytes=None
+                 ) -> tuple[int, bytes, int | None]:
     """拉一片 [start, start+8KB)；返回 (状态, 数据, 总大小|None)。
 
     服务器不支持 Range 时回 200 全量，数据就是整包，调用方
     直接用（回退整包下载）。206 校验 Content-Range 起点与
-    片长，截断片抛错由调用方单片重试。
+    片长，截断片抛错由调用方单片重试。socket 超时按停滞
+    窗口封顶：15 秒没数据就是卡住，换线路而不是原地耗。
     """
     end = start + _RANGE_SLICE - 1
     request = urllib.request.Request(
@@ -154,55 +214,92 @@ def _fetch_slice(url: str, start: int, limit: int, timeout: float,
                       "Accept-Encoding": "identity",
                       "Range": f"bytes={start}-{end}"}
     )
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        if urlsplit(response.geturl()).scheme != "https":
-            raise ValueError("重定向到非 https 地址")
-        status = getattr(response, "status", 200)
-        if status != 206:
-            return status, _read_body(response, limit, deadline), None
-        content_range = response.headers.get("Content-Range") or ""
-        match = re.match(r"bytes (\d+)-(\d+)/(\d+|\*)", content_range)
-        if not match or int(match.group(1)) != start:
-            raise ValueError("安装包大小不一致")
-        want = int(match.group(2)) - start + 1
-        data = _read_body(response, _RANGE_SLICE, deadline)
-        if len(data) != want:
-            raise ValueError("安装包大小不一致")
-        total = None if match.group(3) == "*" else int(match.group(3))
-        return status, data, total
+    try:
+        with urllib.request.urlopen(
+                request, timeout=min(timeout, _STALL_SECONDS)) as response:
+            if urlsplit(response.geturl()).scheme != "https":
+                raise ValueError("重定向到非 https 地址")
+            status = getattr(response, "status", 200)
+            if status != 206:
+                return status, _read_body(
+                    response, limit, deadline, on_bytes), None
+            content_range = response.headers.get("Content-Range") or ""
+            match = re.match(r"bytes (\d+)-(\d+)/(\d+|\*)", content_range)
+            if not match or int(match.group(1)) != start:
+                raise ValueError("安装包大小不一致")
+            want = int(match.group(2)) - start + 1
+            data = _read_body(response, _RANGE_SLICE, deadline, on_bytes)
+            if len(data) != want:
+                raise ValueError("安装包大小不一致")
+            total = None if match.group(3) == "*" else int(match.group(3))
+            return status, data, total
+    except _StallTimeout:
+        raise
+    except (socket.timeout, TimeoutError) as exc:
+        if str(exc) == "下载超时":  # 300 秒总上限，不是停滞
+            raise
+        raise _StallTimeout(
+            "下载卡住（15 秒没数据）") from exc
 
 
 def _fetch(url: str, limit: int, timeout: float,
-           deadline: float | None = None) -> bytes:
+           deadline: float | None = None, on_percent=None,
+           expected_size: int | None = None) -> bytes:
     if urlsplit(url).scheme != "https":
         raise ValueError("只接受 https 地址")
     # Range 分片拼装（主地址与 b64 镜像都走这里）：每片独立
     # 请求、单片重试；服务器不支持 Range 回 200 全量就整包
-    # 用。总时限兜底防滴水连接把更新线程挂死，片数也受
-    # limit 约束，拼装超限立即停。启动路径传更短的 deadline，
-    # 不能让一次 seal 在终端静默挂十几分钟。
-    own_deadline = time.monotonic() + max(60.0, timeout * 8)
-    if deadline is not None:
-        own_deadline = min(own_deadline, deadline)
-    deadline = own_deadline
+    # 用。停滞按速率判定（_StallGuard），不按总时长一刀切；
+    # deadline 是 300 秒兜底上限。on_percent 报 0-100 进度，
+    # 终端据此画进度条，不再静默没反应。
+    if deadline is None:
+        deadline = time.monotonic() + _DOWNLOAD_TOTAL_TIMEOUT
+    guard = _StallGuard()
+    last_percent = -1
+
+    def emit(done: int, total: int | None) -> None:
+        nonlocal last_percent
+        if on_percent is None:
+            return
+        denom = total or expected_size
+        if not denom:
+            return
+        percent = min(100, int(done * 100 / denom))
+        if percent != last_percent:
+            last_percent = percent
+            try:
+                on_percent(percent)
+            except Exception:
+                pass
+
     parts: list[bytes] = []
     total_size: int | None = None
     start = 0
+    emit(0, expected_size)
     while True:
         if time.monotonic() > deadline:
             raise TimeoutError("下载超时")
+        guard.check()
         last_exc: BaseException | None = None
         for attempt in range(len(_SLICE_RETRY_DELAYS) + 1):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError("下载超时")
+            base = start
+
+            def on_bytes(count: int, _total: int, base=base) -> None:
+                guard.add(count)
+                emit(base + _total, total_size)
+
             try:
                 status, data, total_size = _fetch_slice(
-                    url, start, limit, min(timeout, remaining), deadline)
+                    url, start, limit, min(timeout, remaining), deadline,
+                    on_bytes)
                 break
             except urllib.error.HTTPError as exc:
                 # 416 且已拼到尾（总大小未知时探尾）：拼装完成
                 if exc.code == 416 and parts:
+                    emit(start, start)
                     return b"".join(parts)
                 raise
             except Exception as exc:
@@ -219,18 +316,131 @@ def _fetch(url: str, limit: int, timeout: float,
         if status != 206:
             if len(data) > limit:
                 raise ValueError("下载内容过大")
+            emit(len(data), len(data))
             return data
         parts.append(data)
         start += len(data)
         if start > limit:
             raise ValueError("下载内容过大")
+        emit(start, total_size)
         if total_size is not None:
             if start >= total_size:
                 if start != total_size:
                     raise ValueError("安装包大小不一致")
+                emit(start, total_size)
                 return b"".join(parts)
         elif len(data) < _RANGE_SLICE:
+            emit(start, start)
             return b"".join(parts)
+
+
+def _curl_fetch(url: str, limit: int, deadline: float | None = None,
+                on_percent=None,
+                expected_size: int | None = None) -> bytes:
+    """系统 curl 下整包到临时文件，返回字节。
+
+    真机实证：Python socket 拉大响应被截断/滴水，系统 curl
+    拉整包没事（安装行就是 curl）。停滞判定交给 curl：
+    --speed-limit 1024 --speed-time 15，低于 1KB/s 持续
+    15 秒才停；连接超时 10 秒；--max-time 只作 300 秒兜底，
+    有进度就下完。进度按临时文件大小报百分比，终端画条。
+    失败抛错不带服务器地址，调用方换镜像/回退 Python 分片。
+    """
+    if urlsplit(url).scheme != "https":
+        raise ValueError("只接受 https 地址")
+    curl = shutil.which("curl")
+    if not curl:
+        raise FileNotFoundError("curl 不存在")
+    remaining = _DOWNLOAD_TOTAL_TIMEOUT
+    if deadline is not None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("下载超时")
+    max_time = max(1, int(min(_DOWNLOAD_TOTAL_TIMEOUT, remaining) + 0.999))
+    fd, tmp_name = tempfile.mkstemp(prefix="seal-update-",
+                                   suffix=".download")
+    os.close(fd)
+    tmp = Path(tmp_name)
+    stop = threading.Event()
+
+    def watch_file() -> None:
+        last = -1
+        while not stop.wait(0.25):
+            if on_percent is None or not expected_size:
+                continue
+            try:
+                done = tmp.stat().st_size
+            except OSError:
+                continue
+            percent = min(99, int(done * 100 / expected_size))
+            if percent != last:
+                last = percent
+                try:
+                    on_percent(percent)
+                except Exception:
+                    pass
+
+    watcher = threading.Thread(target=watch_file, daemon=True)
+    try:
+        if on_percent is not None and expected_size:
+            try:
+                on_percent(0)
+            except Exception:
+                pass
+        cmd = [curl, "--fail", "--location",
+               "--connect-timeout", str(_CONNECT_TIMEOUT),
+               "--speed-limit", str(_STALL_SPEED_LIMIT),
+               "--speed-time", str(int(_STALL_SECONDS)),
+               "--max-time", str(max_time),
+               "--max-filesize", str(limit),
+               "--proto", "=https", "--proto-redir", "=https",
+               "--progress-bar", "--output", str(tmp), url]
+        try:
+            proc = subprocess.Popen(
+                cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        except OSError as exc:
+            raise ConnectionError("curl 启动失败") from exc
+        watcher.start()
+        try:
+            # 读掉 curl 进度输出防管道堵死；内容不进报错
+            # （里面带服务器地址），进度改按文件大小报。
+            if proc.stderr is not None:
+                read_chunk = getattr(proc.stderr, "read1", None) \
+                    or proc.stderr.read
+                while read_chunk(4096):
+                    pass
+            returncode = proc.wait(timeout=max_time + 10)
+        except subprocess.TimeoutExpired as exc:
+            proc.kill()
+            proc.wait()
+            raise _StallTimeout("下载卡住，已停止") from exc
+        finally:
+            stop.set()
+            watcher.join(timeout=1)
+        if returncode != 0:
+            if returncode == 28:  # curl 超时/低速停滞
+                raise _StallTimeout(
+                    "下载卡住（低于 1KB/s 持续 15 秒）")
+            if returncode == 60:
+                raise ssl.SSLError("安全连接失败")
+            if returncode == 63:
+                raise ValueError("下载内容过大")
+            raise ConnectionError("下载失败，连接没通")
+        try:
+            data = tmp.read_bytes()
+        except OSError as exc:
+            raise ConnectionError("下载文件读不到") from exc
+        if len(data) > limit:
+            raise ValueError("下载内容过大")
+        if on_percent is not None and expected_size:
+            try:
+                on_percent(100)
+            except Exception:
+                pass
+        return data
+    finally:
+        stop.set()
+        tmp.unlink(missing_ok=True)
 
 
 def fetch_installer_info(manifest_urls, public_key: bytes | None,
@@ -358,14 +568,19 @@ def stage_update(manifest_urls, public_key: bytes | None,
                  bin_path: Path | None = None,
                  current_version: str | None = None,
                  fetcher=None, on_progress=None,
-                 total_timeout: float | None = None) -> UpdateResult:
+                 total_timeout: float | None = None,
+                 curl_fetcher=None) -> UpdateResult:
     """查新版并下载校验暂存，不换入运行中的程序文件。
 
     页面服务后台自动更新用：签名/续签进行中只暂存，等空闲再
     apply_staged 换入并重启进程。任何失败都返回状态不抛错，
     旧版原样保留。on_progress(status, version) 在查到新版
-    （available）与开始下载（downloading）时回调，页面据此
-    立刻提示有新版及删后台输入 seal 更新，不用等下载完。
+    （available）、开始下载（downloading）、换线路（retry）
+    与下载百分比（percent:N）时回调，终端据此画进度条。
+    下载优先系统 curl 整包（停滞判定），失败回退 Python
+    分片/镜像（同样停滞判定）；总上限 300 秒兜底，有进度
+    就下完，不硬杀正在下载的包。curl_fetcher 供测试注入；
+    注入 fetcher 时默认不用 curl，避免测试打真网。
     """
 
     def progress(status: str, version: str) -> None:
@@ -374,20 +589,23 @@ def stage_update(manifest_urls, public_key: bytes | None,
                 on_progress(status, version)
             except Exception:
                 pass
-    deadline = (time.monotonic() + total_timeout
-                if total_timeout is not None else None)
+    if total_timeout is None:
+        total_timeout = _DOWNLOAD_TOTAL_TIMEOUT
+    deadline = time.monotonic() + total_timeout
 
-    def fetch(url, limit, fetch_timeout):
-        if deadline is not None:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise TimeoutError("下载超时")
-            fetch_timeout = min(fetch_timeout, remaining)
+    def fetch(url, limit, fetch_timeout, on_percent=None,
+              expected_size=None):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("下载超时")
+        fetch_timeout = min(fetch_timeout, remaining)
         if fetcher is None:
-            data = _fetch(url, limit, fetch_timeout, deadline=deadline)
+            data = _fetch(url, limit, fetch_timeout, deadline=deadline,
+                          on_percent=on_percent,
+                          expected_size=expected_size)
         else:
             data = fetcher(url, limit, fetch_timeout)
-        if deadline is not None and time.monotonic() > deadline:
+        if time.monotonic() > deadline:
             raise TimeoutError("下载超时")
         return data
 
@@ -403,7 +621,7 @@ def stage_update(manifest_urls, public_key: bytes | None,
         manifest_urls, public_key, min_sequence, timeout, fetcher,
         deadline=deadline)
     if info is None:
-        if deadline is not None and time.monotonic() >= deadline:
+        if time.monotonic() >= deadline:
             return UpdateResult(
                 "unavailable", current_version,
                 "检查更新超时，用当前版打开。",
@@ -443,8 +661,18 @@ def stage_update(manifest_urls, public_key: bytes | None,
     staging = target.parent / ".update-staging"
     progress("downloading", version)
     try:
-        data = _download_tarball(fetch, url, mirrors, expected, size,
-                                 max(timeout, 30.0), deadline=deadline)
+        if curl_fetcher is not None:
+            curl_fetch = curl_fetcher
+        elif fetcher is None and shutil.which("curl"):
+            curl_fetch = _curl_fetch
+        else:
+            curl_fetch = None
+        data = _download_tarball(
+            fetch, url, mirrors, expected, size,
+            max(timeout, 30.0), deadline=deadline,
+            curl_fetch=curl_fetch,
+            on_percent=lambda n: progress(f"percent:{n}", version),
+            on_retry=lambda: progress("retry", version))
         shutil.rmtree(staging, ignore_errors=True)
         staging.mkdir(parents=True)
         _extract(data, staging)
@@ -473,55 +701,90 @@ def stage_update(manifest_urls, public_key: bytes | None,
         staged=StagedUpdate(version, staging, target, bin_path))
 
 
+def _verify_download(data: bytes, candidate: str, expected: str,
+                     size) -> bytes:
+    """验大小/SHA（b64 镜像先解码）；不对抛错，绝不换入。"""
+    if candidate.endswith(".b64"):
+        import base64
+
+        try:
+            data = base64.b64decode(
+                b"".join(data.split()), validate=True)
+        except Exception:
+            raise ValueError("安装包校验失败（镜像解码失败）")
+    if isinstance(size, int) and size > 0 and len(data) != size:
+        raise ValueError("安装包大小不一致")
+    if hashlib.sha256(data).hexdigest() != expected:
+        raise ValueError("安装包校验失败（SHA-256 不一致）")
+    return data
+
+
+def _expected_wire_size(candidate: str, size) -> int | None:
+    """进度条分母：b64 镜像按编码后大小估。"""
+    if not isinstance(size, int) or size <= 0:
+        return None
+    if candidate.endswith(".b64"):
+        return size * 4 // 3 + 1024
+    return size
+
+
 def _download_tarball(fetch, url: str, mirrors: list[str],
                       expected: str, size, timeout: float,
-                      deadline: float | None = None) -> bytes:
-    """下载安装包并验大小/SHA；网络失败重试并换镜像。
+                      deadline: float | None = None,
+                      curl_fetch=None, on_percent=None,
+                      on_retry=None) -> bytes:
+    """下载安装包并验大小/SHA；卡住/失败快速换线路。
 
-    尝试顺序：主地址 → 主地址 → 镜像 → 主地址。全部失败抛
-    主地址的异常（原因最有代表性，镜像 404 不盖掉真因）。
+    顺序：curl 主地址 → curl 镜像 → curl 主地址重试；curl
+    不存在或全失败，再 Python 分片主地址 → 镜像。主地址
+    卡住（停滞判定约 15 秒）立刻切镜像，不在主地址耗满
+    预算；有正常进度不打断，总上限 deadline 兜底。全部
+    失败抛主地址的异常（原因最有代表性，镜像 404 不盖掉
+    真因），报错不带服务器地址。
     """
-    plan = [url, url] + mirrors + [url]
+    if deadline is None:
+        deadline = time.monotonic() + _DOWNLOAD_TOTAL_TIMEOUT
+    phases: list[tuple[str, list[str]]] = []
+    if curl_fetch is not None:
+        phases.append(("curl", [url] + mirrors + [url]))
+    phases.append(("python", [url] + mirrors))
     primary_exc: BaseException | None = None
     last_exc: BaseException | None = None
-    for index, candidate in enumerate(plan):
-        if deadline is not None and time.monotonic() >= deadline:
-            raise TimeoutError("下载超时")
-        try:
-            data = fetch(candidate, _MAX_TARBALL_BYTES * 2, timeout)
-            if candidate.endswith(".b64"):
-                import base64
-
+    attempts = 0
+    for phase, plan in phases:
+        for candidate in plan:
+            if time.monotonic() >= deadline:
+                raise TimeoutError("下载超时")
+            if attempts and on_retry is not None:
                 try:
-                    data = base64.b64decode(
-                        b"".join(data.split()), validate=True)
+                    on_retry()
                 except Exception:
-                    raise ValueError("安装包校验失败（镜像解码失败）")
-            if isinstance(size, int) and size > 0 and len(data) != size:
-                raise ValueError("安装包大小不一致")
-            if hashlib.sha256(data).hexdigest() != expected:
-                raise ValueError("安装包校验失败（SHA-256 不一致）")
-            return data
-        except Exception as exc:
-            last_exc = exc
-            if candidate == url and primary_exc is None:
-                primary_exc = exc
-            if deadline is not None and time.monotonic() >= deadline:
-                raise TimeoutError("下载超时") from exc
-            if index == len(plan) - 1:
-                raise primary_exc or exc
-            if not _retryable(exc):
-                # 校验类失败同地址重试没用，但还有别的地址
-                # （镜像/主地址）没试就换一个试：主地址可能
-                # 回了缓存坏包，镜像 404 也不该盖掉主地址。
-                if any(c != candidate for c in plan[index + 1:]):
-                    continue
-                raise
-            delay = _RETRY_DELAYS[min(index, len(_RETRY_DELAYS) - 1)]
-            if deadline is not None:
-                delay = min(delay, max(0.0, deadline - time.monotonic()))
-            if delay > 0:
-                time.sleep(delay)
+                    pass
+            attempts += 1
+            wire_size = _expected_wire_size(candidate, size)
+            try:
+                if phase == "curl":
+                    data = curl_fetch(
+                        candidate, _MAX_TARBALL_BYTES * 2,
+                        deadline=deadline, on_percent=on_percent,
+                        expected_size=wire_size)
+                else:
+                    data = fetch(
+                        candidate, _MAX_TARBALL_BYTES * 2, timeout,
+                        on_percent=on_percent, expected_size=wire_size)
+                return _verify_download(data, candidate, expected, size)
+            except Exception as exc:
+                last_exc = exc
+                if candidate == url and primary_exc is None:
+                    primary_exc = exc
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("下载超时") from exc
+                if phase == "curl" and isinstance(
+                        exc, FileNotFoundError):
+                    break  # curl 不存在：直接回退 Python 分片
+                # 不在这里睡：换线路要快，停滞判定已经等过
+                # 15 秒，再睡只会让终端继续没反应。
+                continue
     raise primary_exc or last_exc or ValueError("下载失败")
 
 
@@ -551,7 +814,8 @@ def check_and_update(manifest_urls, public_key: bytes | None,
                      bin_path: Path | None = None,
                      current_version: str = __version__,
                      fetcher=None, on_progress=None,
-                     total_timeout: float | None = None) -> UpdateResult:
+                     total_timeout: float | None = None,
+                     curl_fetcher=None) -> UpdateResult:
     """查新版并立即更新（启动时用）；任何失败都返回状态不抛错。
 
     同版本不下载（stage_update 直接返回 current）；有新版才
@@ -562,7 +826,8 @@ def check_and_update(manifest_urls, public_key: bytes | None,
         app_dir=app_dir, bin_path=bin_path,
         current_version=current_version, fetcher=fetcher,
         on_progress=on_progress,
-        total_timeout=total_timeout)
+        total_timeout=total_timeout,
+        curl_fetcher=curl_fetcher)
     if result.status != "staged" or result.staged is None:
         return result
     return apply_staged(result.staged)
