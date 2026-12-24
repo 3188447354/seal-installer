@@ -778,6 +778,7 @@ class GuideServer:
         self.log_clearer = log_clearer or (lambda: clear_log_files())
         self._requested_port = port
         self.port = port
+        self.port_fallback_from: int | None = None
         # 自动更新重启交接：沿用旧引导码，页面刷新后凭 URL 里的
         # 旧码直接换新会话，不弹口令。环境变量读完即清，不进子进程。
         self._bootstrap_code = (
@@ -858,6 +859,9 @@ class GuideServer:
                 except OSError:
                     continue
             else:
+                # 旧进程还占着固定端口：换随机端口打开新页面，
+                # 落点记下来由 serve 在终端明示。
+                self.port_fallback_from = self._requested_port
                 self._requested_port = 0
                 self._bind()
         self._thread = threading.Thread(
@@ -2414,15 +2418,39 @@ def serve(
         update_stager=update_stager, update_applier=update_applier,
         restart_handler=restart_handler,
     )
-    guide.start()
+    print(f"正在启动页面服务（端口 {port}）…", flush=True)
     try:
+        guide.start()
+    except Exception as exc:
+        print(f"页面服务启动失败：{exc}。删掉 a-Shell 后台重开输入 seal，"
+              "或跑安装行修复：curl -fsSL "
+              "https://3188447354.github.io/seal-installer/install.sh | sh",
+              flush=True)
+        return 1
+    try:
+        if guide.port_fallback_from:
+            print(f"端口 {guide.port_fallback_from} 被旧进程占用，"
+                  f"已换端口 {guide.port} 打开页面。", flush=True)
         if open_browser:
+            print("正在打开浏览器页面…", flush=True)
             open_fn = opener or default_opener
-            if not open_fn(guide.url):
-                print("请在 a-Shell 内置浏览器打开这个一次性地址：")
-                print(guide.url)
+            try:
+                opened = bool(open_fn(guide.url))
+            except Exception:
+                opened = False
+            if opened:
+                print("页面已打开；没跳过去就切到 a-Shell 内置浏览器。"
+                      "终端保持运行，不要关。", flush=True)
+            else:
+                print("浏览器没自动打开，请在 a-Shell 内置浏览器"
+                      "打开这个一次性地址：", flush=True)
+                print(guide.url, flush=True)
+        else:
+            print(f"页面服务已启动（端口 {guide.port}），"
+                  "等旧页面自动恢复。", flush=True)
         guide.wait()
     except KeyboardInterrupt:
+        print("\n正在退出页面服务…", flush=True)
         guide.bridge.cancel()
     finally:
         phase = guide.bridge.phase

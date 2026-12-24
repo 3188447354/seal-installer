@@ -6,9 +6,12 @@
 运行，程序包就在上一级目录。
 """
 
-import os
 import sys
 from pathlib import Path
+
+_INSTALL_LINE = (
+    "curl -fsSL https://3188447354.github.io/seal-installer/install.sh | sh"
+)
 
 
 def _find_package_parent() -> Path:
@@ -26,7 +29,20 @@ def _find_package_parent() -> Path:
 
 sys.path.insert(0, str(_find_package_parent()))
 
-from seal_installer.cli import main  # noqa: E402
-
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        from seal_installer.cli import main
+
+        sys.exit(main())
+    except SystemExit:
+        raise
+    except KeyboardInterrupt:
+        print("\n已取消。重新输入 seal，或跑安装行修复："
+              f"{_INSTALL_LINE}", flush=True)
+        sys.exit(130)
+    except Exception as exc:
+        # 程序包半更新/损坏时导入就会炸：终端必须给一句话和出路，
+        # 不能只剩 traceback 或看似没反应。
+        print(f"Seal 安装器启动失败：{exc}。跑安装行修复："
+              f"{_INSTALL_LINE}", flush=True)
+        sys.exit(1)

@@ -172,14 +172,19 @@ def _fetch_slice(url: str, start: int, limit: int, timeout: float,
         return status, data, total
 
 
-def _fetch(url: str, limit: int, timeout: float) -> bytes:
+def _fetch(url: str, limit: int, timeout: float,
+           deadline: float | None = None) -> bytes:
     if urlsplit(url).scheme != "https":
         raise ValueError("只接受 https 地址")
     # Range 分片拼装（主地址与 b64 镜像都走这里）：每片独立
     # 请求、单片重试；服务器不支持 Range 回 200 全量就整包
     # 用。总时限兜底防滴水连接把更新线程挂死，片数也受
-    # limit 约束，拼装超限立即停。
-    deadline = time.monotonic() + max(60.0, timeout * 8)
+    # limit 约束，拼装超限立即停。启动路径传更短的 deadline，
+    # 不能让一次 seal 在终端静默挂十几分钟。
+    own_deadline = time.monotonic() + max(60.0, timeout * 8)
+    if deadline is not None:
+        own_deadline = min(own_deadline, deadline)
+    deadline = own_deadline
     parts: list[bytes] = []
     total_size: int | None = None
     start = 0
@@ -188,9 +193,12 @@ def _fetch(url: str, limit: int, timeout: float) -> bytes:
             raise TimeoutError("下载超时")
         last_exc: BaseException | None = None
         for attempt in range(len(_SLICE_RETRY_DELAYS) + 1):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("下载超时")
             try:
                 status, data, total_size = _fetch_slice(
-                    url, start, limit, timeout, deadline)
+                    url, start, limit, min(timeout, remaining), deadline)
                 break
             except urllib.error.HTTPError as exc:
                 # 416 且已拼到尾（总大小未知时探尾）：拼装完成
@@ -202,7 +210,10 @@ def _fetch(url: str, limit: int, timeout: float) -> bytes:
                 if attempt >= len(_SLICE_RETRY_DELAYS) or \
                         not _retryable(exc):
                     raise
-                time.sleep(_SLICE_RETRY_DELAYS[attempt])
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("下载超时") from exc
+                time.sleep(min(_SLICE_RETRY_DELAYS[attempt], remaining))
         else:  # pragma: no cover - 上面必 break 或 raise
             raise last_exc or ValueError("下载失败")
         if status != 206:
@@ -224,11 +235,25 @@ def _fetch(url: str, limit: int, timeout: float) -> bytes:
 
 def fetch_installer_info(manifest_urls, public_key: bytes | None,
                          min_sequence: int, timeout: float = 6.0,
-                         fetcher=None) -> dict | None:
+                         fetcher=None,
+                         deadline: float | None = None) -> dict | None:
     """拉签名清单，返回 installer 段；任一环节失败返回 None。"""
     if not manifest_urls or not public_key:
         return None
-    fetch = fetcher or _fetch
+
+    def fetch(url, limit, fetch_timeout):
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("检查更新超时")
+            fetch_timeout = min(fetch_timeout, remaining)
+        if fetcher is None:
+            return _fetch(url, limit, fetch_timeout, deadline=deadline)
+        data = fetcher(url, limit, fetch_timeout)
+        if deadline is not None and time.monotonic() > deadline:
+            raise TimeoutError("检查更新超时")
+        return data
+
     for url in manifest_urls:
         # Pages/CDN 给 manifest.json 带 max-age=600 缓存：不加
         # 时间戳绕缓存，发版后 10 分钟内查到的还是旧清单，
@@ -332,7 +357,8 @@ def stage_update(manifest_urls, public_key: bytes | None,
                  app_dir: Path | None = None,
                  bin_path: Path | None = None,
                  current_version: str | None = None,
-                 fetcher=None, on_progress=None) -> UpdateResult:
+                 fetcher=None, on_progress=None,
+                 total_timeout: float | None = None) -> UpdateResult:
     """查新版并下载校验暂存，不换入运行中的程序文件。
 
     页面服务后台自动更新用：签名/续签进行中只暂存，等空闲再
@@ -348,7 +374,23 @@ def stage_update(manifest_urls, public_key: bytes | None,
                 on_progress(status, version)
             except Exception:
                 pass
-    fetch = fetcher or _fetch
+    deadline = (time.monotonic() + total_timeout
+                if total_timeout is not None else None)
+
+    def fetch(url, limit, fetch_timeout):
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("下载超时")
+            fetch_timeout = min(fetch_timeout, remaining)
+        if fetcher is None:
+            data = _fetch(url, limit, fetch_timeout, deadline=deadline)
+        else:
+            data = fetcher(url, limit, fetch_timeout)
+        if deadline is not None and time.monotonic() > deadline:
+            raise TimeoutError("下载超时")
+        return data
+
     if current_version is None:
         # exec 重启失败时磁盘已是新版、进程还是旧版：按磁盘版
         # 比较，同一版不重复下载换入，更高版照常更新。
@@ -358,10 +400,17 @@ def stage_update(manifest_urls, public_key: bytes | None,
             (__version__, on_disk),
             key=lambda v: _version_key(v) or ())
     info = fetch_installer_info(
-        manifest_urls, public_key, min_sequence, timeout, fetcher)
+        manifest_urls, public_key, min_sequence, timeout, fetcher,
+        deadline=deadline)
     if info is None:
+        if deadline is not None and time.monotonic() >= deadline:
+            return UpdateResult(
+                "unavailable", current_version,
+                "检查更新超时，用当前版打开。",
+                reason="检查更新超时")
         return UpdateResult("unavailable", current_version,
-                            "查不到新版（无网或清单未配置），用当前版打开。")
+                            "查不到新版（无网或清单未配置），用当前版打开。",
+                            reason="查不到新版（无网或清单未配置）")
     version = str(info.get("version") or "")
     if (_version_key(version) or ()) <= (_version_key(current_version) or ()):
         return UpdateResult("current", current_version)
@@ -395,7 +444,7 @@ def stage_update(manifest_urls, public_key: bytes | None,
     progress("downloading", version)
     try:
         data = _download_tarball(fetch, url, mirrors, expected, size,
-                                 max(timeout, 30.0))
+                                 max(timeout, 30.0), deadline=deadline)
         shutil.rmtree(staging, ignore_errors=True)
         staging.mkdir(parents=True)
         _extract(data, staging)
@@ -425,7 +474,8 @@ def stage_update(manifest_urls, public_key: bytes | None,
 
 
 def _download_tarball(fetch, url: str, mirrors: list[str],
-                      expected: str, size, timeout: float) -> bytes:
+                      expected: str, size, timeout: float,
+                      deadline: float | None = None) -> bytes:
     """下载安装包并验大小/SHA；网络失败重试并换镜像。
 
     尝试顺序：主地址 → 主地址 → 镜像 → 主地址。全部失败抛
@@ -435,6 +485,8 @@ def _download_tarball(fetch, url: str, mirrors: list[str],
     primary_exc: BaseException | None = None
     last_exc: BaseException | None = None
     for index, candidate in enumerate(plan):
+        if deadline is not None and time.monotonic() >= deadline:
+            raise TimeoutError("下载超时")
         try:
             data = fetch(candidate, _MAX_TARBALL_BYTES * 2, timeout)
             if candidate.endswith(".b64"):
@@ -454,6 +506,8 @@ def _download_tarball(fetch, url: str, mirrors: list[str],
             last_exc = exc
             if candidate == url and primary_exc is None:
                 primary_exc = exc
+            if deadline is not None and time.monotonic() >= deadline:
+                raise TimeoutError("下载超时") from exc
             if index == len(plan) - 1:
                 raise primary_exc or exc
             if not _retryable(exc):
@@ -464,6 +518,8 @@ def _download_tarball(fetch, url: str, mirrors: list[str],
                     continue
                 raise
             delay = _RETRY_DELAYS[min(index, len(_RETRY_DELAYS) - 1)]
+            if deadline is not None:
+                delay = min(delay, max(0.0, deadline - time.monotonic()))
             if delay > 0:
                 time.sleep(delay)
     raise primary_exc or last_exc or ValueError("下载失败")
@@ -494,12 +550,19 @@ def check_and_update(manifest_urls, public_key: bytes | None,
                      app_dir: Path | None = None,
                      bin_path: Path | None = None,
                      current_version: str = __version__,
-                     fetcher=None) -> UpdateResult:
-    """查新版并立即更新（启动时用）；任何失败都返回状态不抛错。"""
+                     fetcher=None, on_progress=None,
+                     total_timeout: float | None = None) -> UpdateResult:
+    """查新版并立即更新（启动时用）；任何失败都返回状态不抛错。
+
+    同版本不下载（stage_update 直接返回 current）；有新版才
+    下载换入，on_progress 透传给终端打印下载进度。
+    """
     result = stage_update(
         manifest_urls, public_key, min_sequence, timeout=timeout,
         app_dir=app_dir, bin_path=bin_path,
-        current_version=current_version, fetcher=fetcher)
+        current_version=current_version, fetcher=fetcher,
+        on_progress=on_progress,
+        total_timeout=total_timeout)
     if result.status != "staged" or result.staged is None:
         return result
     return apply_staged(result.staged)

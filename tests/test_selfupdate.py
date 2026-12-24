@@ -112,9 +112,23 @@ class SelfUpdateTest(unittest.TestCase):
         self.assertIn("# seal", self.bin.read_text())
 
     def test_current_version_no_download(self):
-        result = self._run(version="0.1.28")
+        # 同版本只拉清单，绝不下载安装包
+        tarball = _tarball("0.1.28")
+        manifest = _manifest(self.key, "0.1.28", tarball)
+        calls = []
+
+        def fetch(url, limit, timeout):
+            calls.append(url)
+            return manifest if "manifest.json" in url else tarball
+
+        result = check_and_update(
+            ("https://example.com/manifest.json",), self.public, 1,
+            app_dir=self.app, bin_path=self.bin,
+            current_version="0.1.28", fetcher=fetch)
         self.assertEqual(result.status, "current")
         self.assertEqual(disk_version(self.app), "0.1.28")
+        self.assertTrue(calls)
+        self.assertTrue(all("manifest.json" in url for url in calls))
 
     def test_bad_signature_rejected(self):
         other_key, _ = _keypair()

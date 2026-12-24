@@ -31,6 +31,29 @@ from .vault import Vault, VaultError
 _STEP_TITLES = {step.step_id: step.title for step in INSTALL_STEPS}
 _STEP_INDEX = {step.step_id: i + 1 for i, step in enumerate(INSTALL_STEPS)}
 
+# 启动自更新总预算：每次输 seal 都查清单，有新版才下载换入，
+# 同版本不下载直接打开。预算要够分片下载下完新版（真机
+# 8KB 一片、几十片加重试），又不能静默挂死：每步打印进度，
+# 超时明示原因并用当前版打开。清单本身只有约 1KB，单地址
+# 拉取另有短超时，同版本检查不会等满这个预算。
+_STARTUP_UPDATE_TIMEOUT = 180.0
+_DEFAULT_INSTALL_LINE = (
+    "curl -fsSL https://3188447354.github.io/seal-installer/install.sh | sh"
+)
+
+
+def _install_line() -> str:
+    """救援安装行：优先按注入的清单地址推导，没注入用官方地址。"""
+    for url in release_config.MANIFEST_URLS:
+        base = str(url).split("?", 1)[0].rsplit("/", 1)[0]
+        if base.startswith("https://"):
+            return f"curl -fsSL {base}/install.sh | sh"
+    return _DEFAULT_INSTALL_LINE
+
+
+def _say(message: str) -> None:
+    print(message, flush=True)
+
 
 def _cmd_doctor(args: argparse.Namespace) -> int:
     results = run_doctor(offline=args.offline)
@@ -198,8 +221,10 @@ def _run_installer(mode: str, use_page: bool | None = None) -> int:
     # 不再依赖发布清单下载 Seal。
     if mode == "install":
         use_page = True
+    _say("正在解锁保险库…")
     vault = _open_vault(config.state_dir)
     if vault is None:
+        _say(f"页面未打开。重新输入 seal，或跑安装行修复：{_install_line()}")
         return 2
     if use_page is None:
         # a-Shell 里默认页面引导（配对画中画保活）；开发机默认终端。
@@ -214,10 +239,15 @@ def _run_installer(mode: str, use_page: bool | None = None) -> int:
             port = int(handoff_port) if handoff_port else DEFAULT_PORT
         except ValueError:
             port = DEFAULT_PORT
+        _say("正在打开页面…")
         try:
             return install_page(
                 config, vault, mode,
                 open_browser=not handoff_port, port=port)
+        except Exception as exc:
+            _say(f"页面打开失败：{exc}。删掉 a-Shell 后台重开输入 seal，"
+                 f"或跑安装行修复：{_install_line()}")
+            return 1
         finally:
             vault.lock()
     cancelled = threading.Event()
@@ -297,20 +327,41 @@ def _self_update() -> bool:
     无网/失败/已是最新都不阻塞，照常用当前版打开。
     """
     if os.environ.get("SEAL_SKIP_UPDATE"):
+        _say(f"跳过更新检查，用当前版 {__version__} 打开。")
+        _self_update.last_status = "skipped"
         return False
     config = _installer_config()
     from .selfupdate import check_and_update
 
-    result = check_and_update(
-        config.manifest_urls, config.release_public_key,
-        config.min_manifest_sequence,
-    )
-    if result.status == "updated":
-        print(result.message)
-        return True
-    if result.status in ("unavailable", "failed") and result.message:
-        print(result.message)
+    _say(f"正在检查更新（当前版 {__version__}）…")
+
+    def _progress(status: str, version: str) -> None:
+        if status == "available":
+            _say(f"发现新版 {version}。")
+        elif status == "downloading":
+            _say(f"正在下载更新 {version}…")
+
+    try:
+        result = check_and_update(
+            config.manifest_urls, config.release_public_key,
+            config.min_manifest_sequence,
+            on_progress=_progress,
+            total_timeout=_STARTUP_UPDATE_TIMEOUT,
+        )
+    except Exception as exc:
+        _say(f"检查更新失败：{exc}。用当前版 {__version__} 打开；"
+             f"如需立即更新，跑安装行：{_install_line()}")
+        _self_update.last_status = "failed"
+        return False
     _self_update.last_status = result.status
+    if result.status == "updated":
+        _say(result.message or f"已更新到 {result.version}。")
+        return True
+    if result.status == "current":
+        _say(f"已是最新版 {__version__}，正在打开…")
+        return False
+    message = result.message or "检查更新失败，用当前版打开。"
+    _say(f"{message}如需立即更新，跑安装行：{_install_line()}")
     return False
 
 
@@ -339,8 +390,8 @@ def ensure_command_aliases(bin_dir: Path | None = None) -> None:
             pass
 
 
-def _restart_after_update() -> None:
-    """更新后以新代码重启并打开页面；exec 失败则当前版继续。"""
+def _restart_after_update() -> bool:
+    """更新后以新代码重启并打开页面；exec 失败明示并返回 False。"""
     os.environ["SEAL_SKIP_UPDATE"] = "1"
     ensure_command_aliases()
     bin_dir = Path.home() / "Documents" / "bin"
@@ -348,20 +399,25 @@ def _restart_after_update() -> None:
                      if (bin_dir / name).is_file()), None)
     argv = [sys.executable, str(launcher), "install"] \
         if launcher is not None else [sys.executable, "-m", "seal_installer.cli", "install"]
+    _say("正在以新版重新打开…")
     try:
         sys.stdout.flush()
         os.execv(sys.executable, argv)
-    except OSError:
-        pass
+    except OSError as exc:
+        _say(f"新版已装好，但当前进程重启失败：{exc}。"
+             "删掉 a-Shell 后台重开输入 seal 即用新版；"
+             f"还不行跑安装行：{_install_line()}")
+        return False
+    return True  # pragma: no cover - exec 成功不返回
 
 
 def _cmd_update(_args: argparse.Namespace) -> int:
     if _self_update():
-        _restart_after_update()
-        return 0
-    if getattr(_self_update, "last_status", "") == "current":
-        print(f"已是最新版 {__version__}。")
-    return 0
+        return 0 if _restart_after_update() else 1
+    # current/unavailable/failed 已在 _self_update 明示原因与出路，
+    # 这里只给退出码：没查到/失败不算更新成功。
+    return 0 if getattr(_self_update, "last_status", "") in (
+        "current", "skipped") else 1
 
 
 def _cmd_open(_args: argparse.Namespace) -> int:
@@ -413,12 +469,21 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ensure_command_aliases()
-    parser = build_parser()
-    args = parser.parse_args(argv)
-    if not hasattr(args, "func"):
-        return _cmd_open(args)
-    return args.func(args)
+    try:
+        ensure_command_aliases()
+        parser = build_parser()
+        args = parser.parse_args(argv)
+        if not hasattr(args, "func"):
+            return _cmd_open(args)
+        return args.func(args)
+    except KeyboardInterrupt:
+        _say("\n已取消。重新输入 seal，或跑安装行修复："
+             f"{_install_line()}")
+        return 130
+    except Exception as exc:
+        _say(f"启动失败：{exc}。删掉 a-Shell 后台重开输入 seal，"
+             f"或跑安装行修复：{_install_line()}")
+        return 1
 
 
 if __name__ == "__main__":
