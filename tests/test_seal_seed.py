@@ -156,7 +156,7 @@ class SealSeedTest(unittest.TestCase):
             self.assertEqual(pairing["alt_irk"], b"\x03" * 16)
             self.assertEqual(pairing["UDID"], ctx.udid)
 
-            payload = documents.files["/InstallerHandoff/SealCertificate.zip"]
+            payload = documents.files["/Inbox/SealCertificate.zip"]
             with zipfile.ZipFile(io.BytesIO(payload)) as archive:
                 self.assertEqual(
                     sorted(archive.namelist()),
@@ -219,7 +219,7 @@ class SealSeedTest(unittest.TestCase):
             documents = FakeAfc()
             self._run(ctx, {False: FakeAfc(), True: documents})
             self.assertEqual(sorted(documents.writes),
-                             ["/InstallerHandoff/SealCertificate.zip",
+                             ["/Inbox/SealCertificate.zip",
                               "/SealCertificate.p12"])
             documents.writes.clear()
             self._run(ctx, {False: FakeAfc(), True: documents})
@@ -275,7 +275,7 @@ class SealSeedTest(unittest.TestCase):
             # 两条通道都拒 p12：Documents 失败回退 VendContainer 也失败
             self._run(ctx, {False: documents, True: documents})
             self.assertEqual(documents.writes,
-                             ["/InstallerHandoff/SealCertificate.zip"])
+                             ["/Inbox/SealCertificate.zip"])
             self.assertTrue(any("证书文件没能放入" in e.message
                                 for e in events))
             # 失败不记标记：下次签名只重试 p12，不重放 zip。
@@ -324,7 +324,7 @@ class SealSeedTest(unittest.TestCase):
             }
             documents = FakeAfc()
             self._run(ctx, {False: FakeAfc(), True: documents})
-            payload = documents.files["/InstallerHandoff/SealCertificate.zip"]
+            payload = documents.files["/Inbox/SealCertificate.zip"]
             with zipfile.ZipFile(io.BytesIO(payload)) as archive:
                 self.assertEqual(
                     sorted(archive.namelist()),

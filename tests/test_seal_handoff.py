@@ -117,7 +117,7 @@ class HandoffWriteTest(unittest.TestCase):
 
     def _package(self, documents):
         names = [n for n in documents.files
-                 if n.startswith("/InstallerHandoff/seal-handoff-")]
+                 if n.startswith("/Inbox/seal-handoff-")]
         self.assertEqual(len(names), 1, documents.files.keys())
         return names[0], json.loads(documents.files[names[0]])
 
@@ -132,7 +132,7 @@ class HandoffWriteTest(unittest.TestCase):
                 "seal://installer-handoff?id="))
             package_id, key = _key_from_link(ctx.handoff_url)
             self.assertEqual(package_id, envelope["id"])
-            self.assertEqual(name, "/InstallerHandoff/seal-handoff-%s.json"
+            self.assertEqual(name, "/Inbox/seal-handoff-%s.json"
                              % envelope["id"])
             self.assertEqual(envelope["certSerial"], "ABC123")
             self.assertEqual(envelope["expires"] - envelope["created"],
@@ -272,16 +272,16 @@ class DocumentsFallbackTest(unittest.TestCase):
                                       logs.append):
                 orchestration.VendorCore().handoff(ctx)
 
-            # 三样都落到容器通道的 /Documents 下，InstallerHandoff 自动建
+            # 三样都落到容器通道的 /Documents 下，Inbox 自动建
             self.assertIn("/Documents/SealCertificate.p12",
                           container.files)
-            self.assertIn("/Documents/InstallerHandoff/SealCertificate.zip",
+            self.assertIn("/Documents/Inbox/SealCertificate.zip",
                           container.files)
             handoff = [n for n in container.files
-                       if n.startswith("/Documents/InstallerHandoff/seal-handoff-")]
+                       if n.startswith("/Documents/Inbox/seal-handoff-")]
             self.assertEqual(len(handoff), 1, container.files.keys())
             self.assertIn("/Documents", container.mkdirs)
-            self.assertIn("/Documents/InstallerHandoff", container.mkdirs)
+            self.assertIn("/Documents/Inbox", container.mkdirs)
             self.assertTrue(ctx.handoff_url.startswith(
                 "seal://installer-handoff?id="))
             self.assertFalse(any("没能" in e.message for e in events),
@@ -289,22 +289,22 @@ class DocumentsFallbackTest(unittest.TestCase):
             # 失败日志含服务/路径/错误，不含文件内容与密钥
             joined = "\n".join(logs)
             self.assertIn("service=house_arrest/VendDocuments", joined)
-            self.assertIn("path=/InstallerHandoff/seal-handoff-", joined)
+            self.assertIn("path=/Inbox/seal-handoff-", joined)
             self.assertIn("InstallationLookupFailed", joined)
             key = parse_qs(urlparse(ctx.handoff_url).query)["key"][0]
             self.assertNotIn(key, joined)
-            # 成功日志打清实际落点，且新目录成功后不再写旧 Inbox
+            # 成功日志打清实际落点，且 Inbox 成功后不再写 InstallerHandoff
             self.assertIn(
                 "certificate-zip write succeeded "
                 "service=house_arrest/VendContainer "
-                "path=/Documents/InstallerHandoff/SealCertificate.zip",
+                "path=/Documents/Inbox/SealCertificate.zip",
                 joined)
             self.assertIn(
                 "handoff-package write succeeded "
                 "service=house_arrest/VendContainer "
-                "path=/Documents/InstallerHandoff/seal-handoff-",
+                "path=/Documents/Inbox/seal-handoff-",
                 joined)
-            self.assertFalse(any("/Inbox/" in name
+            self.assertFalse(any("/InstallerHandoff/" in name
                                  for name in container.files))
 
     def test_both_channels_fail_logs_reason(self):
@@ -332,29 +332,44 @@ class DocumentsFallbackTest(unittest.TestCase):
             self.assertIn("VendDocuments", joined)
             self.assertIn("VendContainer", joined)
             self.assertIn("path=/Documents/InstallerHandoff/seal-handoff-", joined)
-            # 兼容旧路径也确实尝试过
+            # Codex 的 Inbox 路径两条通道先尝试，失败才回退
             self.assertIn("path=/Inbox/seal-handoff-", joined)
             self.assertIn("path=/Documents/Inbox/seal-handoff-", joined)
+            self.assertLess(
+                joined.index("path=/Inbox/seal-handoff-"),
+                joined.index("path=/Documents/Inbox/seal-handoff-"))
+            self.assertLess(
+                joined.index("path=/Documents/Inbox/seal-handoff-"),
+                joined.index("path=/InstallerHandoff/seal-handoff-"))
+            self.assertLess(
+                joined.index("path=/InstallerHandoff/seal-handoff-"),
+                joined.index(
+                    "path=/Documents/InstallerHandoff/seal-handoff-"))
             self.assertIn("AFC error 10", joined)
             self.assertIn("/InstallerHandoff/seal-handoff-", ctx.handoff_error)
             self.assertIn("/Inbox/seal-handoff-", ctx.handoff_error)
+            self.assertLess(
+                ctx.handoff_error.index("/Inbox/seal-handoff-"),
+                ctx.handoff_error.index(
+                    "/InstallerHandoff/seal-handoff-"))
 
-    def test_installer_handoff_failure_falls_back_to_inbox(self):
+    def test_inbox_failure_falls_back_to_installer_handoff(self):
         from unittest import mock
 
         from seal_installer import orchestration
         from seal_installer.vendor.baristore.device import services
 
-        class InboxOnlyAfc(FakeAfc):
+        class InstallerHandoffOnlyAfc(FakeAfc):
             def write_file(self, path, fileobj, total):
-                if "/InstallerHandoff/" in path:
+                if "/Inbox/" in path:
                     raise OSError("AFC error 8 (operation 0xD)")
                 return super().write_file(path, fileobj, total)
 
         events, logs = [], []
         with tempfile.TemporaryDirectory() as tmp:
             ctx = self._ctx(tmp, events)
-            documents, container = InboxOnlyAfc(), InboxOnlyAfc()
+            documents = InstallerHandoffOnlyAfc()
+            container = InstallerHandoffOnlyAfc()
             containers = {True: documents, False: container}
 
             with mock.patch.object(
@@ -365,9 +380,10 @@ class DocumentsFallbackTest(unittest.TestCase):
                                       logs.append):
                 orchestration.VendorCore().handoff(ctx)
 
-            self.assertIn("/Inbox/SealCertificate.zip", documents.files)
+            self.assertIn("/InstallerHandoff/SealCertificate.zip",
+                          documents.files)
             handoff = [n for n in documents.files
-                       if n.startswith("/Inbox/seal-handoff-")]
+                       if n.startswith("/InstallerHandoff/seal-handoff-")]
             self.assertEqual(len(handoff), 1, documents.files.keys())
             self.assertTrue(ctx.handoff_url.startswith(
                 "seal://installer-handoff?id="))
@@ -376,15 +392,15 @@ class DocumentsFallbackTest(unittest.TestCase):
             self.assertIn(
                 "handoff-package write failed "
                 "service=house_arrest/VendDocuments "
-                "path=/InstallerHandoff/seal-handoff-", joined)
+                "path=/Inbox/seal-handoff-", joined)
             self.assertIn(
                 "handoff-package write failed "
                 "service=house_arrest/VendContainer "
-                "path=/Documents/InstallerHandoff/seal-handoff-", joined)
+                "path=/Documents/Inbox/seal-handoff-", joined)
             self.assertIn(
                 "handoff-package write succeeded "
                 "service=house_arrest/VendDocuments "
-                "path=/Inbox/seal-handoff-", joined)
+                "path=/InstallerHandoff/seal-handoff-", joined)
 
     def test_mkdir_failure_is_logged_not_swallowed(self):
         from unittest import mock
@@ -394,12 +410,12 @@ class DocumentsFallbackTest(unittest.TestCase):
 
         class MkdirFailingAfc(FakeAfc):
             def mkdir(self, path):
-                if path.endswith("/InstallerHandoff"):
+                if path.endswith("/Inbox"):
                     raise OSError("AFC error 8 (operation 0x9)")
                 return super().mkdir(path)
 
             def write_file(self, path, fileobj, total):
-                if "/InstallerHandoff/" in path:
+                if "/Inbox/" in path:
                     raise OSError("AFC error 8 (operation 0xD)")
                 return super().write_file(path, fileobj, total)
 
@@ -417,19 +433,23 @@ class DocumentsFallbackTest(unittest.TestCase):
                                       logs.append):
                 orchestration.VendorCore().handoff(ctx)
 
-            # mkdir 失败不吞：两条通道的目录、服务、错误都进日志；
-            # 随后兼容 Inbox 写成功，交接仍可用。
+            # mkdir 失败不吞：Inbox 两条通道的目录、服务、错误都进
+            # 日志；随后回退 InstallerHandoff 写成功，交接仍可用。
             joined = "\n".join(logs)
             self.assertIn(
                 "handoff-package mkdir failed "
                 "service=house_arrest/VendDocuments "
-                "path=/InstallerHandoff "
+                "path=/Inbox "
                 "error=AFC error 8 (operation 0x9)", joined)
             self.assertIn(
                 "handoff-package mkdir failed "
                 "service=house_arrest/VendContainer "
-                "path=/Documents/InstallerHandoff "
+                "path=/Documents/Inbox "
                 "error=AFC error 8 (operation 0x9)", joined)
+            self.assertIn(
+                "handoff-package write succeeded "
+                "service=house_arrest/VendDocuments "
+                "path=/InstallerHandoff/seal-handoff-", joined)
             self.assertTrue(ctx.handoff_url.startswith(
                 "seal://installer-handoff?id="))
 
