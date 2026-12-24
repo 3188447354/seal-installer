@@ -112,36 +112,114 @@ def _version_key(version: str) -> tuple[int, ...] | None:
     return tuple(int(part) for part in version.split("."))
 
 
-def _fetch(url: str, limit: int, timeout: float) -> bytes:
-    if urlsplit(url).scheme != "https":
-        raise ValueError("只接受 https 地址")
+# Range 分片大小：真机 a-Shell 里 Python socket 拉 >16KB 响应
+# 必被掐（URL bag 精确断在 16010 字节、更新包大小不一致），
+# 系统 curl 拉 348KB 却没事——是 Python socket 路径的问题。
+# 每片 8KB 独立请求，单片响应远在截断线以下；片失败只重
+# 这一片，不用整包重来。
+_RANGE_SLICE = 8192
+_SLICE_RETRY_DELAYS = (0.5, 1.5)
+
+
+def _read_body(response, limit: int, deadline: float) -> bytes:
+    chunks: list[bytes] = []
+    total = 0
+    read_chunk = getattr(response, "read1", None) or response.read
+    while True:
+        if time.monotonic() > deadline:
+            raise TimeoutError("下载超时")
+        chunk = read_chunk(65536)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > limit:
+            raise ValueError("下载内容过大")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _fetch_slice(url: str, start: int, limit: int, timeout: float,
+                 deadline: float) -> tuple[int, bytes, int | None]:
+    """拉一片 [start, start+8KB)；返回 (状态, 数据, 总大小|None)。
+
+    服务器不支持 Range 时回 200 全量，数据就是整包，调用方
+    直接用（回退整包下载）。206 校验 Content-Range 起点与
+    片长，截断片抛错由调用方单片重试。
+    """
+    end = start + _RANGE_SLICE - 1
     request = urllib.request.Request(
         url, headers={"User-Agent": "SealInstaller",
                       "Cache-Control": "no-cache",
                       "Pragma": "no-cache",
-                      "Accept-Encoding": "identity"}
+                      "Accept-Encoding": "identity",
+                      "Range": f"bytes={start}-{end}"}
     )
-    # 分块读 + 总时限：真机慢网下整包一次 read 容易被掐且
-    # 无进度；分块读让 socket 超时按「多久没数据」算，
-    # 总时限兜底防滴水连接把更新线程挂死。
-    deadline = time.monotonic() + max(30.0, timeout * 4)
-    chunks: list[bytes] = []
-    total = 0
     with urllib.request.urlopen(request, timeout=timeout) as response:
         if urlsplit(response.geturl()).scheme != "https":
             raise ValueError("重定向到非 https 地址")
-        read_chunk = getattr(response, "read1", None) or response.read
-        while True:
-            if time.monotonic() > deadline:
-                raise TimeoutError("下载超时")
-            chunk = read_chunk(65536)
-            if not chunk:
+        status = getattr(response, "status", 200)
+        if status != 206:
+            return status, _read_body(response, limit, deadline), None
+        content_range = response.headers.get("Content-Range") or ""
+        match = re.match(r"bytes (\d+)-(\d+)/(\d+|\*)", content_range)
+        if not match or int(match.group(1)) != start:
+            raise ValueError("安装包大小不一致")
+        want = int(match.group(2)) - start + 1
+        data = _read_body(response, _RANGE_SLICE, deadline)
+        if len(data) != want:
+            raise ValueError("安装包大小不一致")
+        total = None if match.group(3) == "*" else int(match.group(3))
+        return status, data, total
+
+
+def _fetch(url: str, limit: int, timeout: float) -> bytes:
+    if urlsplit(url).scheme != "https":
+        raise ValueError("只接受 https 地址")
+    # Range 分片拼装（主地址与 b64 镜像都走这里）：每片独立
+    # 请求、单片重试；服务器不支持 Range 回 200 全量就整包
+    # 用。总时限兜底防滴水连接把更新线程挂死，片数也受
+    # limit 约束，拼装超限立即停。
+    deadline = time.monotonic() + max(60.0, timeout * 8)
+    parts: list[bytes] = []
+    total_size: int | None = None
+    start = 0
+    while True:
+        if time.monotonic() > deadline:
+            raise TimeoutError("下载超时")
+        last_exc: BaseException | None = None
+        for attempt in range(len(_SLICE_RETRY_DELAYS) + 1):
+            try:
+                status, data, total_size = _fetch_slice(
+                    url, start, limit, timeout, deadline)
                 break
-            total += len(chunk)
-            if total > limit:
+            except urllib.error.HTTPError as exc:
+                # 416 且已拼到尾（总大小未知时探尾）：拼装完成
+                if exc.code == 416 and parts:
+                    return b"".join(parts)
+                raise
+            except Exception as exc:
+                last_exc = exc
+                if attempt >= len(_SLICE_RETRY_DELAYS) or \
+                        not _retryable(exc):
+                    raise
+                time.sleep(_SLICE_RETRY_DELAYS[attempt])
+        else:  # pragma: no cover - 上面必 break 或 raise
+            raise last_exc or ValueError("下载失败")
+        if status != 206:
+            if len(data) > limit:
                 raise ValueError("下载内容过大")
-            chunks.append(chunk)
-    return b"".join(chunks)
+            return data
+        parts.append(data)
+        start += len(data)
+        if start > limit:
+            raise ValueError("下载内容过大")
+        if total_size is not None:
+            if start >= total_size:
+                if start != total_size:
+                    raise ValueError("安装包大小不一致")
+                return b"".join(parts)
+        elif len(data) < _RANGE_SLICE:
+            return b"".join(parts)
 
 
 def fetch_installer_info(manifest_urls, public_key: bytes | None,

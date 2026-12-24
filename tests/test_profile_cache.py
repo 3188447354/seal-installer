@@ -215,9 +215,10 @@ class ProfileDownloadRetryTest(unittest.TestCase):
             def read(self):
                 return good
 
-        def post(url, headers=None, body=None):
+        def post(url, headers=None, body=None, **kw):
             seen.append((headers.get("Accept-Encoding"),
-                         headers.get("Connection")))
+                         headers.get("Connection"),
+                         kw.get("via_curl")))
             if len(seen) < 3:
                 raise http.HttpError("connection reset")
             return Resp()
@@ -230,8 +231,8 @@ class ProfileDownloadRetryTest(unittest.TestCase):
                 TEAM, SimpleNamespace(id="42", identifier=IDENTIFIER))
         self.assertEqual(raw, b"profile-bytes")
         self.assertEqual(
-            seen, [("gzip", "close"), ("identity", "close"),
-                   ("gzip", "close")])
+            seen, [("gzip", "close", True), ("identity", "close", True),
+                   ("gzip", "close", True)])
         self.assertEqual(
             sleeps, list(portal_mod.PROFILE_RETRY_WAITS[:2]))
         self.assertGreater(

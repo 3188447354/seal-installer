@@ -36,9 +36,11 @@ class FakeClient:
     def __init__(self, responses):
         self.responses = list(responses)
         self.calls = 0
+        self.via_curl = None
 
-    def get(self, url, headers=None):
+    def get(self, url, headers=None, **kw):
         self.calls += 1
+        self.via_curl = kw.get("via_curl")
         return self.responses.pop(0)
 
 
@@ -62,6 +64,7 @@ class UrlBagFetchTest(unittest.TestCase):
              FakeResponse(GOOD)],
             on_bag=saved.append)
         self.assertEqual(client.calls, 3)
+        self.assertTrue(client.via_curl)
         self.assertEqual(gs.bag, URLS)
         self.assertEqual(saved, [URLS])
 
@@ -167,7 +170,7 @@ class PortalTruncatedTest(unittest.TestCase):
         good = plistlib.dumps({"resultCode": 0, "teams": []})
         responses = [FakeResponse(TRUNCATED), FakeResponse(good)]
         p.gs = SimpleNamespace(http=SimpleNamespace(
-            post=lambda url, headers=None, body=None: responses.pop(0)))
+            post=lambda url, headers=None, body=None, **kw: responses.pop(0)))
         with mock.patch.object(portal.time, "sleep", lambda s: None):
             reply = p.call("listTeams")
         self.assertEqual(reply["resultCode"], 0)

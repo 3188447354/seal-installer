@@ -232,8 +232,11 @@ class Portal:
                     headers["Accept-Encoding"] = PROFILE_ENCODINGS[
                         (attempt - 1) % len(PROFILE_ENCODINGS)]
                     headers["Connection"] = "close"
+                # large（描述文件下载）优先 curl 子进程：Python
+                # socket 真机大响应必 reset，curl 失败自动回退。
                 r = self.gs.http.post(url, headers=headers,
-                                      body=plistlib.dumps(body, fmt=plistlib.FMT_XML))
+                                      body=plistlib.dumps(body, fmt=plistlib.FMT_XML),
+                                      via_curl=large)
                 text = r.read()
             except PortalError as e:
                 # anisette 取头 TLS EOF 等网络失败：读请求重试，别误判会话失效

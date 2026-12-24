@@ -198,7 +198,11 @@ class GrandSlam:
         # 多拉几次不触发 Apple 限流（那是密码尝试的事）。
         for delay in (1, 3, 6, None):
             try:
-                r = self.http.get(URL_BAG, headers=self.base_headers(False))
+                # URL bag 30KB 大响应优先 curl 子进程（Python
+                # socket 精确断在 16010 字节），失败回退原传输，
+                # 再不行还有缓存/内置兜底，顺序不变。
+                r = self.http.get(URL_BAG, headers=self.base_headers(False),
+                                  via_curl=True)
                 text = r.read()   # Content-Length 不符在这里就报错
                 if not r.ok:
                     raise http.HttpError("HTTP %d" % r.status)

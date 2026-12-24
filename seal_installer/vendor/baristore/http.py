@@ -13,10 +13,13 @@ import http.client
 import json as _json
 import os
 import pkgutil
+import re
 import select
 import socket
 import ssl
 import struct
+import subprocess
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -245,6 +248,128 @@ def _proxy_for(scheme, host):
     return p.hostname, p.port or 80
 
 
+class _CurlRaw:
+    """curl 子进程结果适配成 Response 认的 raw 形状。"""
+
+    will_close = True
+
+    def __init__(self, status, header_pairs, body):
+        self.status = status
+        self._headers = header_pairs
+        self._body = body
+        self._pos = 0
+
+    def getheaders(self):
+        return list(self._headers)
+
+    def read1(self, size=8192):
+        piece = self._body[self._pos:self._pos + size]
+        self._pos += len(piece)
+        return piece
+
+    read = read1
+
+
+def _write_private(path, data):
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
+
+
+def _curl_quote(value):
+    return '"' + str(value).replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _curl_request(method, url, headers, body, timeout):
+    """经系统 curl 发一次请求，返回 _CurlRaw；任何失败抛 HttpError。
+
+    真机证据：a-Shell 里 Python socket 拉 >16KB 响应必被掐
+    （URL bag 精确断在 16010 字节），系统 curl 拉几百 KB 没事
+    ——网络栈不同。大响应（描述文件、URL bag）优先走 curl。
+
+    请求头（含 token）与请求体只经 0600 临时文件传递，绝不进
+    argv（进程列表可见）也不进日志；临时目录用完即删。只收
+    https、不跟重定向（3xx 交回 Python 传输按原规则处理、
+    跨源剥敏感头）、不读环境代理（与凭据流量不走代理一致）。
+    gzip 不让 curl 解，留给 Response 按 Content-Encoding 解，
+    与 Python 路径行为一致。
+    """
+    u = urllib.parse.urlsplit(url)
+    if u.scheme != "https" or not u.hostname:
+        raise HttpError("curl transport: not an https address")
+    budget = max(5.0, min(float(timeout), 30.0))
+    with tempfile.TemporaryDirectory(prefix="seal-http-") as tmp:
+        config_path = os.path.join(tmp, "curl.conf")
+        head_path = os.path.join(tmp, "head")
+        body_out_path = os.path.join(tmp, "body.out")
+        lines = [
+            "url = %s" % _curl_quote(url),
+            "request = %s" % _curl_quote(method),
+            "output = %s" % _curl_quote(body_out_path),
+            "dump-header = %s" % _curl_quote(head_path),
+            "max-time = %s" % _curl_quote("%.1f" % budget),
+            "connect-timeout = %s" % _curl_quote(
+                "%.1f" % min(15.0, budget)),
+            "noproxy = %s" % _curl_quote("*"),
+            "proto = %s" % _curl_quote("=https"),
+            "silent",
+            "show-error",
+        ]
+        for name, value in headers.pairs:
+            if name.lower() in ("content-length", "host"):
+                continue    # curl 按请求体/地址自己算，重复会冲突
+            lines.append("header = %s" % _curl_quote(
+                "%s: %s" % (name, value)))
+        if body is not None or method in ("POST", "PUT", "PATCH"):
+            body_in_path = os.path.join(tmp, "body.in")
+            _write_private(body_in_path, body or b"")
+            lines.append("data-binary = %s" % _curl_quote(
+                "@" + body_in_path))
+        _write_private(config_path,
+                       ("\n".join(lines) + "\n").encode("utf-8"))
+        try:
+            proc = subprocess.run(
+                ["curl", "-K", config_path],
+                capture_output=True, timeout=budget + 5)
+        except (OSError, subprocess.SubprocessError) as e:
+            # curl 不存在/子进程不可用/超时：上层回退 Python 传输
+            raise HttpError("curl transport unavailable: %s"
+                            % type(e).__name__) from e
+        if proc.returncode != 0:
+            # stderr 可能带地址，只报退出码，不进日志原文
+            raise HttpError("curl transport failed (exit %d)"
+                            % proc.returncode)
+        try:
+            with open(head_path, "rb") as f:
+                head = f.read(256 * 1024)
+            if os.path.getsize(body_out_path) > (64 << 20):
+                raise HttpError("the answer is larger than %d bytes"
+                                % (64 << 20))
+            with open(body_out_path, "rb") as f:
+                data = f.read()
+        except OSError as e:
+            raise HttpError("curl transport: %s" % cause(e)) from e
+    # dump-header 可能含多段（100-continue 等），取最后一段
+    blocks = [b for b in re.split(rb"\r?\n\r?\n", head) if b.strip()]
+    if not blocks:
+        raise HttpError("curl transport: no answer head")
+    head_lines = blocks[-1].splitlines()
+    match = re.match(rb"HTTP/[\d.]+ (\d{3})", head_lines[0])
+    if not match:
+        raise HttpError("curl transport: bad answer head")
+    status = int(match.group(1))
+    if status in (301, 302, 303, 307, 308):
+        # 重定向交回 Python 路径（跨源剥头规则在那边）
+        raise HttpError("curl transport: redirect")
+    pairs = []
+    for line in head_lines[1:]:
+        if b":" in line:
+            name, value = line.split(b":", 1)
+            pairs.append((name.decode("latin-1").strip(),
+                          value.decode("latin-1").strip()))
+    return _CurlRaw(status, pairs, data)
+
+
 class Client:
     """`fresh`: a new connection for every request. Thread-safe."""
 
@@ -316,7 +441,7 @@ class Client:
                 conn.close()
         return release
 
-    def request(self, method, url, headers=None, body=None, json=None, timeout=None, redirects=10):
+    def request(self, method, url, headers=None, body=None, json=None, timeout=None, redirects=10, via_curl=False):
         """The answer's head; read its body with `read`, `json`, `chunk`.
         `headers`: Headers, a dict or pairs (the caller's are never changed).
         1.3.0 made a JSON request's Headers again from Headers, which it could
@@ -341,6 +466,16 @@ class Client:
         timeout = self.timeout if timeout is None else timeout
         if isinstance(body, str):
             body = body.encode()
+        if via_curl:
+            # 大响应优先系统 curl（Python socket 真机 >16KB 必断）；
+            # curl 不可用/失败/重定向一律回退下面的 Python 传输，
+            # 绝不比原来更差。只给只读大响应开（描述文件下载、
+            # URL bag），失败重发无副作用。
+            try:
+                raw = _curl_request(method, url, headers, body, timeout)
+                return Response(raw, None, url, lambda conn, keep: None)
+            except HttpError:
+                pass
         for _ in range(redirects + 1):
             u = urllib.parse.urlsplit(url)
             if u.scheme not in ("http", "https") or not u.hostname:
