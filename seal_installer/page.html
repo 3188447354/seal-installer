@@ -615,7 +615,7 @@
     animation:fade-up .3s var(--ease) both;
   }
   /* 有新版横幅：悬浮在 tab 栏上方，不挤页面、不弹窗打扰；
-     点按立即更新，下载/安装进度就显示在横幅上。 */
+     安装器内不承诺更新，统一提示删后台后输入 seal 更新。 */
   .update-banner {
     position:fixed; left:16px; right:16px;
     bottom:calc(96px + env(safe-area-inset-bottom)); z-index:15;
@@ -4998,29 +4998,21 @@ function updatePromptText(state) {
   const upd = state.installer_update || {};
   const ver = upd.version && upd.version !== cur ? upd.version : "";
   if (upd.status === "restart_needed") {
-    return "已装好 " + (upd.version || cur) + "，点按重启生效";
+    return "已装好 " + (upd.version || cur) +
+      "，请删后台重新进，输入 seal 打开";
   }
   if (upd.status === "failed") {
-    /* 失败必须带具体原因一句话，点按立即重试 */
+    /* 失败带具体原因，并给同一条手动更新出路 */
     const why = upd.reason || "未知原因";
     return ver
-      ? "有新版 " + ver + "，" + why + "，点按重试"
-      : "更新失败：" + why + "，点按重试";
+      ? "有新版 " + ver +
+        "，请删后台重新进，输入 seal 更新（失败：" + why + "）"
+      : "更新失败，请删后台重新进，输入 seal 更新（" + why + "）";
   }
   if (!ver) return null;
-  if (upd.status === "available") {
-    return "有新版 " + ver + "，点按立即更新";
-  }
-  if (upd.status === "downloading") {
-    return "有新版 " + ver + "，下载中…";
-  }
-  if (upd.status === "waiting") {
-    return (upd.reason === "busy" || state.phase === "running")
-      ? "有新版 " + ver + "，忙完自动更新"
-      : "有新版 " + ver + "，点按立即更新";
-  }
-  if (upd.status === "applying") {
-    return "有新版 " + ver + "，安装中…";
+  if (["available", "downloading", "waiting", "applying",
+       "checking"].includes(upd.status)) {
+    return "有新版 " + ver + "，请删后台重新进，输入 seal 更新";
   }
   return null;
 }
@@ -6758,26 +6750,18 @@ $("remember-switch").addEventListener("click", async () => {
   poll();
 });
 
-/* 横幅/版本行点按立即更新：下载（重试+镜像）→校验→换入→
-   重启，进度看横幅；签名/上传进行中不打断，提示忙完自动
-   更新；失败带原因可再点；正常状态点按手动查一次新版。 */
+/* 横幅/版本行点按只说明手动更新方法，不承诺安装器内更新；
+   尚不知道有无新版时，版本行仍可手动查一次。 */
 async function tapUpdate() {
-  const upd = (lastState && lastState.installer_update) || {};
-  if (upd.status === "checking" || upd.status === "downloading" ||
-      upd.status === "applying") {
-    toast("正在更新…");
+  if (lastState && updatePromptText(lastState)) {
+    showAlert({
+      title: "更新安装器",
+      message: "删掉 a-Shell 后台，重新打开 a-Shell，输入 seal 回车即更新打开。",
+      buttons: [{label: "知道了", role: "default"}]
+    });
     return;
   }
-  if (upd.status === "restart_needed") {
-    toast("正在重启安装器…");
-  } else if (lastState && lastState.phase === "running" &&
-             upd.version) {
-    toast("正在签名或上传，忙完自动更新");
-  } else if (upd.version || upd.status === "failed") {
-    toast("正在更新…");
-  } else {
-    toast("正在检查更新…");
-  }
+  toast("正在检查更新…");
   const result = await action({action: "retry_update"});
   if (result && result.data && result.data.message) {
     toast(result.data.message);

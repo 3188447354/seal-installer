@@ -816,7 +816,7 @@ class GuideServer:
         self._update_gate = threading.Lock()
         self._restarting = False
         # 我的页版本行状态：暂存好等空闲/正在换入/失败带原因/
-        # 已换入但 exec 重启没成（等用户点按重启）
+        # 已换入但 exec 重启没成（等用户删后台后输入 seal）
         self._update_state = {"status": "idle", "version": "",
                               "reason": ""}
         self._update_state_lock = threading.Lock()
@@ -983,8 +983,8 @@ class GuideServer:
                                 "waiting", staged.version)
                         elif status == "failed":
                             # 有新版但下载/校验失败：版本号+原因
-                            # 一起上版本行，用户点按立即重试，
-                            # 不许只报一句无头「更新失败」。
+                            # 一起上版本行，并给删后台输入 seal
+                            # 的出路，不许只报无头「更新失败」。
                             self._set_update_state(
                                 "failed",
                                 str(getattr(result, "version", "") or ""),
@@ -993,11 +993,11 @@ class GuideServer:
                                     or ""))
                         elif self._restart_pending():
                             # 已换入但没重启成：查不到更新版时
-                            # 别把「点按重启」提示冲掉。
+                            # 别把删后台输入 seal 的提示冲掉。
                             self._set_update_state(
                                 "restart_needed",
                                 self._applied_update_version,
-                                "新版已装好，点按重启生效")
+                                "新版已装好，请删后台重新进，输入 seal 打开")
                         else:  # current / unavailable：无新版或查不到
                             self._set_update_state("idle")
                     elif self.bridge._phase != "running":
@@ -1030,16 +1030,16 @@ class GuideServer:
                         self._set_update_state(
                             "restart_needed",
                             self._applied_update_version,
-                            "新版已装好，点按重启生效")
+                            "新版已装好，请删后台重新进，输入 seal 打开")
                     else:
                         self._set_update_state("idle")
                     if self._wait_for_update(self._update_interval):
                         return
                     continue
             if not self._idle_for_update():
-                # reason=busy：页面显示「忙完自动更新」；
-                # 等待可被点按唤醒，忙完立刻复查换入，
-                # 不必等满 busy 周期。签名/上传绝不打断。
+                # reason=busy 只记真实状态；页面统一提示删后台
+                # 后输入 seal 更新，不承诺自动完成。后台
+                # 逻辑仍可复查换入，签名/上传绝不打断。
                 self._set_update_state("waiting", staged.version, "busy")
                 if self._wait_for_update(self._update_busy_wait):
                     return
@@ -1108,11 +1108,11 @@ class GuideServer:
                     self._set_update_state("idle")
                     return
                 # a-Shell 里 exec 可能根本不可用：明确告诉用户
-                # 新版已装好、点版本行重启（再不行退出后输
-                # seal），不许假装已更新完静默跑旧代码。
+                # 新版已装好，请删后台重新进并输入 seal 打开，
+                # 不许假装已更新完静默跑旧代码。
                 self._set_update_state(
                     "restart_needed", self._applied_update_version,
-                    "新版已装好，点按重启生效")
+                    "新版已装好，请删后台重新进，输入 seal 打开")
                 _log_line(
                     "auto-update: restart did not exec"
                     + (f" ({restart_reason})" if restart_reason else "")
@@ -1534,8 +1534,8 @@ class GuideServer:
             return 200, {"ok": True,
                          "message": "登录环境已重置，下次登录重新生成。"}
         if action == "retry_update":
-            # 版本行点按：失败立即重试（不节流）；新版已换入
-            # 但没重启成时点按再试 exec，再不行明确给手动路。
+            # 兼容旧页面/手动检查动作；新版页面点按只弹手动
+            # 更新说明，不再靠这里承诺安装器内更新。
             if self._restart_pending() or \
                     self._update_state_snapshot().get("status") \
                     == "restart_needed":
@@ -1563,20 +1563,20 @@ class GuideServer:
                     "tell user to quit and run seal")
                 return 500, {
                     "ok": False,
-                    "error": "自动重启不了：点下方「退出安装器」，"
-                             "在 a-Shell 输 seal 打开就是新版"}
+                    "error": "删掉 a-Shell 后台，重新打开 a-Shell，"
+                             "输入 seal 回车即更新打开。"}
             if self._restarting:
                 return 200, {"ok": True,
                              "message": "正在安装新版…"}  # 别打断
             state = self._update_state_snapshot()
             status = state.get("status")
             if status in ("checking", "downloading", "applying"):
-                # 已在查/下载/安装：点按不重复触发，状态在横幅上
+                # 已在查/下载/安装：不重复触发，横幅给手动出路
                 return 200, {"ok": True, "message": "正在更新…"}
             busy = not self._idle_for_update()
             if status == "waiting" and not busy:
-                # 新版已下载校验好且空闲：点按立即唤醒换入，
-                # 不等 busy 周期。
+                # 新版已下载校验好且空闲：后台逻辑可唤醒换入；
+                # 页面文案仍只给删后台输入 seal 的出路。
                 self._update_wake.set()
                 _log_line("auto-update: manual apply requested")
                 return 200, {"ok": True, "message": "正在安装新版…"}
@@ -1586,15 +1586,15 @@ class GuideServer:
                 if status not in ("available", "waiting", "failed"):
                     self._set_update_state("idle")
                 return 409, {"ok": False,
-                             "error": "自动更新未启用，输 seal 更新"}
+                             "error": "请删后台重新进，输入 seal 更新"}
             _log_line("auto-update: manual retry requested")
             if busy and (status in ("available", "waiting", "failed")
                          or state.get("version")):
-                # 已知有新版：下载暂存不打断签名/上传，
-                # 换入等忙完自动走。
+                # 已知有新版：下载暂存不打断签名/上传；回复
+                # 只给手动出路，不承诺自动完成。
                 return 200, {
                     "ok": True,
-                    "message": "正在签名或上传，忙完自动更新"}
+                    "message": "请删后台重新进，输入 seal 更新"}
             return 200, {"ok": True, "message": "正在更新…"}
         if action == "save_seal_certificate":
             if self.app_service is None:

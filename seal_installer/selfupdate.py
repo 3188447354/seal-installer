@@ -339,7 +339,7 @@ def stage_update(manifest_urls, public_key: bytes | None,
     apply_staged 换入并重启进程。任何失败都返回状态不抛错，
     旧版原样保留。on_progress(status, version) 在查到新版
     （available）与开始下载（downloading）时回调，页面据此
-    立刻提示「有新版，点按立即更新」，不用等下载完才知道。
+    立刻提示有新版及删后台输入 seal 更新，不用等下载完。
     """
 
     def progress(status: str, version: str) -> None:

@@ -231,19 +231,22 @@ class VersionRowTest(unittest.TestCase):
         self.assertIn('id="me-installer-version"', page)
         self.assertIn("安装器版本", page)
         self.assertIn("有新版 ", page)
-        self.assertIn("点按立即更新", page)
-        self.assertIn("下载中", page)
-        self.assertIn("安装中", page)
-        self.assertIn("忙完自动更新", page)
+        self.assertIn("请删后台重新进，输入 seal 更新", page)
+        self.assertIn(
+            "删掉 a-Shell 后台，重新打开 a-Shell，"
+            "输入 seal 回车即更新打开。", page)
         self.assertIn('id="update-banner"', page)
         self.assertIn("has-update", page)
         self.assertIn("state.installer_update", page)
-        # 失败带原因、点按重试、已装好点按重启
+        # 失败带原因并给同一条手动出路；不承诺安装器内更新
         self.assertIn('id="me-version-row"', page)
-        self.assertIn("点按重试", page)
-        self.assertIn("点按重启生效", page)
+        self.assertIn("更新失败，请删后台重新进，输入 seal 更新", page)
+        self.assertIn("请删后台重新进，输入 seal 打开", page)
         self.assertIn('action: "retry_update"', page)
         self.assertIn("upd.reason", page)
+        for promised in ("点按立即更新", "点按重试", "点按重启生效",
+                         "忙完自动更新", "下载中…", "安装中…"):
+            self.assertNotIn(promised, page)
 
 
 class HandoffTest(unittest.TestCase):
@@ -479,7 +482,7 @@ class DownloadRetryTest(unittest.TestCase):
 
         result = self._stage(fetcher, tarball)
         self.assertEqual(result.status, "failed")
-        # 版本行要显示「有新版 9.9.9，下载超时…，点按重试」
+        # 版本行显示失败原因，并提示删后台输入 seal 更新
         self.assertEqual(result.version, "9.9.9")
         self.assertIn("超时", result.reason)
         self.assertIn("9.9.9", result.message)
@@ -569,7 +572,8 @@ class ManualRetryTest(unittest.TestCase):
             helper = VersionRowTest()
             snap = helper._wait_update(server, "restart_needed")
             self.assertEqual(snap["installer_update"]["version"], "9.9.9")
-            self.assertIn("点按重启", snap["installer_update"]["reason"])
+            self.assertIn("请删后台重新进，输入 seal 打开",
+                          snap["installer_update"]["reason"])
             time.sleep(0.3)  # 多轮检查后仍在
             snap = server.bridge.snapshot()
             self.assertEqual(
@@ -579,11 +583,11 @@ class ManualRetryTest(unittest.TestCase):
                 {"action": "retry_update"})
             self.assertGreater(len(restarts), before)  # 点按再试 exec
             self.assertEqual(status, 500)
-            self.assertIn("输 seal", data["error"])
+            self.assertIn("输入 seal 回车即更新打开", data["error"])
 
 
 class UpdatePromptTest(unittest.TestCase):
-    """有新版就提示、点按立马更新：进度状态/忙时/已暂存点按。"""
+    """有新版就提示手动更新；后台状态/忙时/暂存逻辑保留。"""
 
     def setUp(self):
         self.servers = []
@@ -632,7 +636,8 @@ class UpdatePromptTest(unittest.TestCase):
         self.assertEqual(snap["installer_update"]["reason"], "busy")
         status, data = server.handle_action({"action": "retry_update"})
         self.assertEqual(status, 200)
-        self.assertIn("忙完自动更新", data["message"])
+        self.assertEqual(data["message"],
+                         "请删后台重新进，输入 seal 更新")
         self.assertFalse(applied.is_set())  # 签名进行中不打断
         server.bridge._phase = "done"
         self.assertTrue(applied.wait(5))  # 忙完自动换入
