@@ -47,6 +47,13 @@ AKD_USER_AGENT = "akd/1.0 CFNetwork/808.1.4"
 # identity with -23782, reusing the same ADI and device identifier.
 COMPATIBLE_MAC_CLIENT_INFO = "<MacBookPro13,3> <Mac OS X;13.6.7;22G720> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
 COMPATIBLE_MAC_USER_AGENT = "akd/1.0 CFNetwork/1410.1 Darwin/22.6.0"
+# Upstream BariStore 1.6.7 current-Mac claim: the identity is
+# provisioned under this client info too (state stamped by it), so the
+# declared environment is the minting environment. Tried only after
+# the advertised identity is refused, never first on the official
+# server (which already advertises a current Mac).
+CURRENT_MAC_CLIENT_INFO = "<MacBookPro18,3> <Mac OS X;26.6;25F84> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
+CURRENT_MAC_USER_AGENT = "AuthKit/1 (Macintosh; OS X 26.6) (com.apple.akd/1.0)"
 LEGACY_MAC_MARKER = "<Mac OS X;10.12.6;16G29>"
 # Stock client infos of anisette-v3-server/omnisette: every public server
 # that still hands them out runs Apple's Android library.
@@ -95,7 +102,8 @@ def mac_version(client):
 # here -- that mismatch is -29004. COMPATIBLE_MAC is Seal's one retry
 # shape after -23782 on the legacy identity; it is never tried first.
 ADVERTISED, COMPATIBLE_MAC = "advertised", "compatible-mac"
-CLAIMS = (ADVERTISED, COMPATIBLE_MAC)
+CURRENT_MAC = "current-mac"
+CLAIMS = (ADVERTISED, CURRENT_MAC, COMPATIBLE_MAC)
 
 
 def authentication_info(advertised):
@@ -110,12 +118,18 @@ def authentication_info(advertised):
 def fits(adv, claim):
     if claim == ADVERTISED:
         return True
+    if claim == CURRENT_MAC:
+        # Upstream: only a server naming a Mac can claim another.
+        return mac_version(adv["client_info"]) is not None
     if claim == COMPATIBLE_MAC:
         return LEGACY_MAC_MARKER in authentication_info(adv)["client_info"]
     return False
 
 
 def claim_info(claim, advertised):
+    if claim == CURRENT_MAC:
+        return {"client_info": CURRENT_MAC_CLIENT_INFO,
+                "user_agent": CURRENT_MAC_USER_AGENT}
     if claim == COMPATIBLE_MAC:
         return {"client_info": COMPATIBLE_MAC_CLIENT_INFO,
                 "user_agent": COMPATIBLE_MAC_USER_AGENT}
@@ -208,8 +222,12 @@ class Anisette:
         claim another."""
         if not fits(adv, claim):
             return None
-        return cls(server, claim_info(claim, adv),
-                   identity_info=authentication_info(adv))
+        # ADI stamp = the environment that provisions it: advertised
+        # for advertised/compatible (compatible re-declares the legacy
+        # ADI), the current-Mac claim itself for current-mac.
+        stamp = (claim_info(claim, adv) if claim == CURRENT_MAC
+                 else authentication_info(adv))
+        return cls(server, claim_info(claim, adv), identity_info=stamp)
 
     def state_path(self):
         kind = hashlib.sha256(
@@ -233,8 +251,18 @@ class Anisette:
         except OSError:
             pass
 
-    # Old name kept for callers; semantics are reset_adi, never rotate id.
-    forget = reset_adi
+    def forget(self):
+        """Upstream BariStore 1.6.7 forget(): a brand-new identity --
+        new keychain identifier and no ADI. Since 2026-12-22 Apple
+        refuses about half of all new identities with -29004 for good
+        (before the password); keeping the device identifier and only
+        re-provisioning the ADI rebuilds the same refused identity,
+        so a -29004 retry must start from a fresh identifier."""
+        self.keychain_id, self.adi_pb = os.urandom(16), None
+        try:
+            os.remove(self.state_path())
+        except OSError:
+            pass
 
     def _save(self):
         d = {"keychain_identifier": self.keychain_id}
@@ -252,6 +280,8 @@ class Anisette:
         server first applies the resync data GrandSlam sent with an hsc 434."""
         for _ in range(3):
             if self.adi_pb is None:
+                log("anisette: no ADI for %s; provisioning fresh identity"
+                    % self.identity_info["client_info"])
                 self._provision(gs)
             body = {"identifier": base64.b64encode(self.keychain_id).decode(),
                     "adi_pb": base64.b64encode(self.adi_pb).decode()}
@@ -265,7 +295,7 @@ class Anisette:
             message = str(reply.get("message") or json.dumps(reply))
             log("anisette: %s get_headers: %s" % (self.server, message))
             if "-45061" in message:
-                self.reset_adi()
+                self.forget()   # upstream: server lost this identity
                 continue
             raise RuntimeError("anisette server refused: %s" % message)
         raise RuntimeError("anisette provisioning kept failing")

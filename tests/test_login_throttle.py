@@ -46,7 +46,7 @@ class FreshLoginThrottleTest(unittest.TestCase):
         core._capture_anisette_identity = lambda ctx, gs: None
         core._save_session = lambda ctx: None
         fake_gs = SimpleNamespace(
-            anisette=SimpleNamespace(reset_adi=lambda: None),
+            anisette=SimpleNamespace(forget=lambda: None),
             anisette_lock=__import__("threading").Lock(),
         )
         calls = []
@@ -71,10 +71,12 @@ class FreshLoginThrottleTest(unittest.TestCase):
         self.assertLessEqual(len(calls), 3)
         self.assertIsNotNone(exc)
 
-    def test_identity_refused_stops_after_two(self):
+    def test_identity_refused_capped_at_four_fresh_identities(self):
+        # -29004 在验密码前拒绝：两声明各换新身份重做一次封顶，
+        # 不连打；失败文案给重置登录环境入口。
         calls, _, exc = self._run(gsa.IdentityRefused("-29004"))
-        self.assertEqual(len(calls), 2)
-        self.assertIn("身份", str(exc))
+        self.assertEqual(len(calls), 4)
+        self.assertIn("重置登录环境", str(exc))
 
     def test_stop_no_cooldown_immediate_retry(self):
         calls, vault, exc = self._run(gsa.Stop("429"))

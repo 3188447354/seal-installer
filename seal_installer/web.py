@@ -59,6 +59,7 @@ ALLOWED_ACTIONS = frozenset({
     "select_account", "delete_account", "set_tab", "set_ui",
     "set_remember_passphrase", "refresh_list", "clear_log",
     "refresh_portal_apps", "export_certificate", "import_certificate",
+    "reset_login_environment",
     "save_seal_certificate", "retry_update",
 })
 RUN_MODES = ("install", "refresh", "pair", "login", "check")
@@ -92,6 +93,8 @@ def _fix_for(step: str, message: str) -> str:
     被断开，不提示处理证书/App ID 名额。"""
     text = str(message or "")
     if step == "login":
+        if "环境不匹配" in text or "重置登录环境" in text:
+            return "可在「我的」点「重置登录环境」后重试。"
         if "密码不对" in text or "邮箱或密码" in text:
             return "确认账号密码后重试，不要反复试密码。"
         if any(mark in text for mark in (
@@ -307,7 +310,10 @@ class GuideBridge:
             source = cert_result if cert_result is not None else result
             email = str(getattr(source, "account_email", "") or "")
             serial = str(getattr(source, "cert_serial", "") or "")
-            if getattr(source, "is_seal", False) and email and serial:
+            # 交接包已含证书：写成功（有链接）不再弹导出证书；
+            # 交接失败才挂导出 offer 作兜底。
+            if getattr(source, "is_seal", False) and email and serial \
+                    and not self._result.get("handoff_url"):
                 self._cert_export_offer = {
                     "email": email, "serial": serial}
                 self._result["cert_export"] = True
@@ -654,6 +660,12 @@ def _result_snapshot(result: Any) -> dict:
         "profile_only": bool(data.get("profile_only")),
         "cert_export": False,
         "handoff_url": handoff_url,
+        "handoff_opened": bool(
+            data.get("handoff_opened")
+            or getattr(result, "handoff_opened", False)),
+        "handoff_error": redact_text(
+            data.get("handoff_error")
+            or getattr(result, "handoff_error", "") or ""),
     }
 
 
@@ -1504,6 +1516,23 @@ class GuideServer:
                 return 500, {"ok": False,
                              "error": "清空日志失败，请重试。"}
             return 200, {"ok": True}
+        if action == "reset_login_environment":
+            if payload.get("confirmed") is not True:
+                return 400, {"ok": False, "error": "重置前需要确认"}
+            if self.app_service is None:
+                return 400, {"ok": False, "error": "账号列表未就绪"}
+            if self.bridge.phase == "running":
+                return 409, {"ok": False,
+                             "error": "正在签名或续签，完成后再重置"}
+            try:
+                cleared = self.app_service.reset_login_environment()
+            except Exception:
+                return 500, {"ok": False,
+                             "error": "重置登录环境失败，请重试。"}
+            _log_line("login: environment reset, cleared %d entries"
+                      % len(cleared))
+            return 200, {"ok": True,
+                         "message": "登录环境已重置，下次登录重新生成。"}
         if action == "retry_update":
             # 版本行点按：失败立即重试（不节流）；新版已换入
             # 但没重启成时点按再试 exec，再不行明确给手动路。
@@ -2440,6 +2469,8 @@ class AppService:
         # 不等下次登录；单飞+节流，签名运行中不抢会话。
         self.cert_meta_probe = None  # 测试可注入；None 用编排层
         self.busy_provider = None
+        # 重置登录环境时清编排核心内存共享登录（install_page 接线）
+        self.login_env_resetter = None
         self._cert_meta_lock = threading.Lock()
         self._cert_meta_running = False
         self._cert_meta_at = 0.0
@@ -2450,6 +2481,19 @@ class AppService:
         self._portal_apps: dict[str, dict] = {}
         # 页面/页签持久化：重载/切后台/重跑都停在原页面原页签
         self._ui_tab, self._ui_view = self._load_ui_state()
+
+    def reset_login_environment(self) -> list:
+        """清 ADI/设备身份/路线/URL bag，不删账号/证书/配对/已装。"""
+        from . import secret_store
+
+        cleared = secret_store.reset_login_environment(
+            self.vault, getattr(self.config, "state_dir", None))
+        if self.login_env_resetter is not None:
+            try:
+                self.login_env_resetter()
+            except Exception:
+                pass
+        return cleared
 
     def _device_bundle_ids(self):
         """设备完整已装信息 {Bundle ID: {version, build}}；
@@ -3388,6 +3432,8 @@ def install_page(
     if core is None:
         core = VendorCore()
     app_service = AppService(config, vault)
+    app_service.login_env_resetter = getattr(
+        core, "reset_login_environment", None)
     # 内置 Seal 已去掉：清单拉取停用（refresh_manifest_version 代码
     # 保留，恢复内置包时重新启动此线程即可）。
 

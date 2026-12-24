@@ -42,10 +42,16 @@ class AdvertisedIdentityTest(unittest.TestCase):
         self.assertEqual(info["user_agent"],
                          "akd/1.0 CFNetwork/811.5.4 Darwin/16.7.0")
 
-    def test_no_invented_current_mac_claim(self):
-        self.assertFalse(hasattr(anisette, "CURRENT_MAC_CLIENT_INFO"))
-        self.assertFalse(anisette.fits(LEGACY, "current-mac"))
+    def test_current_mac_claim_is_upstream_rotation_not_first(self):
+        # 上游 1.6.7 current-Mac 声明：ADI 按该声明 provision；
+        # 官方服务器声明身份优先，current-mac 只作被拒后轮换。
+        self.assertIn("MacBookPro18,3", anisette.CURRENT_MAC_CLIENT_INFO)
+        self.assertTrue(anisette.fits(LEGACY, anisette.CURRENT_MAC))
         self.assertEqual(anisette.CLAIMS[0], anisette.ADVERTISED)
+        a = anisette.Anisette.for_claim(anisette.SERVERS[0], LEGACY,
+                                        anisette.CURRENT_MAC)
+        self.assertEqual(a.identity_info["client_info"],
+                         anisette.CURRENT_MAC_CLIENT_INFO)
 
     def test_ua_fallback_only_when_server_sent_none(self):
         info = anisette.claim_info(anisette.ADVERTISED,
@@ -73,6 +79,17 @@ class IdentityStabilityTest(unittest.TestCase):
         with mock.patch("os.remove", side_effect=OSError):
             a.reset_adi()
         self.assertEqual(a.keychain_id, kid)
+        self.assertIsNone(a.adi_pb)
+
+    def test_forget_makes_brand_new_identity(self):
+        a = anisette.Anisette.for_claim(anisette.SERVERS[0], LEGACY,
+                                        anisette.ADVERTISED)
+        kid = a.keychain_id
+        a.adi_pb = b"adi"
+        with mock.patch("os.remove", side_effect=OSError):
+            a.forget()
+        self.assertNotEqual(a.keychain_id, kid)
+        self.assertEqual(len(a.keychain_id), 16)
         self.assertIsNone(a.adi_pb)
 
     def test_same_advertised_identity_shares_adi_file_across_servers(self):
@@ -134,7 +151,7 @@ class FreshLoginClaimOrderTest(unittest.TestCase):
         core._save_session = lambda ctx, revive=False: None
         resets = []
         fake_gs = SimpleNamespace(
-            anisette=SimpleNamespace(reset_adi=lambda: resets.append(1)),
+            anisette=SimpleNamespace(forget=lambda: resets.append(1)),
             anisette_lock=threading.Lock())
         claims = []
         effects = list(side_effects)
@@ -179,14 +196,18 @@ class FreshLoginClaimOrderTest(unittest.TestCase):
                                   (anisette.SERVERS[0], "compatible-mac")])
         self.assertEqual(resets, [])
 
-    def test_29004_resets_adi_once_then_retries_same_official_server(self):
+    def test_29004_forgets_identity_and_rotates_claims(self):
+        # 上游：-29004 换全新设备身份（forget），声明轮换+
+        # 每声明换新身份重做一次；保留旧标识只清 ADI 没用。
         claims, resets, exc = self._run([
-            gsa.IdentityRefused("-29004 environment mismatch"),
-            gsa.IdentityRefused("-29004 environment mismatch")])
+            gsa.IdentityRefused("-29004 environment mismatch")] * 4)
         self.assertIsNotNone(exc)
-        self.assertEqual(claims, [(anisette.SERVERS[0], "advertised"),
-                                  (anisette.SERVERS[0], "advertised")])
-        self.assertEqual(len(resets), 1)
+        self.assertIn("重置登录环境", str(exc))
+        self.assertEqual([c for _s, c in claims],
+                         ["advertised", "current-mac",
+                          "advertised", "current-mac"])
+        self.assertTrue(all(s == anisette.SERVERS[0] for s, _c in claims))
+        self.assertEqual(len(resets), 4)
 
 
 class VaultIdentityMigrationTest(unittest.TestCase):

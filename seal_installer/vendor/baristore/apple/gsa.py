@@ -79,10 +79,11 @@ class WrongPassword(LoginError):
 
 class IdentityRefused(LoginError):
     """Apple refused this anisette identity (-80045/-80046/-22410/-29004).
-    -29004 environment mismatch: the declared client info is not the
-    environment that provisioned the ADI. Cure is Seal's route (declare
-    the server's advertised identity verbatim) plus, once, re-provisioning
-    the ADI under that identity with the same device identifier."""
+    Upstream BariStore 1.6.7: since 2026-12-22 Apple refuses about
+    half of all new identities with -29004 "environment mismatch" for
+    good, before the password; another fresh identity has a new
+    chance. Cure is forget() (new keychain identifier + fresh ADI
+    provision), never re-provisioning under the refused identifier."""
 
 
 class LegacyMacRefused(IdentityRefused):
@@ -838,10 +839,15 @@ def login(email, password, ask, status, store_client):
         # Advertised identity first, always. A saved compatible-mac route
         # (that account needed Seal's -23782 retry) goes first on its
         # server; compatible is never a blind first try elsewhere.
-        claims = [anisette.ADVERTISED]
-        if route and route[0] == server and route[1] == anisette.COMPATIBLE_MAC \
+        # Advertised first (official server already names a current
+        # Mac); upstream's current-Mac claim is the rotation after a
+        # refusal, provisioned under its own client info.
+        claims = [anisette.ADVERTISED, anisette.CURRENT_MAC]
+        if route and route[0] == server and route[1] in claims:
+            claims.remove(route[1]); claims.insert(0, route[1])
+        elif route and route[0] == server and route[1] == anisette.COMPATIBLE_MAC \
                 and anisette.fits(adv, anisette.COMPATIBLE_MAC):
-            claims = [anisette.COMPATIBLE_MAC, anisette.ADVERTISED]
+            claims = [anisette.COMPATIBLE_MAC] + claims
         for claim in claims:
             if refused.count(claim) >= 2 or claim in no_code or not anisette.fits(adv, claim):
                 continue
@@ -880,10 +886,11 @@ def login(email, password, ask, status, store_client):
             except IdentityRefused as e:
                 log("gsa: %s as %s: identity refused (%s)" % (host, claim, e.args[0]))
                 with gs.anisette_lock:
-                    gs.anisette.reset_adi()   # same device id, fresh ADI
+                    gs.anisette.forget()   # upstream: brand-new identity
                 last = e
-                if claims.count(anisette.ADVERTISED) < 2:
-                    claims.append(anisette.ADVERTISED)
+                if str(e.args[0]).startswith("-29004") \
+                        and claims.count(claim) < 2:
+                    claims.append(claim)   # remake once, fresh identity
             except (WrongPassword, Stop, Cancelled):
                 raise
             except Other as e:

@@ -16,6 +16,7 @@ import io
 import json
 import os
 import plistlib
+import re
 import threading
 import time
 import urllib.request
@@ -322,6 +323,8 @@ class Context:
     record: dict = field(default_factory=dict)
     # 交接包链接（含一次性密钥）：只进内存与成功页按钮，不落盘不进日志
     handoff_url: str = ""
+    handoff_opened: bool = False  # open 步已自动用交接链接打开 Seal
+    handoff_error: str = ""  # 交接包写入失败的具体原因（通道/错误）
 
     @property
     def is_official_seal(self) -> bool:
@@ -381,6 +384,8 @@ class InstallResult:
     portal_app_id: str = ""
     is_seal: bool = False  # 签的是 Seal 本体：成功后页面弹导出证书
     handoff_url: str = ""  # 打开 Seal 完成导入（含一次性密钥，只给页面按钮）
+    handoff_opened: bool = False  # 已自动打开 Seal，页面不再弹任何弹窗
+    handoff_error: str = ""  # 交接失败原因，页面兜底弹窗明示
     # 不进日志/快照脱敏文本；failed 时 error 明说没送达。
 
 
@@ -611,6 +616,8 @@ class Installer:
                 is_seal=bool(ctx.is_seal
                              and mode in ("install", "refresh")),
                 handoff_url=ctx.handoff_url if ctx.is_seal else "",
+                handoff_opened=bool(ctx.handoff_opened and ctx.is_seal),
+                handoff_error=ctx.handoff_error if ctx.is_seal else "",
             )
         except StepError as exc:
             ctx.event(exc.step or mode, "failed", exc.message)
@@ -976,6 +983,12 @@ class VendorCore:
 
     def __init__(self):
         self._shared: dict[str, Any] = {}
+
+    def reset_login_environment(self) -> None:
+        """重置登录环境后清内存共享登录（配对会话保留）：
+        下次登录不复用旧 gs/账号，全新 provision。"""
+        for key in ("gs", "account", "anisette_server", "login_at"):
+            self._shared.pop(key, None)
 
     # -- 通用 -----------------------------------------------------------
 
@@ -1794,9 +1807,7 @@ class VendorCore:
             return False
         server = str(route.get("server") or "")
         claim = str(route.get("claim") or "")
-        if claim not in ("advertised", "compatible-mac"):
-            # 旧路线存的 current-mac 冒充身份已废弃（-29004 根源），
-            # 恢复登录一律改走服务器声明身份。
+        if claim not in ("advertised", "compatible-mac", "current-mac"):
             claim = "advertised"
         adv = route.get("adv") if isinstance(route.get("adv"), dict) else None
         if server not in gsa.allowed_servers() or not adv:
@@ -1814,11 +1825,19 @@ class VendorCore:
                     gsa.app_token(gs, account)
                 break
             except gsa.IdentityRefused as exc:
-                # -29004 环境不匹配等：身份与当前客户端信息对不上，
-                # 不是账号失效。忘掉旧身份，落到密码登录轮换新身份。
-                # 身份不乱换：保留原身份，密码登录先用同一身份同一路线；
-                # 频繁换新身份正是触发 Apple 限流的元凶。
-                _log("login: identity refused, keep identity: %s" % _redact_text(str(exc)))
+                # -29004 等：上游 1.6.7 实证约一半新身份被永久拒，
+                # 保留设备标识重 provision 还是同一被拒身份。forget
+                # 换全新设备标识，密码登录从新环境 provision。
+                _log("login: resume identity refused (%s); "
+                     "forgetting identity for fresh provision"
+                     % _redact_text(str(exc)))
+                if gs is not None:
+                    try:
+                        with gs.anisette_lock:
+                            gs.anisette.forget()
+                    except Exception:
+                        pass
+                    self._forget_anisette_identity(ctx, gs)
                 ctx.event("login", "info", "保存的登录需要重新验证")
                 return False
             except (gsa.SessionEnded, gsa.Refused) as exc:
@@ -1865,8 +1884,10 @@ class VendorCore:
         attempts = 0
         no_bag = 0
         identity_refused = 0
-        # 最少请求：一次密码登录最多 3 次尝试（原 7 服务器×2 身份
-        # 最多 14 次，连打触发限流）。保存的路线优先。
+        remade: set[str] = set()
+        # 最少请求：一次密码登录最多 4 次尝试（声明身份+上游
+        # current-Mac 声明各一次、-29004 各换新身份重做一次；
+        # -29004 在验密码前拒绝，不增加锁号风险）。保存路线优先。
         route = secret_store.vault_get_json(
             ctx.vault, accounts_mod.route_entry(
                 accounts_mod.normalize_email(email))) or {}
@@ -1876,7 +1897,7 @@ class VendorCore:
             servers.remove(saved)
             servers.insert(0, saved)
         for server in servers:
-            if attempts >= 3:
+            if attempts >= 4:
                 break
             ctx.check_cancelled("login")
             try:
@@ -1886,16 +1907,20 @@ class VendorCore:
                 if not attempts:
                     last = exc
                 continue
-            # Seal 官方用法：原样用服务器声明身份登录，绝不冒充更新的
-            # Mac（那正是 -29004 环境不匹配）。只有保存路线证明该账号
-            # 需要兼容身份时才先试兼容；否则兼容只在 -23782 后追加。
-            claims = [anisette.ADVERTISED]
+            # 声明身份优先（官方服务器已声明当前 Mac，原样配对
+            # UA）；被拒后轮换上游 current-Mac 声明，其 ADI 按该
+            # 声明 provision、戳与声明一致。保存路线优先；兼容
+            # 身份只在保存路线证明需要或 -23782 后追加。
+            claims = [anisette.ADVERTISED, anisette.CURRENT_MAC]
             saved_claim = str(route.get("claim") or "")
-            if server == saved and saved_claim == anisette.COMPATIBLE_MAC \
+            if server == saved and saved_claim in claims:
+                claims.remove(saved_claim)
+                claims.insert(0, saved_claim)
+            elif server == saved and saved_claim == anisette.COMPATIBLE_MAC \
                     and anisette.fits(adv, anisette.COMPATIBLE_MAC):
-                claims = [anisette.COMPATIBLE_MAC, anisette.ADVERTISED]
+                claims = [anisette.COMPATIBLE_MAC] + claims
             for claim in claims:
-                if attempts >= 3:
+                if attempts >= 4:
                     break
                 if refused.count(claim) >= 2 or claim in no_code:
                     continue
@@ -1917,6 +1942,12 @@ class VendorCore:
                 if attempts:
                     time.sleep(3 * attempts)
                 attempts += 1
+                _log("login: attempt %d server=%s claim=%s "
+                     "client_info=%s adi=%s"
+                     % (attempts, server.removeprefix("https://"),
+                        claim, (getattr(gs, "info", None) or {}).get("client_info", ""),
+                        "present" if getattr(gs.anisette, "adi_pb", None)
+                        else "absent, will provision fresh"))
                 ctx.event(
                     "login",
                     "progress",
@@ -1956,30 +1987,32 @@ class VendorCore:
                     if claim == anisette.ADVERTISED \
                             and anisette.COMPATIBLE_MAC not in claims \
                             and anisette.fits(adv, anisette.COMPATIBLE_MAC):
-                        claims.append(anisette.COMPATIBLE_MAC)
+                        claims.insert(claims.index(claim) + 1,
+                                      anisette.COMPATIBLE_MAC)
                         continue
                     identity_refused += 1
-                    if identity_refused >= 2:
-                        break
                     continue
                 except gsa.IdentityRefused as exc:
                     identity_refused += 1
                     last = exc
-                    if identity_refused >= 2:
-                        break
-                    # -29004 等：只作废 ADI、下次按服务器声明身份重新
-                    # provision，设备标识保留（Seal resetProvisioning
-                    # 同款）；换新设备只会加重 Apple 限制。只重置一次。
+                    # 上游 1.6.7：-29004 约一半新身份被永久拒（验
+                    # 密码前），保留设备标识只清 ADI 重 provision
+                    # 还是同一被拒身份。forget 换全新设备标识+ADI，
+                    # 同声明重做一次；再被拒轮换下一声明。
+                    code = str(exc.args[0]) if exc.args else ""
+                    _log("login: attempt %d claim=%s Apple refused "
+                         "identity (%s); forgetting identity, "
+                         "fresh provision next"
+                         % (attempts, claim, _redact_text(code)))
                     try:
                         with gs.anisette_lock:
-                            gs.anisette.reset_adi()
+                            gs.anisette.forget()
                     except Exception:
                         pass
                     self._forget_anisette_identity(ctx, gs)
-                    # 只剩官方一台：重置 ADI 后在同一台重试一次，
-                    # 第二次再被拒 identity_refused>=2 停，不连打。
-                    if claims.count(anisette.ADVERTISED) < 2:
-                        claims.append(anisette.ADVERTISED)
+                    if code.startswith("-29004") and claim not in remade:
+                        remade.add(claim)
+                        claims.append(claim)
                     continue
                 except gsa.LoginError as exc:
                     last = exc
@@ -2004,11 +2037,9 @@ class VendorCore:
                     "login", "info", f"登录成功：{bootstrap_package.mask_email(account.email)}"
                 )
                 return
-            if identity_refused >= 2:
-                break
         if isinstance(last, gsa.IdentityRefused):
-            message = ("Apple 不认当前登录身份（环境不匹配），已自动换身份重试仍失败。"
-                       "稍后再试，或换个网络重试。")
+            message = ("Apple 不认当前登录身份（环境不匹配），已自动换新身份重试仍失败。"
+                       "可在「我的」点「重置登录环境」后重试，或换个网络再试。")
         elif isinstance(last, gsa.ServiceRefused):
             message = "Apple 登录服务拒绝了当前客户端，稍后再试。"
         elif isinstance(last, gsa.NoCode):
@@ -2103,10 +2134,19 @@ class VendorCore:
                 gs.anisette.keychain_id = keychain_id
                 gs.anisette.adi_pb = adi_pb
                 return
-            adopted_id = adopted_id or keychain_id
+            # 只继承旧格式条目（带 host）的设备标识；现格式条目是
+            # 其他声明的身份，forget 后绝不把被拒标识捡回来。
+            stem = name.removeprefix(
+                secret_store.ANISETTE_IDENTITY_PREFIX)
+            if not re.fullmatch(r"anisette-[0-9a-f]{8}\.plist", stem):
+                adopted_id = adopted_id or keychain_id
         if adopted_id:
             gs.anisette.keychain_id = adopted_id
             gs.anisette.adi_pb = None
+            return
+        # 保险库里没有身份（首次/刚重置登录环境）：磁盘残留 ADI
+        # 不认，无 ADI 全新 provision，设备标识用内存随机新值。
+        gs.anisette.adi_pb = None
 
     def _capture_anisette_identity(self, ctx: Context, gs: Any) -> None:
         try:
@@ -2130,8 +2170,8 @@ class VendorCore:
             pass
 
     def _forget_anisette_identity(self, ctx: Context, gs: Any) -> None:
-        """只清该声明身份的 ADI，设备标识保留：下次注入拿到同一设备
-        标识、无 ADI，按服务器声明身份重新 provision（Seal 同款）。"""
+        """forget() 后的新设备标识落保险库（无 ADI）：下次注入用
+        全新标识重新 provision，被拒的旧标识/ADI 不再复活。"""
         try:
             filename = os.path.basename(gs.anisette.state_path())
             keychain_id = bytes(gs.anisette.keychain_id)
@@ -3721,6 +3761,7 @@ class VendorCore:
             return
         p12 = _verified_seed_p12(cert)
         if p12 is None:
+            ctx.handoff_error = "本机私钥与签名证书对不上"
             ctx.event("handoff", "info",
                       "交接包没能写入 Seal：本机私钥与签名证书对不上，"
                       "打开 Seal 后手动登录并导入证书。")
@@ -3769,15 +3810,18 @@ class VendorCore:
             payload, serial)
         body = json.dumps(
             envelope, ensure_ascii=False, sort_keys=True).encode("utf-8")
-        if not _write_seal_documents_file(
-                ctx, "/Inbox/" + filename, body, "handoff-package"):
+        written, reason = _write_seal_documents_file(
+            ctx, "/Inbox/" + filename, body, "handoff-package")
+        if not written:
+            ctx.handoff_error = reason
             ctx.event("handoff", "info",
-                      "交接包没能写入 Seal，打开 Seal 后手动登录并导入证书。")
+                      "交接包没能写入 Seal（%s），打开 Seal 后手动"
+                      "登录并导入证书。" % reason)
             return
         # 密钥只在链接里：不写文件、不进日志、不进事件文案。
         ctx.handoff_url = link
         ctx.event("handoff", "info",
-                  "交接包已写入 Seal，点「打开 Seal 完成导入」确认即可"
+                  "交接包已写入 Seal，自动打开 Seal 确认导入"
                   "（10 分钟内有效）。")
 
     def _seed_seal_pairing(self, ctx: Context) -> None:
@@ -3881,14 +3925,14 @@ class VendorCore:
         # 另一份，失败的那份不记标记，下次签名重试。
         zip_done = p12_done = False
         if p12_needed:
-            p12_done = _write_seal_documents_file(
+            p12_done, _reason = _write_seal_documents_file(
                 ctx, "/SealCertificate.p12", p12, "certificate-p12")
             if not p12_done:
                 ctx.event("handoff", "info",
                           "证书文件没能放入 Seal，可在签名证书页"
                           "导出 p12 再导入。")
         if zip_needed:
-            zip_done = _write_seal_documents_file(
+            zip_done, _reason = _write_seal_documents_file(
                 ctx, "/Inbox/SealCertificate.zip", payload,
                 "certificate-zip")
             if not zip_done:
@@ -3916,14 +3960,27 @@ class VendorCore:
     def open(self, ctx: Context) -> None:
         from .vendor.baristore import ashell
 
-        ctx.event("open", "info", "正在打开 Seal…")
+        # 交接包写成功就自动用交接链接打开 Seal 完成导入，不等
+        # 用户回页面点按钮（密钥只在链接里，不进日志/事件文案）；
+        # 没交接包才普通打开。自动打开失败保留链接，成功页按钮
+        # 兜底再点。
+        target = ctx.handoff_url or "seal://"
+        ctx.event("open", "info",
+                  "正在打开 Seal 完成导入…" if ctx.handoff_url
+                  else "正在打开 Seal…")
         opened = False
         try:
-            opened = bool(ashell.open_url("seal://"))
+            opened = bool(ashell.open_url(target))
         except Exception:
             opened = False
+        if opened and ctx.handoff_url:
+            ctx.handoff_opened = True
+            _log("open: Seal opened via installer-handoff link")
         if not opened:
-            ctx.event("open", "info", "Seal 已安装，请手动打开。")
+            ctx.event("open", "info",
+                      "没能自动打开 Seal，回安装器点「打开 Seal "
+                      "完成导入」。" if ctx.handoff_url
+                      else "Seal 已安装，请手动打开。")
             return
         ctx.record["opened_at"] = int(time.time())
         self._save_record(ctx)
@@ -3932,7 +3989,7 @@ class VendorCore:
 
 
 def _write_seal_documents_file(ctx: Context, rel_path: str,
-                               data: bytes, label: str) -> bool:
+                               data: bytes, label: str) -> tuple[bool, str]:
     """写一份文件进 Seal 的 Documents，rel_path 以 / 开头。
 
     先走 house_arrest VendDocuments（根即 Documents）；Seal 没声明
@@ -3940,11 +3997,13 @@ def _write_seal_documents_file(ctx: Context, rel_path: str,
     能写、证书/交接包走 VendDocuments 三样全失败，含根目录小文件，
     与目录/大小无关）。拒绝或写失败就回退配对同款 VendContainer，
     写 /Documents + rel_path。两条路的失败都打日志（服务/路径/错误，
-    不打文件内容），成功返回 True。
+    不打文件内容），返回 (成功, 失败原因)：原因带通道与错误码，
+    透传到页面提示，不再只说「没能写入」。
     """
     from .vendor.baristore.device import services
 
     parent = rel_path.rsplit("/", 1)[0]
+    reasons: list[str] = []
     for documents_only, prefix in ((True, ""), (False, "/Documents")):
         service = "VendDocuments" if documents_only else "VendContainer"
         path = prefix + rel_path
@@ -3964,19 +4023,19 @@ def _write_seal_documents_file(ctx: Context, rel_path: str,
                 except Exception:
                     pass
             afc.write_file(path, io.BytesIO(data), len(data))
-            return True
+            return True, ""
         except Exception as exc:
+            reason = _redact_text(str(exc)) or type(exc).__name__
+            reasons.append("%s：%s" % (service, reason))
             _log("handoff: %s write failed service=house_arrest/%s "
-                 "path=%s error=%s"
-                 % (label, service, path,
-                    _redact_text(str(exc)) or type(exc).__name__))
+                 "path=%s error=%s" % (label, service, path, reason))
         finally:
             if afc is not None:
                 try:
                     afc.close()
                 except Exception:
                     pass
-    return False
+    return False, "；".join(reasons)
 
 
 def _seal_pairing_plist(ctx: Context) -> bytes | None:

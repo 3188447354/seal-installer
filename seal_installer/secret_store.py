@@ -188,3 +188,33 @@ def b64decode(text: Any) -> bytes:
         return base64.b64decode(text.encode("ascii"), validate=True)
     except ValueError:
         return b""
+
+
+def reset_login_environment(vault: Any,
+                            state_dir: Path | None = None) -> list[str]:
+    """重置登录环境：清 ADI/设备身份标识/身份戳/路由/URL bag 缓存。
+
+    只清登录环境条目：anisette 身份（ADI+keychain 标识）、稳定
+    设备标识、各账号登录路线（身份戳 adv/claim）、URL bag 缓存。
+    不删账号记录、登录会话、证书/私钥、配对、已安装记录。
+    路线没了恢复登录走不通，下次密码登录全新 provision。
+    返回实际清掉的条目名。
+    """
+    cleared = []
+    # 状态目录遗留明文身份文件也要删：下次 vendor_state_guard
+    # 会把它们迁回保险库，重置就白清了。
+    if state_dir is not None and Path(state_dir).is_dir():
+        for child in Path(state_dir).iterdir():
+            if child.is_file() and (
+                    (child.name.startswith("anisette-")
+                     and child.name.endswith(".plist"))
+                    or child.name == "anisette-server"):
+                _secure_delete(child)
+                cleared.append("file:" + child.name)
+    for name in list(vault.names()):
+        if (name in (ANISETTE_IDENTIFIER, ANISETTE_ROUTE, APPLE_URL_BAG)
+                or name.startswith(ANISETTE_IDENTITY_PREFIX)
+                or name.startswith(ANISETTE_ROUTE + ":")):
+            if vault.delete(name):
+                cleared.append(name)
+    return cleared
