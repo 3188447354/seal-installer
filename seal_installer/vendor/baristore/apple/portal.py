@@ -21,6 +21,12 @@ FREE_APP_IDS = 10           # nominal free-team cap; the live quota is listAppId
 READS = {"listTeams", "listDevices", "listAllDevelopmentCerts", "listAppIds", "listApplicationGroups",
          "downloadTeamProvisioningProfile"}
 RETRY_WAITS = (1, 3, 6)
+# 描述文件下载的响应最大（plist 里 base64 包着整份 profile），
+# 真机网络反复在半路 reset：多试几次、退避拉长，每次都是
+# 新连接（gs.http 是 fresh client），且 gzip / identity 两路
+# 轮换——压缩路在途字节少，明文路避开压缩流被掐的形状。
+PROFILE_RETRY_WAITS = (2, 5, 10, 20)
+PROFILE_ENCODINGS = ("gzip", "identity")
 
 
 class PortalError(Exception):
@@ -200,7 +206,7 @@ class Portal:
         h["X-Apple-I-Identity-Id"] = self.account.adsid
         return h
 
-    def call(self, endpoint, team=None, body=None):
+    def call(self, endpoint, team=None, body=None, large=False):
         platform = "" if endpoint == "listTeams" else "ios/"
         url = "https://developerservices2.apple.com/services/QH65B2/%s%s.action?clientId=XABBG36SBA" % (
             platform, endpoint)
@@ -209,10 +215,24 @@ class Portal:
                      "requestId": str(uuid.uuid4()).upper(), "userLocale": ["en_US"]})
         if team:
             body["teamId"] = team
-        waits = list(RETRY_WAITS) if endpoint in READS else []
+        if large:
+            waits = list(PROFILE_RETRY_WAITS)
+        elif endpoint in READS:
+            waits = list(RETRY_WAITS)
+        else:
+            waits = []
+        attempt = 0
         while True:
+            attempt += 1
             try:
-                r = self.gs.http.post(url, headers=self._headers(),
+                headers = self._headers()
+                if large:
+                    # 大响应两路轮换 + 明说关连接：每次重试都是
+                    # 新连接（fresh client），不复用被 reset 的那条。
+                    headers["Accept-Encoding"] = PROFILE_ENCODINGS[
+                        (attempt - 1) % len(PROFILE_ENCODINGS)]
+                    headers["Connection"] = "close"
+                r = self.gs.http.post(url, headers=headers,
                                       body=plistlib.dumps(body, fmt=plistlib.FMT_XML))
                 text = r.read()
             except PortalError as e:
@@ -415,7 +435,8 @@ class Portal:
             return False
 
     def profile(self, team, app):
-        r = self.call("downloadTeamProvisioningProfile", team, {"appIdId": app.id})
+        r = self.call("downloadTeamProvisioningProfile", team,
+                      {"appIdId": app.id}, large=True)
         p = r.get("provisioningProfile") if isinstance(r.get("provisioningProfile"), dict) else {}
         if not isinstance(p.get("encodedProfile"), bytes):
             raise PortalError("Apple sent no provisioning profile")

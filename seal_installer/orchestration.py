@@ -311,6 +311,9 @@ class Context:
     portal_app_id: str = ""  # 主应用门户 App ID 记录 id（appIdId）
     # 续签快路：门户只取新描述文件，sign/install 照常嵌回重装
     fast_refresh: bool = False
+    # 本次描述文件来自保险库缓存兜底（下载被网络断开）：
+    # 有效期是缓存的真实过期，页面照实显示，不冒充新取的。
+    profile_from_cache: bool = False
     # sign / install
     signed_path: Path | None = None
     main_id: str = ""
@@ -2442,6 +2445,192 @@ class VendorCore:
             return mapped_bundle_id(ctx.package.main.original_id, team_id)
         return str(ctx.app_record.get("signed_id") or "")
 
+    # -- 描述文件缓存 ---------------------------------------------------
+    # 真机网络把大响应掐在半路（URL bag 每次精确截断
+    # 16010/30579 字节，downloadTeamProvisioningProfile 反复
+    # connection reset，而小响应 listAppIds 正常）。下载成功
+    # 就把描述文件按账号+BundleID+证书序列号存保险库；下次
+    # 下载被网络断开时，缓存未过期、团队/证书/设备都对得上
+    # 就用缓存继续签。续签时缓存不比上次记录新就不能用——
+    # 那不叫续期，有效期以缓存真实过期为准、如实显示。
+
+    @staticmethod
+    def _profile_cache_key(ctx: Context, identifier: str) -> str:
+        email = accounts_mod.normalize_email(ctx.email)
+        serial = _norm_serial(getattr(ctx.cert, "serial", ""))
+        return "%s|%s|%s" % (email, identifier.lower(), serial)
+
+    def _save_profile_cache(self, ctx: Context, identifier: str,
+                            team_id: str, profile: bytes,
+                            info: ProfileInfo) -> None:
+        try:
+            cache = secret_store.vault_get_json(
+                ctx.vault, secret_store.PROVISIONING_PROFILES) or {}
+            cache[self._profile_cache_key(ctx, identifier)] = {
+                "email": accounts_mod.normalize_email(ctx.email),
+                "bundle_id": identifier,
+                "team_id": team_id,
+                "cert_serial": _norm_serial(
+                    getattr(ctx.cert, "serial", "")),
+                "profile": secret_store.b64encode(bytes(profile)),
+                "expires": int(info.expires),
+                "saved_at": int(time.time()),
+            }
+            secret_store.vault_set_json(
+                ctx.vault, secret_store.PROVISIONING_PROFILES, cache)
+        except Exception as exc:
+            # 缓存存不上不阻塞签名，下次下载成功再存。
+            _log("portal: profile cache save failed: %s"
+                 % _redact_text(str(exc)))
+
+    def _profile_cache_entry(self, ctx: Context,
+                             identifier: str) -> dict | None:
+        try:
+            cache = secret_store.vault_get_json(
+                ctx.vault, secret_store.PROVISIONING_PROFILES) or {}
+        except Exception:
+            return None
+        entry = cache.get(self._profile_cache_key(ctx, identifier))
+        return entry if isinstance(entry, dict) else None
+
+    def _previous_expires(self, ctx: Context) -> int:
+        previous = ctx.app_record.get("expires") or (
+            ctx.record.get("expires") if ctx.is_seal else 0)
+        try:
+            return int(previous or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    def _cached_profile(self, ctx: Context, identifier: str,
+                        team_id: str) -> tuple[bytes, ProfileInfo] | None:
+        """可用的缓存描述文件：条目对得上账号/BundleID/团队/
+        证书序列号，内容过 validate_profile（团队/应用标识/
+        证书本体/设备全核），未过期；续签时还必须比上次记录
+        新，否则用了也不叫续期。任一不成立返回 None。"""
+        from .seal_package import validate_profile
+
+        entry = self._profile_cache_entry(ctx, identifier)
+        if not entry:
+            return None
+        if (accounts_mod.normalize_email(entry.get("email"))
+                != accounts_mod.normalize_email(ctx.email)
+                or str(entry.get("bundle_id") or "").lower()
+                != identifier.lower()
+                or str(entry.get("team_id") or "") != team_id
+                or _norm_serial(entry.get("cert_serial"))
+                != _norm_serial(getattr(ctx.cert, "serial", ""))):
+            return None
+        raw = secret_store.b64decode(entry.get("profile"))
+        if not raw:
+            return None
+        try:
+            info = validate_profile(
+                raw,
+                team_id=team_id,
+                app_id_identifier=identifier,
+                cert_der=ctx.cert.der,
+                cert_serial=ctx.cert.serial,
+                udid=ctx.udid,
+            )
+        except Exception:
+            return None
+        if info.expires <= time.time():
+            return None
+        if ctx.mode == "refresh" \
+                and info.expires <= self._previous_expires(ctx):
+            return None
+        return raw, info
+
+    @staticmethod
+    def _is_network_portal_error(exc: Exception) -> bool:
+        """下载被网络断开（reset/截断/超时）才许缓存兜底；
+        Apple 明确拒绝（resultCode）、会话失效不兜底——那时
+        用缓存签下去只会把问题盖住。"""
+        from .vendor.baristore import http as http_mod
+        from .vendor.baristore.apple import portal as portal_mod
+
+        if isinstance(exc, portal_mod.SessionEnded):
+            return False
+        if isinstance(exc, portal_mod.PortalError):
+            if exc.code:
+                return False
+            text = str(exc).lower()
+            return any(mark in text for mark in (
+                "connection reset", "broke off", "truncated",
+                "closed the connection", "did not answer",
+                "dns lookup", "connection refused", "tls",
+                "developer services:"))
+        return isinstance(exc, http_mod.HttpError)
+
+    def _profile_download_error(self, ctx: Context, identifier: str,
+                                exc: Exception) -> StepError:
+        """描述文件下载失败的用户文案：网络断开就说查 Wi-Fi，
+        不提示处理证书/App ID 名额；有缓存但不能用时说明
+        缓存的真实有效期，不冒充续期。"""
+        if self._is_network_portal_error(exc):
+            message = ("获取描述文件失败：网络连接被断开"
+                       "（%s），检查 Wi-Fi 后重试。"
+                       % _redact_text(str(exc)))
+            entry = self._profile_cache_entry(ctx, identifier)
+            expires = 0
+            if entry:
+                try:
+                    expires = int(entry.get("expires") or 0)
+                except (TypeError, ValueError):
+                    expires = 0
+            if expires:
+                when = time.strftime(
+                    "%Y-%m-%d", time.localtime(expires))
+                if expires <= time.time():
+                    message += ("缓存的描述文件已于 %s 过期，"
+                                "不能用。" % when)
+                elif ctx.mode == "refresh" and expires \
+                        <= self._previous_expires(ctx):
+                    message += ("缓存的描述文件有效期至 %s，"
+                                "不比当前新，不能冒充续期。" % when)
+            return StepError("portal", message)
+        return StepError(
+            "portal",
+            f"获取描述文件失败：{_redact_text(str(exc))}")
+
+    def _fetch_profile(self, ctx: Context, portal: Any, team_id: str,
+                       app_ref: Any,
+                       identifier: str) -> tuple[bytes, ProfileInfo]:
+        """取描述文件统一入口：下载成功校验后存缓存；下载被
+        网络断开时用可用缓存兜底并明确提示。validate 失败
+        （证书/设备对不上）原样上抛 PackageError，调用方按
+        既有逻辑补状态重取，不拿缓存盖过去。"""
+        from .seal_package import validate_profile
+
+        try:
+            profile = portal.profile(team_id, app_ref)
+        except Exception as exc:
+            if self._is_network_portal_error(exc):
+                cached = self._cached_profile(ctx, identifier, team_id)
+                if cached is not None:
+                    raw, info = cached
+                    ctx.profile_from_cache = True
+                    ctx.event(
+                        "portal", "info",
+                        "描述文件下载被网络断开，已用缓存的描述"
+                        "文件继续签名，有效期至 "
+                        + time.strftime(
+                            "%Y-%m-%d", time.localtime(info.expires)))
+                    return raw, info
+            raise self._profile_download_error(
+                ctx, identifier, exc) from exc
+        info = validate_profile(
+            profile,
+            team_id=team_id,
+            app_id_identifier=identifier,
+            cert_der=ctx.cert.der,
+            cert_serial=ctx.cert.serial,
+            udid=ctx.udid,
+        )
+        ctx.profile_from_cache = False
+        self._save_profile_cache(ctx, identifier, team_id, profile, info)
+        return profile, info
+
     def portal(self, ctx: Context) -> None:
         from .vendor.baristore.apple import portal as portal_mod
         from .vendor.baristore.device import services
@@ -2624,26 +2813,15 @@ class VendorCore:
             ctx.event("portal", "progress", f"获取描述文件：{identifier}")
 
             def fetch_profile() -> tuple[bytes, ProfileInfo]:
+                # 下载成功存缓存；被网络断开用缓存兜底（见
+                # _fetch_profile）。validate 失败仍走下面的
+                # 换证/补设备重取逻辑。
                 try:
-                    profile = portal.profile(team_id, app_id)
-                except Exception as exc:
-                    raise StepError(
-                        "portal",
-                        f"获取描述文件失败：{_redact_text(str(exc))}",
-                    ) from exc
-                try:
-                    info = validate_profile(
-                        profile,
-                        team_id=team_id,
-                        app_id_identifier=identifier,
-                        cert_der=ctx.cert.der,
-                        cert_serial=ctx.cert.serial,
-                        udid=ctx.udid,
-                    )
+                    return self._fetch_profile(
+                        ctx, portal, team_id, app_id, identifier)
                 except PackageError as exc:
                     raise StepError(
                         "portal", str(exc), retryable=False) from exc
-                return profile, info
 
             try:
                 profile, info = fetch_profile()
@@ -3194,7 +3372,6 @@ class VendorCore:
         from types import SimpleNamespace
 
         from .vendor.baristore.device import services
-        from .seal_package import validate_profile
 
         # 登记表（app_record）优先，Seal 本体再回退保险库
         # 安装记录：上传 Seal 的登记在 app_record，官方 Seal
@@ -3249,15 +3426,10 @@ class VendorCore:
             name=ctx.app_name or ctx.main_id)
 
         def fetch_fast_profile():
-            raw = portal.profile(ctx.team.id, app_ref)
-            return raw, validate_profile(
-                raw,
-                team_id=ctx.team.id,
-                app_id_identifier=ctx.main_id,
-                cert_der=ctx.cert.der,
-                cert_serial=ctx.cert.serial,
-                udid=ctx.udid,
-            )
+            # 与完整路径同一入口：下载成功存缓存，被网络断开
+            # 用比上次记录新的缓存兜底（不新就不冒充续期）。
+            return self._fetch_profile(
+                ctx, portal, ctx.team.id, app_ref, ctx.main_id)
 
         try:
             profile, info = fetch_fast_profile()
@@ -3268,6 +3440,10 @@ class VendorCore:
                 profile, info = fetch_fast_profile()
             self._report_degraded_capabilities(ctx, info)
         except CancelledError:
+            raise
+        except StepError:
+            # 下载被网络断开且无可用缓存：完整路径也会撞同一
+            # 次下载，直接报网络错误，不退回去重复等重试。
             raise
         except Exception as exc:
             _log("portal: fast refresh profile failed: %s"

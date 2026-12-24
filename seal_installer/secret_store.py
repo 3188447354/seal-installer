@@ -30,6 +30,10 @@ ANISETTE_ROUTE = "anisette-route"
 # Apple URL bag 缓存 {urls, saved_at}：端点本身不是秘密，但和
 # 会话同住保险库，省得再开一条明文状态文件路径。
 APPLE_URL_BAG = "apple-url-bag"
+# 描述文件缓存 {key: {email,bundle_id,team_id,cert_serial,
+# profile(b64),expires,saved_at}}：大响应被网络掐断时兜底，
+# 不是秘密但含设备 UDID，与会话同住保险库不落明文。
+PROVISIONING_PROFILES = "provisioning-profiles"
 SIGNING_KEY = "signing-key"
 INSTALLER_RECORD = "installer-record"
 PENDING_BOOTSTRAP = "pending-bootstrap"

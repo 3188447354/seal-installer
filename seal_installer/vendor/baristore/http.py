@@ -144,13 +144,20 @@ class Response:
         except (TypeError, ValueError):
             return None
 
-    def chunk(self, size=1 << 20):
+    def chunk(self, size=8192):
         """The next piece of the body as the server meant it (b"" at its
         end). Decompression output is capped per piece so a compressed
-        bomb cannot expand without bound in one call."""
+        bomb cannot expand without bound in one call.
+
+        Small reads on purpose: on the phone a large answer (URL bag,
+        provisioning profile) kept dying after exactly 16010 bytes --
+        about one TLS record (16 KiB max) -- when read1 was asked for
+        a megabyte at once. Draining in 8 KiB pieces, with the small
+        receive window set at connect time, paces the sender instead
+        of letting it blast a whole record into a path that resets."""
         while not self._done:
             if self._inflate is not None and self._inflate_tail:
-                data = self._inflate.decompress(self._inflate_tail, 1 << 22)
+                data = self._inflate.decompress(self._inflate_tail, 1 << 18)
                 self._inflate_tail = self._inflate.unconsumed_tail
                 if data:
                     return data
@@ -172,7 +179,7 @@ class Response:
                 self.close(not self.raw.will_close)
                 return tail
             if self._inflate is not None:
-                data = self._inflate.decompress(data, 1 << 22)
+                data = self._inflate.decompress(data, 1 << 18)
                 self._inflate_tail = self._inflate.unconsumed_tail
                 if not data:
                     continue
@@ -263,6 +270,27 @@ class Client:
             c.set_tunnel(host, port)
         else:
             c = http.client.HTTPConnection(host, port, timeout=timeout)
+        # Connect now (not lazily at putrequest) so the receive
+        # window can be shrunk before the request goes out: large
+        # Apple answers kept resetting after one TLS record
+        # (16010 bytes) on the phone's network path. A 16 KiB
+        # window paces the sender record by record; these answers
+        # are tens of KB, so the throughput cost is nil. Best
+        # effort only -- a platform refusing the option must not
+        # break the request. (Pre-assigning a raw socket does not
+        # work: HTTPConnection.connect replaces it.)
+        try:
+            c.connect()
+        except Exception:
+            try:
+                c.close()
+            except Exception:
+                pass
+            raise
+        try:
+            c.sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 16384)
+        except (OSError, AttributeError):
+            pass
         return c
 
     def _take(self, key, timeout):
@@ -303,7 +331,13 @@ class Client:
         if self.user_agent and "User-Agent" not in headers:
             headers["User-Agent"] = self.user_agent
         if "Accept-Encoding" not in headers:
-            headers["Accept-Encoding"] = "gzip, deflate"
+            # gzip alone: Apple answered "gzip, deflate" with a
+            # 30 KB identity body that the phone's network kept
+            # cutting after one TLS record; a gzipped body is a
+            # fraction of that on the wire. Callers that want the
+            # other road set the header themselves (portal profile
+            # downloads alternate the two across retries).
+            headers["Accept-Encoding"] = "gzip"
         timeout = self.timeout if timeout is None else timeout
         if isinstance(body, str):
             body = body.encode()
@@ -336,7 +370,20 @@ class Client:
 
     def _send(self, key, method, target, headers, body, timeout, url):
         for attempt in range(2):
-            conn, kept = self._take(key, timeout)
+            try:
+                # _take connects eagerly now; a reset/EOF during
+                # connect gets the same one fresh retry as a reset
+                # during the request itself.
+                conn, kept = self._take(key, timeout)
+            except (http.client.RemoteDisconnected, BrokenPipeError,
+                    ConnectionResetError, ssl.SSLEOFError) as e:
+                if attempt == 0:
+                    continue
+                raise HttpError(cause(e)) from e
+            except Exception as e:
+                raise HttpError(
+                    cause(e),
+                    isinstance(e, (socket.timeout, TimeoutError))) from e
             try:
                 conn.putrequest(method, target, skip_accept_encoding=True)
                 for k, v in headers.pairs:

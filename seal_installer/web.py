@@ -87,15 +87,22 @@ _STEP_FIXES = {
 
 def _fix_for(step: str, message: str) -> str:
     """失败提示按原因分：网络截断/无响应只说查网络，绝不甩锅
-    账号密码；只有 Apple 明说密码不对才提示确认密码。"""
+    账号密码；只有 Apple 明说密码不对才提示确认密码。
+    portal 步同理：描述文件下载被 connection reset 是网络
+    被断开，不提示处理证书/App ID 名额。"""
+    text = str(message or "")
     if step == "login":
-        text = str(message or "")
         if "密码不对" in text or "邮箱或密码" in text:
             return "确认账号密码后重试，不要反复试密码。"
         if any(mark in text for mark in (
                 "截断", "URL bag", "网络", "无响应", "Wi-Fi",
                 "truncated", "broke off", "no element found")):
             return "检查 Wi-Fi 后重试。"
+    if step == "portal" and any(mark in text for mark in (
+            "网络连接被断开", "connection reset", "broke off",
+            "truncated", "截断", "无响应", "Wi-Fi",
+            "closed the connection", "did not answer")):
+        return "网络被断开，检查 Wi-Fi 后重试。"
     return _STEP_FIXES.get(step, "按提示处理后重试。")
 
 
