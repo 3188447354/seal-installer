@@ -614,6 +614,33 @@
     padding:10px 18px; font-size:14px; max-width:88vw; text-align:center;
     animation:fade-up .3s var(--ease) both;
   }
+  /* 有新版横幅：悬浮在 tab 栏上方，不挤页面、不弹窗打扰；
+     点按立即更新，下载/安装进度就显示在横幅上。 */
+  .update-banner {
+    position:fixed; left:16px; right:16px;
+    bottom:calc(96px + env(safe-area-inset-bottom)); z-index:15;
+    display:flex; align-items:center; justify-content:center; gap:8px;
+    background:var(--accent); color:#fff; border:none; cursor:pointer;
+    border-radius:99px; padding:13px 18px; font-size:15px;
+    font-weight:600; box-shadow:var(--shadow);
+    animation:fade-up .3s var(--ease) both;
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+  }
+  .update-banner:active { transform:scale(.98); }
+  .update-banner .dot {
+    width:9px; height:9px; border-radius:50%; background:#fff;
+    flex:none; animation:update-pulse 1.6s ease-in-out infinite;
+  }
+  @keyframes update-pulse { 0%,100% { opacity:1; } 50% { opacity:.35; } }
+  /* 我的页版本行有新版：红点+蓝色高亮，一眼看到 */
+  #me-version-row.has-update .version-val {
+    color:var(--accent); font-weight:600;
+  }
+  #me-version-row.has-update .version-val::before {
+    content:""; display:inline-block; width:8px; height:8px;
+    border-radius:50%; background:var(--bad); margin-right:6px;
+    vertical-align:1px;
+  }
   /* 签名证书页（截图复刻）：单页签 + 两卡 */
   .cert-tabs { display:flex; margin-top:10px; }
   .cert-tabs > div { flex:1; text-align:center; font-size:19px;
@@ -2012,6 +2039,8 @@
     </div>
     <label class="plus" id="upload-button" title="上传 IPA" aria-label="上传 IPA"><svg class="plus-icon" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><input type="file" id="upload-input" accept=".ipa,application/octet-stream,application/zip" class="file-input"></label>
   </div>
+
+  <button class="update-banner hidden" id="update-banner" type="button"><span class="dot"></span><span id="update-banner-text"></span></button>
 
   <!-- 应用页 -->
   <section id="view-apps">
@@ -4961,31 +4990,58 @@ function renderReconcile(state) {
   note.classList.toggle("reserve-hidden", !show);
   if (show) setText(note, rec.message || "已安装版本未核对");
 }
+/* 更新提示文案：横幅与我的页版本行共用一份真实状态。
+   返回 null 表示无新版（横幅隐藏、版本行只显示当前版）。 */
+function updatePromptText(state) {
+  const cur = state.installer_version || "";
+  const upd = state.installer_update || {};
+  const ver = upd.version && upd.version !== cur ? upd.version : "";
+  if (upd.status === "restart_needed") {
+    return "已装好 " + (upd.version || cur) + "，点按重启生效";
+  }
+  if (upd.status === "failed") {
+    /* 失败必须带具体原因一句话，点按立即重试 */
+    const why = upd.reason || "未知原因";
+    return ver
+      ? "有新版 " + ver + "，" + why + "，点按重试"
+      : "更新失败：" + why + "，点按重试";
+  }
+  if (!ver) return null;
+  if (upd.status === "available") {
+    return "有新版 " + ver + "，点按立即更新";
+  }
+  if (upd.status === "downloading") {
+    return "有新版 " + ver + "，下载中…";
+  }
+  if (upd.status === "waiting") {
+    return (upd.reason === "busy" || state.phase === "running")
+      ? "有新版 " + ver + "，忙完自动更新"
+      : "有新版 " + ver + "，点按立即更新";
+  }
+  if (upd.status === "applying") {
+    return "有新版 " + ver + "，安装中…";
+  }
+  return null;
+}
+function renderUpdateBanner(state) {
+  /* 有新版就提示：横幅常驻到更新完，不每次轮询弹窗打扰 */
+  const text = updatePromptText(state);
+  const banner = $("update-banner");
+  banner.classList.toggle("hidden", !text);
+  if (text) setText($("update-banner-text"), text);
+}
 function renderMe(state) {
   const account = accountOf(state);
   setText($("me-paired"), account.paired ? "已配对" : "未配对");
-  /* 版本行：无新版只显示当前版本；有新版显示自动更新真实状态 */
+  /* 版本行：无新版只显示当前版本；有新版红点高亮+同一文案 */
   const cur = state.installer_version || "";
   const upd = state.installer_update || {};
+  const prompt = updatePromptText(state);
   let versionText = cur ? "v" + cur : "—";
-  if (upd.status === "checking") {
-    versionText = "正在检查更新…";
-  } else if (upd.status === "restart_needed") {
-    versionText = "已装好 " + (upd.version || cur) + "，点按重启生效";
-  } else if (upd.status === "failed") {
-    /* 失败必须带具体原因一句话，点按立即重试 */
-    const why = upd.reason || "未知原因";
-    versionText = upd.version && upd.version !== cur
-      ? "有新版 " + upd.version + "，" + why + "，点按重试"
-      : "更新失败：" + why + "，点按重试";
-  } else if (upd.version && upd.version !== cur) {
-    if (upd.status === "waiting") {
-      versionText = "有新版 " + upd.version + "，等待空闲";
-    } else if (upd.status === "applying") {
-      versionText = "有新版 " + upd.version + "，自动更新中";
-    }
-  }
+  if (prompt) versionText = prompt;
+  else if (upd.status === "checking") versionText = "正在检查更新…";
   setText($("me-installer-version"), versionText);
+  $("me-version-row").classList.toggle("has-update", !!prompt);
   const sw = $("remember-switch");
   const on = state.remember_passphrase === true;
   if (sw.classList.contains("on") !== on) {
@@ -5835,6 +5891,7 @@ function render(state) {
   safeRender("提问", () => renderQuestion(state.question));
   safeRender("对账状态", () => renderReconcile(state));
   safeRender("我的", () => renderMe(state));
+  safeRender("更新横幅", () => renderUpdateBanner(state));
   safeRender("设备", () => renderDevice(state));
   safeRender("账号", () => renderAccount(state));
   safeRender("App 签名", () => renderCert(state));
@@ -6695,16 +6752,34 @@ $("remember-switch").addEventListener("click", async () => {
   poll();
 });
 
-/* 版本行点按：失败立即重试更新；新版已装好没重启成时点按重启。
-   正常状态点按就是手动查一次新版。 */
-$("me-version-row").addEventListener("click", async () => {
+/* 横幅/版本行点按立即更新：下载（重试+镜像）→校验→换入→
+   重启，进度看横幅；签名/上传进行中不打断，提示忙完自动
+   更新；失败带原因可再点；正常状态点按手动查一次新版。 */
+async function tapUpdate() {
   const upd = (lastState && lastState.installer_update) || {};
-  if (upd.status === "checking" || upd.status === "applying") return;
-  toast(upd.status === "restart_needed"
-    ? "正在重启安装器…" : "正在检查更新…");
-  await action({action: "retry_update"});
+  if (upd.status === "checking" || upd.status === "downloading" ||
+      upd.status === "applying") {
+    toast("正在更新…");
+    return;
+  }
+  if (upd.status === "restart_needed") {
+    toast("正在重启安装器…");
+  } else if (lastState && lastState.phase === "running" &&
+             upd.version) {
+    toast("正在签名或上传，忙完自动更新");
+  } else if (upd.version || upd.status === "failed") {
+    toast("正在更新…");
+  } else {
+    toast("正在检查更新…");
+  }
+  const result = await action({action: "retry_update"});
+  if (result && result.data && result.data.message) {
+    toast(result.data.message);
+  }
   poll(true);
-});
+}
+$("me-version-row").addEventListener("click", tapUpdate);
+$("update-banner").addEventListener("click", tapUpdate);
 
 $("quit-button").addEventListener("click", () => {
   showAlert({

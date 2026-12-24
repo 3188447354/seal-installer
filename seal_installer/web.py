@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import inspect
 import json
 import os
 import re
@@ -386,7 +387,8 @@ class GuideBridge:
             except Exception:
                 state = {}
         status = state.get("status")
-        if status not in ("waiting", "applying", "failed",
+        if status not in ("available", "downloading", "waiting",
+                          "applying", "failed",
                           "checking", "restart_needed"):
             return {"status": "idle", "version": "", "reason": ""}
         version = str(state.get("version") or "")
@@ -869,6 +871,16 @@ class GuideServer:
         with self._update_state_lock:
             return dict(self._update_state)
 
+    def _update_progress(self, status: str, version: str) -> None:
+        """暂存器进度回调：查到新版/开始下载立刻上页面提示，
+        不等下载校验完。正在安装/已装好等重启时不被覆盖。"""
+        if status not in ("available", "downloading"):
+            return
+        if self._update_state_snapshot().get("status") in (
+                "applying", "restart_needed"):
+            return
+        self._set_update_state(status, str(version or ""))
+
     def _idle_for_update(self) -> bool:
         """空闲才换入重启：签名/续签/配对/登录进行中、上传等
         POST 处理中都不打断，等空闲再更新。"""
@@ -925,7 +937,21 @@ class GuideServer:
                 self._update_last_check = time.monotonic()
                 try:
                     if self.update_stager is not None:
-                        result = self.update_stager()
+                        # 查到新版立刻提示：暂存器支持进度回调就
+                        # 传，available/downloading 实时上页面；
+                        # 已知新版/失败状态不被 checking 冲掉。
+                        if self._update_state_snapshot().get(
+                                "status") in ("idle", "checking"):
+                            self._set_update_state("checking")
+                        try:
+                            takes_progress = bool(
+                                inspect.signature(
+                                    self.update_stager).parameters)
+                        except (TypeError, ValueError):
+                            takes_progress = False
+                        result = self.update_stager(
+                            self._update_progress) \
+                            if takes_progress else self.update_stager()
                         status = getattr(result, "status", "")
                         _log_line(
                             "auto-update: check -> "
@@ -992,13 +1018,17 @@ class GuideServer:
                         return
                     continue
             if not self._idle_for_update():
-                self._set_update_state("waiting", staged.version)
-                if self._shutdown.wait(self._update_busy_wait):
+                # reason=busy：页面显示「忙完自动更新」；
+                # 等待可被点按唤醒，忙完立刻复查换入，
+                # 不必等满 busy 周期。签名/上传绝不打断。
+                self._set_update_state("waiting", staged.version, "busy")
+                if self._wait_for_update(self._update_busy_wait):
                     return
                 continue
             with self._update_gate:
                 if not self._idle_for_update():
-                    self._set_update_state("waiting", staged.version)
+                    self._set_update_state(
+                        "waiting", staged.version, "busy")
                     continue
                 self._restarting = True
                 self._set_update_state("applying", staged.version)
@@ -1500,14 +1530,36 @@ class GuideServer:
                     "error": "自动重启不了：点下方「退出安装器」，"
                              "在 a-Shell 输 seal 打开就是新版"}
             if self._restarting:
-                return 200, {"ok": True}  # 正在换入，别打断
-            self._set_update_state("checking")
+                return 200, {"ok": True,
+                             "message": "正在安装新版…"}  # 别打断
+            state = self._update_state_snapshot()
+            status = state.get("status")
+            if status in ("checking", "downloading", "applying"):
+                # 已在查/下载/安装：点按不重复触发，状态在横幅上
+                return 200, {"ok": True, "message": "正在更新…"}
+            busy = not self._idle_for_update()
+            if status == "waiting" and not busy:
+                # 新版已下载校验好且空闲：点按立即唤醒换入，
+                # 不等 busy 周期。
+                self._update_wake.set()
+                _log_line("auto-update: manual apply requested")
+                return 200, {"ok": True, "message": "正在安装新版…"}
+            if status not in ("available", "waiting", "failed"):
+                self._set_update_state("checking")
             if not self.request_update_check(manual=True):
-                self._set_update_state("idle")
+                if status not in ("available", "waiting", "failed"):
+                    self._set_update_state("idle")
                 return 409, {"ok": False,
                              "error": "自动更新未启用，输 seal 更新"}
             _log_line("auto-update: manual retry requested")
-            return 200, {"ok": True}
+            if busy and (status in ("available", "waiting", "failed")
+                         or state.get("version")):
+                # 已知有新版：下载暂存不打断签名/上传，
+                # 换入等忙完自动走。
+                return 200, {
+                    "ok": True,
+                    "message": "正在签名或上传，忙完自动更新"}
+            return 200, {"ok": True, "message": "正在更新…"}
         if action == "save_seal_certificate":
             if self.app_service is None:
                 return 400, {"ok": False, "error": "账号列表未就绪"}
@@ -3341,15 +3393,17 @@ def install_page(
 
     state_dir = getattr(config, "state_dir", None)
 
-    def update_stager() -> Any:
+    def update_stager(progress: Any = None) -> Any:
         # 只下载校验暂存；空闲时 GuideServer 才换入并重启，
-        # 签名/续签进行中不打断。
+        # 签名/续签进行中不打断。progress 把「查到新版/
+        # 下载中」实时报给页面横幅提示。
         from .selfupdate import stage_update
 
         return stage_update(
             tuple(getattr(config, "manifest_urls", ()) or ()),
             getattr(config, "release_public_key", None),
             int(getattr(config, "min_manifest_sequence", 0) or 0),
+            on_progress=progress,
         )
 
     def update_applier(staged: Any) -> Any:

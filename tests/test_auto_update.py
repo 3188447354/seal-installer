@@ -202,7 +202,8 @@ class VersionRowTest(unittest.TestCase):
         snap = self._wait_update(server, "waiting")
         self.assertTrue(snap.get("installer_version"))
         self.assertEqual(snap["installer_update"],
-                         {"status": "waiting", "version": "9.9.9", "reason": ""})
+                         {"status": "waiting", "version": "9.9.9",
+                          "reason": "busy"})
         self.assertFalse(applied.is_set())
 
     def test_apply_failure_snapshot_reports_failed(self):
@@ -230,8 +231,12 @@ class VersionRowTest(unittest.TestCase):
         self.assertIn('id="me-installer-version"', page)
         self.assertIn("安装器版本", page)
         self.assertIn("有新版 ", page)
-        self.assertIn("等待空闲", page)
-        self.assertIn("自动更新中", page)
+        self.assertIn("点按立即更新", page)
+        self.assertIn("下载中", page)
+        self.assertIn("安装中", page)
+        self.assertIn("忙完自动更新", page)
+        self.assertIn('id="update-banner"', page)
+        self.assertIn("has-update", page)
         self.assertIn("state.installer_update", page)
         # 失败带原因、点按重试、已装好点按重启
         self.assertIn('id="me-version-row"', page)
@@ -575,6 +580,88 @@ class ManualRetryTest(unittest.TestCase):
             self.assertGreater(len(restarts), before)  # 点按再试 exec
             self.assertEqual(status, 500)
             self.assertIn("输 seal", data["error"])
+
+
+class UpdatePromptTest(unittest.TestCase):
+    """有新版就提示、点按立马更新：进度状态/忙时/已暂存点按。"""
+
+    def setUp(self):
+        self.servers = []
+
+    def tearDown(self):
+        for server in self.servers:
+            server.stop()
+
+    def test_stage_progress_reports_available_then_downloading(self):
+        helper = StageApplyTest()
+        helper.setUp()
+        try:
+            seen = []
+            tarball = _tarball()
+            manifest = _manifest(helper.key, "9.9.9", tarball)
+            result = stage_update(
+                ("https://example.com/manifest.json",), helper.public, 1,
+                app_dir=helper.app,
+                bin_path=helper.root / "bin" / "seal",
+                current_version="0.1.78",
+                fetcher=lambda url, limit, timeout:
+                    manifest if "manifest.json" in url else tarball,
+                on_progress=lambda status, version:
+                    seen.append((status, version)))
+            self.assertEqual(result.status, "staged")
+            self.assertEqual(seen, [("available", "9.9.9"),
+                                    ("downloading", "9.9.9")])
+        finally:
+            helper.tearDown()
+
+    def test_snapshot_passes_available_and_downloading(self):
+        server = GuideServer(lambda mode, cb, cancelled: {}, "install",
+                             log_provider=lambda: [])
+        self.servers.append(server)
+        for status in ("available", "downloading"):
+            server._update_progress(status, "9.9.9")
+            snap = server.bridge.snapshot()
+            self.assertEqual(snap["installer_update"], {
+                "status": status, "version": "9.9.9", "reason": ""})
+
+    def test_tap_while_busy_queues_auto_update(self):
+        helper = AutoUpdateLoopTest()
+        helper.servers = self.servers
+        server, applied, _restarted = helper._server(phase="running")
+        snap = VersionRowTest()._wait_update(server, "waiting")
+        self.assertEqual(snap["installer_update"]["reason"], "busy")
+        status, data = server.handle_action({"action": "retry_update"})
+        self.assertEqual(status, 200)
+        self.assertIn("忙完自动更新", data["message"])
+        self.assertFalse(applied.is_set())  # 签名进行中不打断
+        server.bridge._phase = "done"
+        self.assertTrue(applied.wait(5))  # 忙完自动换入
+
+    def test_tap_staged_idle_applies_immediately(self):
+        applied = threading.Event()
+        staged = SimpleNamespace(version="9.9.9")
+
+        def applier(item):
+            applied.set()
+            return UpdateResult("updated", "9.9.9")
+
+        server = GuideServer(
+            lambda mode, cb, cancelled: {}, "install",
+            log_provider=lambda: [],
+            update_stager=lambda: UpdateResult(
+                "staged", "9.9.9", staged=staged),
+            update_applier=applier,
+            restart_handler=lambda guide: False,
+            update_initial_delay=0.01, update_interval=30,
+            update_busy_wait=30)  # 不点按要等 30 秒复查
+        server.bridge._phase = "running"
+        server.start()
+        self.servers.append(server)
+        VersionRowTest()._wait_update(server, "waiting")
+        server.bridge._phase = "done"
+        status, data = server.handle_action({"action": "retry_update"})
+        self.assertEqual(status, 200)
+        self.assertTrue(applied.wait(5))  # 点按唤醒，立即换入
 
 
 if __name__ == "__main__":

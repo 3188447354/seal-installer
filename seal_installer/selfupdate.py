@@ -254,13 +254,22 @@ def stage_update(manifest_urls, public_key: bytes | None,
                  app_dir: Path | None = None,
                  bin_path: Path | None = None,
                  current_version: str | None = None,
-                 fetcher=None) -> UpdateResult:
+                 fetcher=None, on_progress=None) -> UpdateResult:
     """查新版并下载校验暂存，不换入运行中的程序文件。
 
     页面服务后台自动更新用：签名/续签进行中只暂存，等空闲再
     apply_staged 换入并重启进程。任何失败都返回状态不抛错，
-    旧版原样保留。
+    旧版原样保留。on_progress(status, version) 在查到新版
+    （available）与开始下载（downloading）时回调，页面据此
+    立刻提示「有新版，点按立即更新」，不用等下载完才知道。
     """
+
+    def progress(status: str, version: str) -> None:
+        if on_progress is not None:
+            try:
+                on_progress(status, version)
+            except Exception:
+                pass
     fetch = fetcher or _fetch
     if current_version is None:
         # exec 重启失败时磁盘已是新版、进程还是旧版：按磁盘版
@@ -288,6 +297,7 @@ def stage_update(manifest_urls, public_key: bytes | None,
     if not url or len(expected) != 64:
         return UpdateResult("failed", version, "清单缺少安装包信息。",
                             reason="清单缺少安装包信息")
+    progress("available", version)
     # 镜像兜底：清单同目录的 seal-installer.tar.gz（Pages 主机
     # 真机能通，github.com release 跳转常被掐）。镜像不存在时
     # 404 一次就过，不影响主地址重试；SHA 校验保证镜像可信。
@@ -304,6 +314,7 @@ def stage_update(manifest_urls, public_key: bytes | None,
             if mirror != url and mirror not in mirrors:
                 mirrors.append(mirror)
     staging = target.parent / ".update-staging"
+    progress("downloading", version)
     try:
         data = _download_tarball(fetch, url, mirrors, expected, size,
                                  max(timeout, 30.0))
