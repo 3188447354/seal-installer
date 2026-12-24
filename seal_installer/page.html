@@ -97,7 +97,8 @@
     max-width:52%; overflow:hidden; text-overflow:ellipsis;
   }
   .navbar .nav-right { margin-left:auto; }
-  .navbar .nav-right.text { font-size:17px; }
+  .navbar .nav-right.text { width:auto; height:44px; border-radius:99px;
+    padding:0 16px; font-size:17px; white-space:nowrap; }
   .navbar .nav-right:disabled { opacity:.38; }
   .hidden { display:none !important; }
   /* file input 不能 display:none：a-Shell WKWebView 里 label 点了
@@ -6266,8 +6267,8 @@ function setView(next) {
       setText($("nav-title"), verifyMode
         ? "双重认证"
         : (replacingAccount ? "重新验证" : "添加账号"));
-      right.innerHTML = REFRESH_ICON;
-      right.className = "nav-right";
+      right.textContent = "重置环境";
+      right.className = "nav-right text";
       right.setAttribute("aria-label", "重置登录环境");
       right.title = "重置登录环境";
       right.disabled = !!(lastState &&

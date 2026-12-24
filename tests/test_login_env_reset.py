@@ -146,6 +146,7 @@ class ResetLoginEnvironmentTest(unittest.TestCase):
         # 与「我的」行、失败弹窗/抽屉共用同一确认流程
         self.assertIn(
             'right.setAttribute("aria-label", "重置登录环境")', page)
+        self.assertIn('right.textContent = "重置环境"', page)
         self.assertGreaterEqual(page.count("confirmResetLoginEnv"), 5)
         # 登录失败弹窗带可直接点的重置按钮
         self.assertIn('{label: "重置登录环境", role: "default"', page)
