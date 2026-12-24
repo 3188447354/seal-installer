@@ -10,21 +10,21 @@ cause (DNS, refused, reset, TLS, time), not only "request failed"."""
 
 import base64
 import http.client
+import ipaddress
 import json as _json
 import os
 import pkgutil
-import re
 import select
 import socket
 import ssl
 import struct
-import subprocess
-import tempfile
 import threading
 import time
 import urllib.parse
 import urllib.request
 import zlib
+
+from . import state
 
 IDLE = 45.0          # an idle kept connection older than this is dropped
 
@@ -35,6 +35,23 @@ class HttpError(Exception):
         self.timeout = timeout
 
 
+class ProxyError(HttpError):
+    """What went wrong at the proxy: `said` for the page (its user can put it
+    right in Options › Proxy), the message for the log."""
+
+    def __init__(self, said, message, timeout=False):
+        super().__init__("proxy: " + message, timeout)
+        self.said = said
+        # Else a proxy that works may only not reach the one server asked for.
+        self.own = said in (PROXY_GONE, PROXY_USER)
+
+
+PROXY_GONE = "The proxy could not be reached. Check the server and the port."
+PROXY_KIND = "This is not a proxy of this kind."
+PROXY_USER = "The proxy refused the user name or password."
+PROXY_CLOSED = "The proxy answers, but the internet cannot be reached through it."
+
+
 def _tls_context():
     ctx = ssl.create_default_context()
     if not ctx.cert_store_stats().get("x509_ca"):
@@ -43,10 +60,11 @@ def _tls_context():
             ctx.load_verify_locations(certifi.where())
         except (ImportError, OSError):
             pass
+    # Upstream ships these roots as .cer (DER); the installer ships the
+    # same certificates as .pem (identical SHA-256 fingerprints).
     for name in ("AppleRootCA.pem", "AppleRootCAG3.pem"):
         ctx.load_verify_locations(
-            cadata=pkgutil.get_data(__package__, "certs/" + name).decode("ascii")
-        )
+            cadata=pkgutil.get_data(__package__, "certs/" + name).decode("ascii"))
     return ctx
 
 
@@ -117,10 +135,6 @@ class Headers:
     def copy(self):
         return Headers(self.pairs)
 
-    def remove(self, name):
-        low = name.lower()
-        self.pairs = [(k, v) for k, v in self.pairs if k.lower() != low]
-
 
 class Response:
     def __init__(self, raw, conn, url, release):
@@ -132,8 +146,7 @@ class Response:
         self._release = release
         encoding = (self.headers.get("Content-Encoding") or "").lower()
         self._inflate = zlib.decompressobj(47) if encoding in ("gzip", "x-gzip", "deflate") else None
-        self._inflate_tail = b""
-        self._done = False
+        self._inflating = self._done = False
 
     @property
     def ok(self):
@@ -147,67 +160,38 @@ class Response:
         except (TypeError, ValueError):
             return None
 
-    def chunk(self, size=8192):
+    def chunk(self, size=1 << 20):
         """The next piece of the body as the server meant it (b"" at its
-        end). Decompression output is capped per piece so a compressed
-        bomb cannot expand without bound in one call.
-
-        Small reads on purpose: on the phone a large answer (URL bag,
-        provisioning profile) kept dying after exactly 16010 bytes --
-        about one TLS record (16 KiB max) -- when read1 was asked for
-        a megabyte at once. Draining in 8 KiB pieces, with the small
-        receive window set at connect time, paces the sender instead
-        of letting it blast a whole record into a path that resets."""
+        end)."""
         while not self._done:
-            if self._inflate is not None and self._inflate_tail:
-                data = self._inflate.decompress(self._inflate_tail, 1 << 18)
-                self._inflate_tail = self._inflate.unconsumed_tail
-                if data:
-                    return data
-                continue
             try:
                 data = self.raw.read1(size) if hasattr(self.raw, "read1") else self.raw.read(size)
             except Exception as e:
                 self.close(False)
                 raise HttpError("the answer broke off: %s" % cause(e), isinstance(e, socket.timeout)) from e
             if not data:
-                self._done = True
-                if self._inflate is not None and not self._inflate.eof:
-                    # gzip/deflate 流没走到结尾就断了：flush 只会给出
-                    # 半截明文，当完整响应解析必然炸在 XML/JSON 中间。
+                # http.client's read1 ends quietly where the connection did, before what Content-Length promised.
+                if self.raw.length or self._inflating and not self._inflate.eof:
                     self.close(False)
-                    raise HttpError("the answer broke off: "
-                                    "compressed body truncated")
+                    raise HttpError("the answer broke off: the server closed the connection")
+                self._done = True
                 tail = self._inflate.flush() if self._inflate is not None else b""
                 self.close(not self.raw.will_close)
                 return tail
             if self._inflate is not None:
-                data = self._inflate.decompress(data, 1 << 18)
-                self._inflate_tail = self._inflate.unconsumed_tail
+                self._inflating = True
+                data = self._inflate.decompress(data)
                 if not data:
                     continue
             return data
         return b""
 
-    def read(self, limit=64 << 20):
+    def read(self):
         parts = []
-        total = 0
-        expected = self.content_length()
         while True:
             piece = self.chunk()
             if not piece:
-                if expected is not None and total != expected:
-                    # 连接提前断开时 read1 只回半截再回空，不核对
-                    # Content-Length 就会把截断包当完整响应交上去，
-                    # 上层在 XML 第 374 行之类的地方炸 parse 错误。
-                    raise HttpError(
-                        "the answer broke off: %d of %d bytes"
-                        % (total, expected))
                 return b"".join(parts)
-            total += len(piece)
-            if total > limit:
-                self.close(False)
-                raise HttpError("the answer is larger than %d bytes" % limit)
             parts.append(piece)
 
     def text(self):
@@ -221,7 +205,12 @@ class Response:
 
     def close(self, keep=False):
         if self._conn is not None:
-            self._release(self._conn, keep and self._done)
+            keep = keep and self._done
+            if not keep:
+                # An answer left unread holds the socket too (http.client hands it to an answer that ends the
+                # connection): closed with it at once, not by the garbage collector (M13).
+                self.raw.close()
+            self._release(self._conn, keep)
             self._conn = None
 
 
@@ -238,189 +227,202 @@ def _dropped(conn):
         return True
 
 
-def _proxy_for(scheme, host):
-    if urllib.request.proxy_bypass(host):
+def proxy_address(text):
+    """(kind, host, port, user, password) of a proxy: "host:port" or an
+    http:// address is an HTTP one, socks5:// (socks5h:// too) a SOCKS5 one;
+    with user:password@ or without (None). ValueError for anything else."""
+    p = urllib.parse.urlsplit(text if "://" in text else "http://" + text)
+    kind = {"http": "http", "socks5": "socks5", "socks5h": "socks5"}.get(p.scheme)
+    if not kind or not p.hostname or p.path not in ("", "/") or any(c.isspace() for c in text):
+        raise ValueError("not an HTTP or SOCKS5 proxy")
+    user, password = (None if p.username is None else urllib.parse.unquote(v or "") for v in (p.username, p.password))
+    if user is not None and max(len(user.encode()), len(password.encode())) > 255:
+        raise ValueError("too long for a proxy")
+    return kind, p.hostname, p.port or (80 if kind == "http" else 1080), user, password
+
+
+def proxy_shown(settings):
+    """The proxy in Options as the page shows it, without its password;
+    None when there is none."""
+    if not settings["proxy"]:
         return None
-    proxy = urllib.request.getproxies().get(scheme)
-    if not proxy:
-        return None
-    p = urllib.parse.urlsplit(proxy if "://" in proxy else "http://" + proxy)
-    return p.hostname, p.port or 80
+    kind, host, port, user, _ = proxy_address(settings["proxy"])
+    return {"on": settings["proxy_on"], "kind": kind, "user": user or "",
+            "server": "%s:%d" % ("[%s]" % host if ":" in host else host, port)}
 
 
-class _CurlRaw:
-    """curl 子进程结果适配成 Response 认的 raw 形状。"""
-
-    will_close = True
-
-    def __init__(self, status, header_pairs, body):
-        self.status = status
-        self._headers = header_pairs
-        self._body = body
-        self._pos = 0
-
-    def getheaders(self):
-        return list(self._headers)
-
-    def read1(self, size=8192):
-        piece = self._body[self._pos:self._pos + size]
-        self._pos += len(piece)
-        return piece
-
-    read = read1
+def proxy_for(scheme, host):
+    """The proxy to reach `host` through (proxy_address): the one in Options,
+    else the environment's; None for none, and for this device itself."""
+    try:
+        if host == "localhost" or ipaddress.ip_address(host).is_loopback:
+            return None
+    except ValueError:
+        pass        # a name
+    settings = state.settings()
+    proxy = settings["proxy"] if settings["proxy_on"] else ""
+    if not proxy and not urllib.request.proxy_bypass(host):
+        found = urllib.request.getproxies()
+        proxy = found.get(scheme) or found.get("all")
+    try:
+        return proxy_address(proxy) if proxy else None
+    except ValueError:
+        raise ProxyError(PROXY_KIND, "its address is not an HTTP or SOCKS5 proxy's") from None
 
 
-def _write_private(path, data):
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "wb") as f:
-        f.write(data)
+def public_address(host, port):
+    """The address of `host` on the internet, looked up once so that what was checked is what is connected to."""
+    found = [a[4][0] for a in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)]
+    if not found or not all(ipaddress.ip_address(a).is_global and not ipaddress.ip_address(a).is_multicast
+                            for a in found):
+        raise HttpError("%s is not on the internet" % host)
+    return found[0]
 
 
-def _curl_quote(value):
-    return '"' + str(value).replace("\\", "\\\\").replace('"', '\\"') + '"'
+def dial(host, port, timeout, proxy, at=None):
+    """A TCP connection to `host`, through `proxy` (proxy_for) if not None.
+    `at`: the address `host` was looked up to already, connected to instead
+    of the name. A proxy is given the name itself: a network that blocks a
+    server often answers for its name too."""
+    if proxy is None:
+        return socket.create_connection((at or host, port), timeout)
+    kind, *where, user, password = proxy
+    try:
+        sock = socket.create_connection(tuple(where), timeout)
+    except (OSError, UnicodeError) as e:
+        raise ProxyError(PROXY_GONE, cause(e), isinstance(e, TimeoutError)) from e
+    try:
+        (_http_tunnel if kind == "http" else _socks_tunnel)(sock, at or host, port, user, password)
+        return sock
+    except BaseException as e:
+        sock.close()
+        if isinstance(e, OSError):
+            late = isinstance(e, TimeoutError)
+            raise ProxyError("It did not answer in time." if late else PROXY_KIND, cause(e), late) from e
+        raise
 
 
-def _curl_request(method, url, headers, body, timeout):
-    """经系统 curl 发一次请求，返回 _CurlRaw；任何失败抛 HttpError。
+# What a proxy is tried with: where the sources are, and Apple.
+PROXY_TRIED = ("raw.githubusercontent.com", "gsa.apple.com")
 
-    真机证据：a-Shell 里 Python socket 拉 >16KB 响应必被掐
-    （URL bag 精确断在 16010 字节），系统 curl 拉几百 KB 没事
-    ——网络栈不同。大响应（描述文件、URL bag）优先走 curl。
 
-    请求头（含 token）与请求体只经 0600 临时文件传递，绝不进
-    argv（进程列表可见）也不进日志；临时目录用完即删。只收
-    https、不跟重定向（3xx 交回 Python 传输按原规则处理、
-    跨源剥敏感头）、不读环境代理（与凭据流量不走代理一致）。
-    gzip 不让 curl 解，留给 Response 按 Content-Encoding 解，
-    与 Python 路径行为一致。
-    """
-    u = urllib.parse.urlsplit(url)
-    if u.scheme != "https" or not u.hostname:
-        raise HttpError("curl transport: not an https address")
-    budget = max(5.0, min(float(timeout), 30.0))
-    with tempfile.TemporaryDirectory(prefix="seal-http-") as tmp:
-        config_path = os.path.join(tmp, "curl.conf")
-        head_path = os.path.join(tmp, "head")
-        body_out_path = os.path.join(tmp, "body.out")
-        lines = [
-            "url = %s" % _curl_quote(url),
-            "request = %s" % _curl_quote(method),
-            "output = %s" % _curl_quote(body_out_path),
-            "dump-header = %s" % _curl_quote(head_path),
-            "max-time = %s" % _curl_quote("%.1f" % budget),
-            "connect-timeout = %s" % _curl_quote(
-                "%.1f" % min(15.0, budget)),
-            "noproxy = %s" % _curl_quote("*"),
-            "proto = %s" % _curl_quote("=https"),
-            "silent",
-            "show-error",
-        ]
-        for name, value in headers.pairs:
-            if name.lower() in ("content-length", "host"):
-                continue    # curl 按请求体/地址自己算，重复会冲突
-            lines.append("header = %s" % _curl_quote(
-                "%s: %s" % (name, value)))
-        if body is not None or method in ("POST", "PUT", "PATCH"):
-            body_in_path = os.path.join(tmp, "body.in")
-            _write_private(body_in_path, body or b"")
-            lines.append("data-binary = %s" % _curl_quote(
-                "@" + body_in_path))
-        _write_private(config_path,
-                       ("\n".join(lines) + "\n").encode("utf-8"))
+def try_proxy(address, timeout=8.0):
+    """Whether each of PROXY_TRIED answers over TLS through the proxy
+    `address`, all asked at once; ProxyError when none does."""
+    proxy, got = proxy_address(address), {}
+
+    def ask(host):
         try:
-            proc = subprocess.run(
-                ["curl", "-K", config_path],
-                capture_output=True, timeout=budget + 5)
-        except (OSError, subprocess.SubprocessError) as e:
-            # curl 不存在/子进程不可用/超时：上层回退 Python 传输
-            raise HttpError("curl transport unavailable: %s"
-                            % type(e).__name__) from e
-        if proc.returncode != 0:
-            # stderr 可能带地址，只报退出码，不进日志原文
-            raise HttpError("curl transport failed (exit %d)"
-                            % proc.returncode)
+            with dial(host, 443, timeout, proxy) as raw, tls_context().wrap_socket(raw, server_hostname=host):
+                got[host] = True
+        except Exception as e:
+            got[host] = e if isinstance(e, ProxyError) else ProxyError(PROXY_CLOSED, "%s: %s" % (host, cause(e)))
+    threads = [threading.Thread(target=ask, args=(h,), daemon=True) for h in PROXY_TRIED]
+    for t in threads:
+        t.start()
+    end = time.monotonic() + 2 * timeout
+    for t in threads:
+        t.join(max(0, end - time.monotonic()))
+    late = ProxyError(PROXY_GONE, "it did not answer in time", True)
+    answers = [got.get(h, late) for h in PROXY_TRIED]
+    if True not in answers:
+        raise answers[0]
+    return [a is True for a in answers]
+
+
+def _read(sock, n, said=PROXY_KIND):
+    """`said`: what it means that the proxy ends the connection here."""
+    data = b""
+    while len(data) < n:
         try:
-            with open(head_path, "rb") as f:
-                head = f.read(256 * 1024)
-            if os.path.getsize(body_out_path) > (64 << 20):
-                raise HttpError("the answer is larger than %d bytes"
-                                % (64 << 20))
-            with open(body_out_path, "rb") as f:
-                data = f.read()
-        except OSError as e:
-            raise HttpError("curl transport: %s" % cause(e)) from e
-    # dump-header 可能含多段（100-continue 等），取最后一段
-    blocks = [b for b in re.split(rb"\r?\n\r?\n", head) if b.strip()]
-    if not blocks:
-        raise HttpError("curl transport: no answer head")
-    head_lines = blocks[-1].splitlines()
-    match = re.match(rb"HTTP/[\d.]+ (\d{3})", head_lines[0])
-    if not match:
-        raise HttpError("curl transport: bad answer head")
-    status = int(match.group(1))
-    if status in (301, 302, 303, 307, 308):
-        # 重定向交回 Python 路径（跨源剥头规则在那边）
-        raise HttpError("curl transport: redirect")
-    pairs = []
-    for line in head_lines[1:]:
-        if b":" in line:
-            name, value = line.split(b":", 1)
-            pairs.append((name.decode("latin-1").strip(),
-                          value.decode("latin-1").strip()))
-    return _CurlRaw(status, pairs, data)
+            more = sock.recv(n - len(data))
+        except ConnectionError as e:
+            raise ProxyError(said, cause(e)) from e
+        if not more:
+            raise ProxyError(said, "it closed the connection")
+        data += more
+    return data
+
+
+def _http_tunnel(sock, host, port, user, password):
+    where = "%s:%d" % ("[%s]" % host if ":" in host else host.encode("idna").decode(), port)
+    head = "CONNECT %s HTTP/1.1\r\nHost: %s\r\n" % (where, where)
+    if user is not None:
+        head += "Proxy-Authorization: Basic %s\r\n" % base64.b64encode(("%s:%s" % (user, password)).encode()).decode()
+    sock.sendall((head + "\r\n").encode())
+    reply = b""
+    while not reply.endswith(b"\r\n\r\n"):         # no byte more: the rest is the server's
+        reply += _read(sock, 1)
+        if len(reply) > 65536:
+            raise ProxyError(PROXY_KIND, "its answer is too long")
+    status = reply.split(b"\r\n", 1)[0].decode("latin-1")
+    code = status.split(" ")[1] if status.startswith("HTTP/") and " " in status else ""
+    if not (code.startswith("2") and len(code) == 3):
+        # A web server that is no proxy says 4xx too, but for these.
+        raise ProxyError(PROXY_USER if code == "407" else PROXY_CLOSED if code in ("403", "429") or code[:1] == "5" and
+                         code not in ("501", "505") else PROXY_KIND, "it refused: %s" % status[:200])
+
+
+SOCKS_ERRORS = {1: "it failed", 2: "not allowed", 3: "network unreachable", 4: "host unreachable",
+                5: "connection refused", 6: "it did not answer in time"}
+
+
+def _socks_tunnel(sock, host, port, user, password):
+    """RFC 1928, and RFC 1929 for a password."""
+    sock.sendall(b"\5\1\0" if user is None else b"\5\2\0\2")
+    version, method = _read(sock, 2)
+    if version != 5:
+        raise ProxyError(PROXY_KIND, "it is not a SOCKS5 proxy")
+    if method == 2 and user is not None:
+        u, p = user.encode(), password.encode()
+        sock.sendall(bytes([1, len(u)]) + u + bytes([len(p)]) + p)
+        if _read(sock, 2, PROXY_USER)[1]:
+            raise ProxyError(PROXY_USER, "it refused the user name or password")
+    elif method:
+        raise ProxyError(PROXY_USER, "it asks for a user name and password")
+    try:
+        ip = ipaddress.ip_address(host)
+        to = (b"\1" if ip.version == 4 else b"\4") + ip.packed
+    except ValueError:
+        name = host.encode("idna")
+        to = bytes([3, len(name)]) + name
+    sock.sendall(b"\5\1\0" + to + port.to_bytes(2, "big"))
+    _, code, _, kind = _read(sock, 4, PROXY_CLOSED)
+    if code:
+        raise ProxyError(PROXY_CLOSED, "it refused: %s" % SOCKS_ERRORS.get(code, "error %d" % code))
+    _read(sock, {1: 4, 4: 16}.get(kind) or _read(sock, 1, PROXY_CLOSED)[0], PROXY_CLOSED)
+    _read(sock, 2, PROXY_CLOSED)
+
+
+# What an address may hold as it is; anything else in it (a space, a letter outside ASCII) is escaped.
+_LEGAL = "!#$%&'()*+,/:;=?@[]~"
 
 
 class Client:
-    """`fresh`: a new connection for every request. Thread-safe."""
+    """`fresh`: a new connection for every request. `public`: only to addresses on the internet, never to one of the
+    Wi-Fi, this device or a VPN (what a module names, its redirects too). Thread-safe."""
 
-    def __init__(self, timeout=30.0, user_agent=None, fresh=False, allow_proxy=False):
+    def __init__(self, timeout=30.0, user_agent=None, fresh=False, public=False):
+        self.public = public
         self.timeout = timeout
         self.user_agent = user_agent
         self.fresh = fresh
-        # Credential traffic must not silently follow environment proxies.
-        self.allow_proxy = allow_proxy
         self._idle = {}
         self._lock = threading.Lock()
 
-    def _connect(self, scheme, host, port, timeout):
-        proxy = _proxy_for(scheme, host) if self.allow_proxy else None
-        if scheme == "https":
-            if proxy:
-                c = http.client.HTTPSConnection(proxy[0], proxy[1], timeout=timeout, context=tls_context())
-                c.set_tunnel(host, port)
-            else:
-                c = http.client.HTTPSConnection(host, port, timeout=timeout, context=tls_context())
-        elif proxy:
-            c = http.client.HTTPConnection(proxy[0], proxy[1], timeout=timeout)
-            c.set_tunnel(host, port)
-        else:
-            c = http.client.HTTPConnection(host, port, timeout=timeout)
-        # Connect now (not lazily at putrequest) so the receive
-        # window can be shrunk before the request goes out: large
-        # Apple answers kept resetting after one TLS record
-        # (16010 bytes) on the phone's network path. A 16 KiB
-        # window paces the sender record by record; these answers
-        # are tens of KB, so the throughput cost is nil. Best
-        # effort only -- a platform refusing the option must not
-        # break the request. (Pre-assigning a raw socket does not
-        # work: HTTPConnection.connect replaces it.)
-        try:
-            c.connect()
-        except Exception:
-            try:
-                c.close()
-            except Exception:
-                pass
-            raise
-        try:
-            c.sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 16384)
-        except (OSError, AttributeError):
-            pass
+    def _connect(self, scheme, host, port, proxy, timeout):
+        c = http.client.HTTPSConnection(host, port, timeout=timeout, context=tls_context()) if scheme == "https" else \
+            http.client.HTTPConnection(host, port, timeout=timeout)
+        c._create_connection = lambda where, timeout, source=None: dial(
+            host, port, timeout, proxy, public_address(host, port) if self.public else None)
         return c
 
     def _take(self, key, timeout):
         if not self.fresh:
             with self._lock:
+                for other in [k for k in self._idle if k[:3] == key[:3] and k != key]:
+                    for conn, _ in self._idle.pop(other):       # through a proxy no longer used
+                        conn.close()
                 pool = self._idle.get(key, [])
                 while pool:
                     conn, since = pool.pop()
@@ -430,7 +432,7 @@ class Client:
                             conn.sock.settimeout(timeout)
                         return conn, True
                     conn.close()
-        return self._connect(key[0], key[1], key[2], timeout), False
+        return self._connect(*key, timeout), False
 
     def _release_to(self, key):
         def release(conn, keep):
@@ -441,7 +443,7 @@ class Client:
                 conn.close()
         return release
 
-    def request(self, method, url, headers=None, body=None, json=None, timeout=None, redirects=10, via_curl=False):
+    def request(self, method, url, headers=None, body=None, json=None, timeout=None, redirects=10):
         """The answer's head; read its body with `read`, `json`, `chunk`.
         `headers`: Headers, a dict or pairs (the caller's are never changed).
         1.3.0 made a JSON request's Headers again from Headers, which it could
@@ -456,48 +458,41 @@ class Client:
         if self.user_agent and "User-Agent" not in headers:
             headers["User-Agent"] = self.user_agent
         if "Accept-Encoding" not in headers:
-            # gzip alone: Apple answered "gzip, deflate" with a
-            # 30 KB identity body that the phone's network kept
-            # cutting after one TLS record; a gzipped body is a
-            # fraction of that on the wire. Callers that want the
-            # other road set the header themselves (portal profile
-            # downloads alternate the two across retries).
-            headers["Accept-Encoding"] = "gzip"
+            headers["Accept-Encoding"] = "gzip, deflate"
         timeout = self.timeout if timeout is None else timeout
         if isinstance(body, str):
             body = body.encode()
-        if via_curl:
-            # 大响应优先系统 curl（Python socket 真机 >16KB 必断）；
-            # curl 不可用/失败/重定向一律回退下面的 Python 传输，
-            # 绝不比原来更差。只给只读大响应开（描述文件下载、
-            # URL bag），失败重发无副作用。
-            try:
-                raw = _curl_request(method, url, headers, body, timeout)
-                return Response(raw, None, url, lambda conn, keep: None)
-            except HttpError:
-                pass
         for _ in range(redirects + 1):
-            u = urllib.parse.urlsplit(url)
-            if u.scheme not in ("http", "https") or not u.hostname:
+            try:
+                u = urllib.parse.urlsplit(url)
+                port = u.port or (443 if u.scheme == "https" else 80)
+            except ValueError:
+                u = None
+            if u is None or u.scheme not in ("http", "https") or not u.hostname:
                 raise HttpError("not a web address: %s" % url[:80])
-            port = u.port or (443 if u.scheme == "https" else 80)
-            key = (u.scheme, u.hostname, port)
-            target = (u.path or "/") + ("?" + u.query if u.query else "")
+            # With its proxy: no connection made before it was changed is used after.
+            key = (u.scheme, u.hostname, port, proxy_for(u.scheme, u.hostname))
+            target = urllib.parse.quote((u.path or "/") + ("?" + u.query if u.query else ""), safe=_LEGAL)
             resp = self._send(key, method, target, headers, body, timeout, url)
             if resp.status in (301, 302, 303, 307, 308) and resp.headers.get("Location"):
-                location = urllib.parse.urljoin(url, resp.headers.get("Location"))
-                resp.read()
-                nxt = urllib.parse.urlsplit(location)
-                if u.scheme == "https" and nxt.scheme != "https":
-                    raise HttpError("refusing redirect from https to %s" % nxt.scheme)
-                if (nxt.scheme, nxt.hostname, nxt.port) != (u.scheme, u.hostname, u.port):
-                    # Cross-origin: strip every credential-bearing header.
-                    for name in [k for k, _ in headers.pairs
-                                 if k.lower() in ("authorization", "cookie")
-                                 or k.lower().startswith(("x-apple-", "x-mme-"))]:
-                        headers.remove(name)
+                # http.client reads a header's bytes as Latin-1.
+                to = urllib.parse.quote(resp.headers.get("Location").encode("latin-1", "replace"), safe=_LEGAL)
+                try:
+                    location = urllib.parse.urljoin(url, to)
+                    to = urllib.parse.urlsplit(location)
+                except ValueError:
+                    resp.close()
+                    raise HttpError("not a web address: %s" % to[:80]) from None
+                try:
+                    resp.read()
+                except HttpError:
+                    pass
                 if resp.status == 303 or (resp.status in (301, 302) and method == "POST"):
                     method, body = "GET", None
+                if (to.scheme.lower(), to.netloc.lower()) != (u.scheme.lower(), u.netloc.lower()):
+                    # Another site, or the same one without TLS, is not given what was meant for this one.
+                    headers.pairs = [(k, v) for k, v in headers.pairs
+                                     if k.lower() not in ("authorization", "cookie", "proxy-authorization")]
                 url = location
                 continue
             return resp
@@ -505,20 +500,7 @@ class Client:
 
     def _send(self, key, method, target, headers, body, timeout, url):
         for attempt in range(2):
-            try:
-                # _take connects eagerly now; a reset/EOF during
-                # connect gets the same one fresh retry as a reset
-                # during the request itself.
-                conn, kept = self._take(key, timeout)
-            except (http.client.RemoteDisconnected, BrokenPipeError,
-                    ConnectionResetError, ssl.SSLEOFError) as e:
-                if attempt == 0:
-                    continue
-                raise HttpError(cause(e)) from e
-            except Exception as e:
-                raise HttpError(
-                    cause(e),
-                    isinstance(e, (socket.timeout, TimeoutError))) from e
+            conn, kept = self._take(key, timeout)
             try:
                 conn.putrequest(method, target, skip_accept_encoding=True)
                 for k, v in headers.pairs:
@@ -527,12 +509,14 @@ class Client:
                     conn.putheader("Content-Length", str(len(body or b"")))
                 conn.endheaders(body)
                 raw = conn.getresponse()
-            except (http.client.RemoteDisconnected, BrokenPipeError,
-                    ConnectionResetError, ssl.SSLEOFError) as e:
+            except (http.client.RemoteDisconnected, BrokenPipeError, ConnectionResetError) as e:
                 conn.close()
-                if attempt == 0:
-                    continue        # TLS EOF/断连：新连接再试一次，别一次失败就报死
+                if kept and attempt == 0:
+                    continue        # a kept connection the server closed: once more on a new one
                 raise HttpError(cause(e)) from e
+            except HttpError:
+                conn.close()
+                raise
             except Exception as e:
                 conn.close()
                 raise HttpError(cause(e), isinstance(e, (socket.timeout, TimeoutError))) from e
@@ -639,21 +623,9 @@ def websocket(url, timeout=30.0):
     u = urllib.parse.urlsplit(url)
     secure = u.scheme == "wss"
     port = u.port or (443 if secure else 80)
+    raw = sock = None
     try:
-        proxy = _proxy_for("https" if secure else "http", u.hostname)
-        if proxy:
-            raw = socket.create_connection(proxy, timeout=timeout)
-            raw.sendall(("CONNECT %s:%d HTTP/1.1\r\nHost: %s:%d\r\n\r\n" % (u.hostname, port, u.hostname, port)).encode())
-            reply = b""
-            while b"\r\n\r\n" not in reply:
-                data = raw.recv(4096)
-                if not data:
-                    raise HttpError("the proxy closed the connection")
-                reply += data
-            if b" 200" not in reply.split(b"\r\n", 1)[0]:
-                raise HttpError("the proxy refused: %s" % reply.split(b"\r\n", 1)[0].decode("latin-1"))
-        else:
-            raw = socket.create_connection((u.hostname, port), timeout=timeout)
+        raw = dial(u.hostname, port, timeout, proxy_for("https" if secure else "http", u.hostname))
         sock = tls_context().wrap_socket(raw, server_hostname=u.hostname) if secure else raw
         key = base64.b64encode(os.urandom(16)).decode()
         target = (u.path or "/") + ("?" + u.query if u.query else "")
@@ -666,9 +638,12 @@ def websocket(url, timeout=30.0):
             if not data:
                 raise HttpError("the server closed the WebSocket before answering")
             head += data
-    except HttpError:
-        raise
     except Exception as e:
+        for s in (sock, raw):       # no socket is left open by a connection that failed
+            if s is not None:
+                s.close()
+        if isinstance(e, HttpError):
+            raise
         raise HttpError(cause(e), isinstance(e, (socket.timeout, TimeoutError))) from e
     end = head.index(b"\r\n\r\n") + 4
     status = head.split(b"\r\n", 1)[0]

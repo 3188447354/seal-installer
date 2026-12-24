@@ -120,7 +120,8 @@ def read_text(name, default=""):
 # done, the anisette server chosen in Options ("" = automatic), the
 # anisette servers the user added, and the sources whose news is off.
 DEFAULTS = {"theme": "system", "language": "", "oled": False,
-            "main_profile": True, "setup_done": False, "anisette": "", "anisette_servers": []}
+            "main_profile": True, "setup_done": False, "anisette": "", "anisette_servers": [],
+            "proxy": "", "proxy_on": False}
 
 _settings_lock = threading.Lock()
 

@@ -20,13 +20,7 @@ FREE_APP_IDS = 10           # nominal free-team cap; the live quota is listAppId
 # (issue 29: a refresh from a Shortcut failed where the App IDs came slowly).
 READS = {"listTeams", "listDevices", "listAllDevelopmentCerts", "listAppIds", "listApplicationGroups",
          "downloadTeamProvisioningProfile"}
-RETRY_WAITS = (1, 3, 6)
-# 描述文件下载的响应最大（plist 里 base64 包着整份 profile），
-# 真机网络反复在半路 reset：多试几次、退避拉长，每次都是
-# 新连接（gs.http 是 fresh client），且 gzip / identity 两路
-# 轮换——压缩路在途字节少，明文路避开压缩流被掐的形状。
-PROFILE_RETRY_WAITS = (2, 5, 10, 20)
-PROFILE_ENCODINGS = ("gzip", "identity")
+RETRY_WAITS = (2, 5)   # upstream BariStore, verbatim
 
 
 class PortalError(Exception):
@@ -42,10 +36,14 @@ class PortalError(Exception):
 SESSION_EXPIRED = 1100
 
 
+class HeadersUnavailable(PortalError):
+    """No request reached Apple. Other team queries need the same headers."""
+
+
 class SessionEnded(PortalError):
     """The developer services refused the session's token (1100, or HTTP
-    401): its account is marked `ended`, and a new token, else a new sign-in,
-    is what helps."""
+    401), or no anisette server takes its identity: its account is marked
+    `ended`, and a new token, else a new sign-in, is what helps."""
 
 
 class DevCert:
@@ -191,22 +189,22 @@ class CertSummary:
 
 
 class Portal:
-    def __init__(self, gs, account):
+    def __init__(self, gs, account, tv=False):
         self.gs, self.account = gs, account
+        self.tv = tv            # for an Apple TV: its devices and profiles are tvOS's
 
     def _headers(self):
         try:
             a = self.gs.portal_headers()
         except Exception as e:
-            raise PortalError(str(e)) from e
+            raise HeadersUnavailable(str(e)) from e
         h = self.gs.base_headers(False)
-        h["X-Xcode-Version"] = "26.0"   # Seal's portal-session version
         h.update(dict(a.pairs()))
         h["X-Apple-GS-Token"] = self.account.xcode_token
         h["X-Apple-I-Identity-Id"] = self.account.adsid
         return h
 
-    def call(self, endpoint, team=None, body=None, large=False):
+    def call(self, endpoint, team=None, body=None):
         platform = "" if endpoint == "listTeams" else "ios/"
         url = "https://developerservices2.apple.com/services/QH65B2/%s%s.action?clientId=XABBG36SBA" % (
             platform, endpoint)
@@ -215,36 +213,15 @@ class Portal:
                      "requestId": str(uuid.uuid4()).upper(), "userLocale": ["en_US"]})
         if team:
             body["teamId"] = team
-        if large:
-            waits = list(PROFILE_RETRY_WAITS)
-        elif endpoint in READS:
-            waits = list(RETRY_WAITS)
-        else:
-            waits = []
-        attempt = 0
+        # Not listDevices: it lists every kind (as AltServer and Sidelight ask).
+        if self.tv and endpoint in ("addDevice", "downloadTeamProvisioningProfile"):
+            body.update({"DTDK_Platform": "tvos", "subPlatform": "tvOS"})
+        waits = list(RETRY_WAITS) if endpoint in READS else []
         while True:
-            attempt += 1
             try:
-                headers = self._headers()
-                if large:
-                    # 大响应两路轮换 + 明说关连接：每次重试都是
-                    # 新连接（fresh client），不复用被 reset 的那条。
-                    headers["Accept-Encoding"] = PROFILE_ENCODINGS[
-                        (attempt - 1) % len(PROFILE_ENCODINGS)]
-                    headers["Connection"] = "close"
-                # large（描述文件下载）优先 curl 子进程：Python
-                # socket 真机大响应必 reset，curl 失败自动回退。
-                r = self.gs.http.post(url, headers=headers,
-                                      body=plistlib.dumps(body, fmt=plistlib.FMT_XML),
-                                      via_curl=large)
+                r = self.gs.http.post(url, headers=self._headers(),
+                                      body=plistlib.dumps(body, fmt=plistlib.FMT_XML))
                 text = r.read()
-            except PortalError as e:
-                # anisette 取头 TLS EOF 等网络失败：读请求重试，别误判会话失效
-                if waits:
-                    log("portal: %s headers: %s; again in %d s" % (endpoint, e, waits[0]))
-                    time.sleep(waits.pop(0))
-                    continue
-                raise
             except http.HttpError as e:
                 if waits:
                     log("portal: %s: %s; again in %d s" % (endpoint, e, waits[0]))
@@ -257,16 +234,13 @@ class Portal:
                     raise ValueError
                 break
             except Exception:
-                # 读请求响应被截断（200 但 plist 解析不出）与 5xx
-                # 同类退避重试；写请求不盲目重发，只报截断。
-                # 401 是会话失效，不重试。
-                if waits and r.status != 401:
-                    log("portal: %s: HTTP %d unparseable (%d bytes); "
-                        "again in %d s" % (endpoint, r.status, len(text),
-                                           waits[0]))
+                if waits and r.status >= 500:
+                    log("portal: %s: HTTP %d; again in %d s" % (endpoint, r.status, waits[0]))
                     time.sleep(waits.pop(0))
                     continue
-                message = "developer services answer truncated (HTTP %d): %s" % (r.status, text[:160].decode("utf-8", "replace"))
+                if endpoint == "listTeams" and r.status == 403:
+                    raise PortalError("Apple denied access to the team list (HTTP 403).")
+                message = "developer services answered HTTP %d: %s" % (r.status, text[:160].decode("utf-8", "replace"))
                 if r.status == 401:
                     self.account.ended = True
                     raise SessionEnded(message)
@@ -361,7 +335,7 @@ class Portal:
             if (request_id and _s(c, "certificateId") == request_id) or matches_key:
                 cert = DevCert.listed(c, content, key)
                 cert.machine_id = cert.machine_id or machine_id
-                log("portal: new certificate %s" % cert.serial)
+                log("portal: new certificate")
                 return cert
         raise PortalError("Apple issued a certificate but does not list it yet; try again in a minute")
 
@@ -397,7 +371,7 @@ class Portal:
     def add_app_id(self, team, identifier, name):
         r = self.call("addAppId", team, {"identifier": identifier, "name": clean_name(name)})
         if not isinstance(r.get("appId"), dict):
-            raise PortalError("addAppId answered without an App ID")
+            raise PortalError("Apple created no App ID.")
         return to_app_id(r["appId"])
 
     def update_features(self, team, app, features):
@@ -428,21 +402,22 @@ class Portal:
         if app.features.get("APG3427HIY") is not True:
             try:
                 self.update_features(team, app, {"APG3427HIY": True})
-            except PortalError:
+            except PortalError as e:
+                log("portal: App Groups not enabled: %s" % e)
                 return False
         try:
             ids = group_id if isinstance(group_id, list) else [group_id]
             self.call("assignApplicationGroupToAppId", team, {"appIdId": app.id, "applicationGroups": ids})
             return True
-        except PortalError:
+        except PortalError as e:
+            log("portal: the App Group was not assigned: %s" % e)
             return False
 
     def profile(self, team, app):
-        r = self.call("downloadTeamProvisioningProfile", team,
-                      {"appIdId": app.id}, large=True)
+        r = self.call("downloadTeamProvisioningProfile", team, {"appIdId": app.id})
         p = r.get("provisioningProfile") if isinstance(r.get("provisioningProfile"), dict) else {}
         if not isinstance(p.get("encodedProfile"), bytes):
-            raise PortalError("Apple sent no provisioning profile")
+            raise PortalError("Apple sent no provisioning profile.")
         return bytes(p["encodedProfile"])
 
     def add_capability(self, team, app, capability):

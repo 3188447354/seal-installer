@@ -10,9 +10,8 @@ subprocess runs them in a-Shell; read in holzschu/a-shell, 2026-11-30):
   itself and opens no other app, so the page cannot.
 * `pbcopy`: the clipboard (the web view's clipboard API does not work in
   a-Shell's browser; the pairing lab used pbcopy on the device).
-* `isForeground`: 0 while this window's scene is in front. Run from one of
-  Python's threads it finds no window session and answers 0 every time
-  (ExtraCommands.swift: `guard … else { return 0 }`), so it is no proof.
+* `isForeground` is no proof that another app opened: run from one of Python's threads it finds no window
+  session and answers 0 every time (ExtraCommands.swift: `guard … else { return 0 }`), so it is not used.
 * `progress N/M text`: the progress of Shortcuts' Execute Long Command
   (iOS 27; a-Shell-LongCommands, read 2026-12-11). iOS may cancel a long
   command that reports none; elsewhere (a window, Execute Command) it does
@@ -125,15 +124,24 @@ def copy(text):
 
 
 def show_page(url):
-    """Opens the page in a-Shell's own web view; whether it could."""
+    """Opens the page in a-Shell's own web view; whether it could. It loads
+    the page again and adds an entry to its history (SceneDelegate.swift,
+    openURLInWindow)."""
     return _run(["internalbrowser", url]) == 0
+
+
+def show_browser():
+    """This window's web view brought in front as it is, by `internalbrowser`
+    without an address (ExtraCommands.swift:2125-2133); whether a-Shell took
+    it (not before its browser was first opened). Run from the command's own
+    thread: a-Shell finds the window by it."""
+    return _run(["internalbrowser"]) == 0
 
 
 def open_url(url, hidden_at=lambda: 0.0):
     """Hands `url` to iOS; whether the app it names opened: within four
     seconds the page went hidden (`hidden_at()`: when it last did, wall
-    time), isForeground said a-Shell is not in front, or a-Shell was stopped
-    meanwhile."""
+    time), or a-Shell was stopped meanwhile (a gap in time)."""
     sent = time.time()
     if _run(["openurl", url]) is None:
         return False
@@ -143,7 +151,7 @@ def open_url(url, hidden_at=lambda: 0.0):
         if hidden_at() >= sent:
             return True
         now = time.monotonic()
-        if now - last > 1.5 or _run(["isForeground"]) == 1 or time.monotonic() - now > 1.5:
+        if now - last > 1.5:
             return True
-        last = time.monotonic()
+        last = now
     return hidden_at() >= sent

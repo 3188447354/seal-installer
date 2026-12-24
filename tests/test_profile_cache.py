@@ -1,4 +1,4 @@
-"""描述文件缓存兜底 + 大响应传输韧性。
+"""描述文件缓存兜底 + 上游传输原样。
 
 真机日志：URL bag 每次精确截断 16010/30579 字节（约一个
 TLS 记录），portal downloadTeamProvisioningProfile 反复
@@ -199,9 +199,13 @@ class ProfileCacheTest(unittest.TestCase):
 
 
 class ProfileDownloadRetryTest(unittest.TestCase):
-    def test_large_download_retries_alternating_encodings(self):
+    """上游原样：读请求退避 (2, 5) 共 3 次，不轮换编码、
+    不加 Connection 头、不走 curl。"""
+
+    def test_profile_download_upstream_retries(self):
         p = portal_mod.Portal.__new__(portal_mod.Portal)
         p.account = SimpleNamespace(ended=False)
+        p.tv = False
         p._headers = lambda: http.Headers()
         good = plistlib.dumps({
             "resultCode": 0,
@@ -217,8 +221,7 @@ class ProfileDownloadRetryTest(unittest.TestCase):
 
         def post(url, headers=None, body=None, **kw):
             seen.append((headers.get("Accept-Encoding"),
-                         headers.get("Connection"),
-                         kw.get("via_curl")))
+                         headers.get("Connection"), kw))
             if len(seen) < 3:
                 raise http.HttpError("connection reset")
             return Resp()
@@ -230,84 +233,97 @@ class ProfileDownloadRetryTest(unittest.TestCase):
             raw = p.profile(
                 TEAM, SimpleNamespace(id="42", identifier=IDENTIFIER))
         self.assertEqual(raw, b"profile-bytes")
-        self.assertEqual(
-            seen, [("gzip", "close", True), ("identity", "close", True),
-                   ("gzip", "close", True)])
-        self.assertEqual(
-            sleeps, list(portal_mod.PROFILE_RETRY_WAITS[:2]))
-        self.assertGreater(
-            len(portal_mod.PROFILE_RETRY_WAITS),
-            len(portal_mod.RETRY_WAITS))
+        self.assertEqual(seen, [(None, None, {})] * 3)
+        self.assertEqual(sleeps, [2, 5])
+        self.assertEqual(portal_mod.RETRY_WAITS, (2, 5))
 
 
-class HttpResilienceTest(unittest.TestCase):
-    def _response(self, body, headers=()):
+class HttpUpstreamTest(unittest.TestCase):
+    """http.py 上游原样：1MiB 读、gzip, deflate、kept 连接
+    被关时新连接重试一次、无 SO_RCVBUF/小读/curl。"""
+
+    def _response(self, body, headers=(), remaining=0):
         sizes = []
-        chunks = [body[i:i + 16010]
-                  for i in range(0, len(body), 16010)]
+        chunks = [body]
 
         def read1(size=1 << 20):
             sizes.append(size)
             return chunks.pop(0) if chunks else b""
 
         raw = SimpleNamespace(
-            status=200, will_close=True,
+            status=200, will_close=True, close=lambda: None, length=remaining,
             getheaders=lambda: list(headers), read1=read1)
         return http.Response(
             raw, None, "https://developerservices2.apple.com/x",
             lambda conn, keep: None), sizes
 
-    def test_body_read_in_small_pieces(self):
+    def test_body_read_upstream_piece_size(self):
         body = b"x" * 40000
         response, sizes = self._response(
             body, [("Content-Length", str(len(body)))])
         self.assertEqual(response.read(), body)
-        self.assertTrue(sizes)
-        self.assertLessEqual(max(sizes), 8192)
+        self.assertEqual(sizes[0], 1 << 20)
 
-    def test_gzip_body_read_in_small_pieces(self):
+    def test_gzip_body_inflated(self):
         body = b"y" * 40000
-        packed = gzip.compress(body)
-        response, sizes = self._response(
-            packed, [("Content-Encoding", "gzip")])
+        response, _ = self._response(
+            gzip.compress(body), [("Content-Encoding", "gzip")])
         self.assertEqual(response.read(), body)
-        self.assertLessEqual(max(sizes), 8192)
 
-    def test_connect_shrinks_receive_window(self):
-        sock = mock.Mock()
+    def test_truncated_body_is_error(self):
+        response, _ = self._response(
+            b"abc", [("Content-Length", "10")], remaining=7)
+        with self.assertRaises(http.HttpError) as cm:
+            response.read()
+        self.assertIn("broke off", str(cm.exception))
+
+    def test_connect_uses_upstream_dial_no_window_shrink(self):
         conn = mock.Mock()
-        conn.sock = sock
         client = http.Client(timeout=5, fresh=True)
         with mock.patch.object(
                 http.http.client, "HTTPSConnection",
-                return_value=conn):
-            got = client._connect("https", "gsa.apple.com", 443, 5)
+                return_value=conn) as ctor:
+            got = client._connect("https", "gsa.apple.com", 443,
+                                  None, 5)
         self.assertIs(got, conn)
-        conn.connect.assert_called_once_with()
-        sock.setsockopt.assert_called_once_with(
-            socket.SOL_SOCKET, socket.SO_RCVBUF, 16384)
+        ctor.assert_called_once()
+        conn.connect.assert_not_called()    # 上游懒连接，不预连
+        self.assertTrue(callable(conn._create_connection))
 
-    def test_connect_reset_retried_once(self):
+    def test_kept_connection_reset_retried_once(self):
+        client = http.Client(timeout=5)
+        pieces = [b"ok"]
+        raw = SimpleNamespace(
+            status=200, will_close=True, close=lambda: None, length=0,
+            getheaders=lambda: [("Content-Length", "2")],
+            read1=lambda size=1 << 20: pieces.pop(0) if pieces else b"")
+        dead = mock.Mock()
+        dead.getresponse.side_effect = ConnectionResetError("reset")
+        alive = mock.Mock()
+        alive.getresponse.return_value = raw
+        takes = [(dead, True), (alive, False)]
+        client._take = lambda key, timeout: takes.pop(0)
+        # 上游 proxy_for 读 settings + 环境代理；测试里钉死无代理
+        with mock.patch.object(http, "proxy_for", return_value=None):
+            response = client.request("GET", "https://gsa.apple.com/x")
+        self.assertEqual(response.read(), b"ok")
+        self.assertEqual(takes, [])
+
+    def test_default_accept_encoding_upstream(self):
         client = http.Client(timeout=5, fresh=True)
         pieces = [b"ok"]
         raw = SimpleNamespace(
-            status=200, will_close=True,
+            status=200, will_close=True, close=lambda: None, length=0,
             getheaders=lambda: [("Content-Length", "2")],
-            read1=lambda size=8192: pieces.pop(0) if pieces else b"")
+            read1=lambda size=1 << 20: pieces.pop(0) if pieces else b"")
         conn = mock.Mock()
         conn.getresponse.return_value = raw
-        takes = [ConnectionResetError("reset"), (conn, False)]
-
-        def take(key, timeout):
-            outcome = takes.pop(0)
-            if isinstance(outcome, Exception):
-                raise outcome
-            return outcome
-
-        client._take = take
-        response = client.request("GET", "https://gsa.apple.com/x")
-        self.assertEqual(response.read(), b"ok")
-        self.assertEqual(takes, [])
+        client._take = lambda key, timeout: (conn, False)
+        with mock.patch.object(http, "proxy_for", return_value=None):
+            client.request("GET", "https://gsa.apple.com/x").read()
+        sent = dict((k, v) for k, v in
+                    (c.args for c in conn.putheader.call_args_list))
+        self.assertEqual(sent["Accept-Encoding"], "gzip, deflate")
 
 
 if __name__ == "__main__":

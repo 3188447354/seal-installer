@@ -10,6 +10,7 @@ import hmac
 import json
 import os
 import plistlib
+import re
 import threading
 import time
 import urllib.parse
@@ -95,11 +96,10 @@ class LegacyMacRefused(IdentityRefused):
 
 
 class ServiceRefused(LoginError):
-    """Apple's front end answered HTTP 503: it refuses the client claimed."""
+    """Apple returned 503. The response alone cannot identify the cause."""
 
     def __str__(self):
-        return ("Apple's sign-in server refused every client Seal can claim to be (%s). Try again later or "
-                "update Seal" % self.args[0])
+        return "Apple sign-in is unavailable (HTTP 503). Try again later."
 
 
 class NoCode(LoginError):
@@ -186,38 +186,40 @@ class GrandSlam:
         self.anisette_lock = threading.Lock()
         self.info = a.info
         self.recent = None
+        self.failed_headers = None
         cached, saved_at = _cached_urls(cached_bag)
         if cached and time.time() - saved_at < URL_BAG_CACHE_TTL:
             self.bag = cached
             self.bag_source = "cache"
             return
+        # Upstream fetch, verbatim: retry only the idempotent discovery
+        # request on HTTP 503, once; 429 stops. The installer's one
+        # addition is the cache/builtin fallback when the fetch fails
+        # (a truncated bag on the phone must not kill sign-in).
         urls, last = None, None
-        # 拉取/截断/解析失败一律退避重拉：真机日志里响应被网络
-        # 截断、XML 在 line 374 炸掉，旧代码 parse 失败不重试，
-        # resume 连试三次同错、密码登录也同错。GET 无副作用，
-        # 多拉几次不触发 Apple 限流（那是密码尝试的事）。
-        for delay in (1, 3, 6, None):
-            try:
-                # URL bag 30KB 大响应优先 curl 子进程（Python
-                # socket 精确断在 16010 字节），失败回退原传输，
-                # 再不行还有缓存/内置兜底，顺序不变。
-                r = self.http.get(URL_BAG, headers=self.base_headers(False),
-                                  via_curl=True)
-                text = r.read()   # Content-Length 不符在这里就报错
-                if not r.ok:
-                    raise http.HttpError("HTTP %d" % r.status)
-                bag = plistlib.loads(text)
-                urls = _clean_urls(
-                    bag.get("urls") if isinstance(bag, dict) else None)
-                if urls is None:
-                    raise ValueError("Apple's URL bag has no usable urls")
-                break
-            except Exception as e:
-                last = e
-                if delay is None:
+        try:
+            for attempt in range(2):
+                r = self.http.get(URL_BAG, headers=self.base_headers(False))
+                text = r.read()
+                if r.status != 503 or attempt:
                     break
-                log("gsa: url bag: %s; again in %d s" % (e, delay))
-                time.sleep(delay)
+                log("gsa: Apple lookup returned HTTP 503, retrying in 2 s")
+                time.sleep(2)
+            if r.status == 429:
+                raise Stop("HTTP 429 from Apple. Try again later.")
+            if r.status == 503:
+                raise UrlBagFailed("Apple sign-in is unavailable (gsa.apple.com: HTTP 503). Try again later.")
+            if not r.ok:
+                raise http.HttpError("HTTP %d" % r.status)
+            bag = plistlib.loads(text)
+            urls = _clean_urls(
+                bag.get("urls") if isinstance(bag, dict) else None)
+            if urls is None:
+                raise UrlBagFailed("Apple's URL bag has no urls")
+        except Stop:
+            raise
+        except Exception as e:
+            last = e
         if urls is not None:
             self.bag = urls
             self.bag_source = "fetch"
@@ -232,6 +234,8 @@ class GrandSlam:
             self.bag = cached
             self.bag_source = "cache"
             return
+        if isinstance(last, UrlBagFailed):
+            raise last
         log("gsa: url bag fetch failed (%s); using builtin gsService" % last)
         self.bag = dict(BUILTIN_URLS)
         self.bag_source = "builtin"
@@ -241,14 +245,8 @@ class GrandSlam:
         return http.Headers([("Content-Type", kind), ("Accept", kind),
                              ("X-Mme-Client-Info", self.info["client_info"]),
                              ("User-Agent", self.info["user_agent"]),
-                             # Seal/AltSign GrandSlam fingerprint
-                             # (isideload base_headers): 27.0, not the
-                             # 2022-era 14.2 that disagreed with the
-                             # declared identity. Connection: close on
-                             # every GSA/provisioning/2FA request.
-                             ("X-Xcode-Version", "27.0 (27A5218g)"),
-                             ("X-Apple-App-Info", "com.apple.gs.xcode.auth"),
-                             ("Connection", "close")])
+                             ("X-Xcode-Version", "14.2 (14C18)"),
+                             ("X-Apple-App-Info", "com.apple.gs.xcode.auth")])
 
     def url(self, key):
         v = self.bag.get(key)
@@ -265,42 +263,29 @@ class GrandSlam:
         if extra:
             headers.update(extra)
         data = plistlib.dumps(body, fmt=plistlib.FMT_XML)
-        # 429 = Apple 限流：绝不连打重试，立即上抛 Stop 退避。
-        # 响应被网络截断（读不全/解析不出 plist）与传输错误同类：
-        # 退避重发，而不是把半截 XML 当 Apple 的正式回答判死。
-        for delay in (2, 5, None):
-            try:
-                r = self.http.post(url, headers=headers, body=data)
-                text = r.read()
-            except http.HttpError as e:
-                if delay is not None:
-                    log("gsa: %s; again in %d s" % (e, delay))
-                    time.sleep(delay)
-                    continue
-                raise RuntimeError(str(e)) from e
-            if not r.ok:
-                # GrandSlam explains some refusals (401) in a plist
-                # with a Status.
-                d = bare_plist(text)
-                if d and isinstance(d.get("Response"), dict) \
-                        and "Status" in d["Response"]:
-                    log("gsa: HTTP %d with a Status" % r.status)
-                    return d["Response"]
-                raise RuntimeError(
-                    "HTTP %d from Apple: %s"
-                    % (r.status, text[:200].decode("utf-8", "replace")))
+        # Upstream retries a 429 after 2 s and 5 s; the installer keeps
+        # MJ's rule instead: a 429 stops this attempt at once (the user
+        # may retry immediately by hand, no cooldown). Everything else
+        # in this method is upstream verbatim.
+        try:
+            r = self.http.post(url, headers=headers, body=data)
+            text = r.read()
+        except http.HttpError as e:
+            raise RuntimeError(str(e)) from e
+        if r.status in (429, 503):
+            raise RuntimeError("HTTP %d from Apple" % r.status)
+        if not r.ok:
+            # GrandSlam explains some refusals (401) in a plist with a Status.
             d = bare_plist(text)
-            if d is not None:
-                return d["Response"] if isinstance(
-                    d.get("Response"), dict) else d
-            if delay is not None:
-                log("gsa: answer truncated/unparseable (%d bytes); "
-                    "again in %d s" % (len(text), delay))
-                time.sleep(delay)
-                continue
-            raise RuntimeError(
-                "Apple's answer was truncated (not a complete plist): %s"
-                % text[:200].decode("utf-8", "replace"))
+            if d and isinstance(d.get("Response"), dict) and "Status" in d["Response"]:
+                log("gsa: HTTP %d with a Status" % r.status)
+                return d["Response"]
+            raise RuntimeError("HTTP %d from Apple: %s" % (r.status, text[:200].decode("utf-8", "replace")))
+        d = bare_plist(text)
+        if d is None:
+            raise RuntimeError("Apple answered with something that is not a plist: "
+                               % text[:200].decode("utf-8", "replace"))
+        return d["Response"] if isinstance(d.get("Response"), dict) else d
 
     def headers(self):
         with self.anisette_lock:
@@ -310,10 +295,20 @@ class GrandSlam:
         """Headers for the developer services, reused for 30 s: a refresh asks
         for many profiles at once, and each new set costs the anisette server
         a round trip."""
+        requested = time.monotonic()
         with self.anisette_lock:
             if self.recent and time.monotonic() - self.recent[0] < 30:
                 return self.recent[1]
-            h = self.anisette.headers(self.http, self)
+            # Only callers already queued during a failed scan share its
+            # result. A later user retry can immediately use a repaired route.
+            if self.failed_headers and requested < self.failed_headers[0]:
+                raise self.failed_headers[1]
+            try:
+                h = self.anisette.headers(self.http, self)
+            except RuntimeError as e:
+                self.failed_headers = (time.monotonic(), e)
+                raise
+            self.failed_headers = None
             self.recent = (time.monotonic(), h)
             return h
 
@@ -500,10 +495,6 @@ def _second_factor_headers(gs, spd, as_json):
     s = lambda k: spd.get(k) if isinstance(spd.get(k), str) else ""
     h["X-Apple-Identity-Token"] = base64.b64encode(("%s:%s" % (s("adsid"), s("GsIdmsToken"))).encode()).decode()
     h["X-Apple-I-MD-RINFO"] = a.routing_info
-    # Seal's 2FA headers also carry MD-LU and Accept-Language en-us.
-    if getattr(a, "local_user", ""):
-        h["X-Apple-I-MD-LU"] = a.local_user
-    h["Accept-Language"] = "en-us"
     return h
 
 
@@ -541,24 +532,11 @@ def _json(resp):
 
 
 def account_ways(gs, spd):
-    # GET /auth 响应被截断时 _json 只会给 {}，会被误读成「没有
-    # 受信任号码/设备」；截断/解析失败退避重拉，仍失败明确报网络。
-    reply, r, last = None, None, None
-    for delay in (1, 3, None):
-        try:
-            r = gs.http.get("https://gsa.apple.com/auth",
-                            headers=_second_factor_headers(gs, spd, True))
-            parsed = json.loads(r.read() or b"null")
-            if not isinstance(parsed, dict):
-                raise ValueError("not a JSON object")
-            reply = parsed
-            break
-        except (http.HttpError, ValueError) as e:
-            last = e
-            if delay is None:
-                raise Other("Apple's answer was truncated: %s" % e) from e
-            log("gsa: /auth: %s; again in %d s" % (e, delay))
-            time.sleep(delay)
+    try:
+        r = gs.http.get("https://gsa.apple.com/auth", headers=_second_factor_headers(gs, spd, True))
+    except http.HttpError as e:
+        raise Other(str(e)) from e
+    reply = _json(r)
     ways = ways_of(reply)
     log("gsa: the account's ways (%d): %d trusted number(s), trusted devices %s, type %s" % (
         r.status, len(ways.numbers), "none" if ways.no_devices else "maybe", reply.get("authenticationType", "?")))
@@ -623,7 +601,10 @@ def check_code(gs, spd, way, code):
         if way == DEVICES:
             h = _second_factor_headers(gs, spd, False)
             h["security-code"] = code
-            reply = bare_plist(gs.http.get(gs.url("validateCode"), headers=h).read()) or {}
+            r = gs.http.get(gs.url("validateCode"), headers=h)
+            reply = bare_plist(r.read())
+            if reply is None:
+                raise Other("HTTP %d from Apple" % r.status)    # its server's error: the code was not looked at
             try:
                 check(reply)
                 return True
@@ -642,6 +623,8 @@ def check_code(gs, spd, way, code):
         error = service_error(reply)
         if error and error[0] != "-21669":
             raise Other("Apple refused the code: %s %s" % error)
+        if not error and (r.status == 429 or r.status >= 500):
+            raise Other("HTTP %d from Apple" % r.status)
         return False
     except (http.HttpError, RuntimeError) as e:
         raise Other(str(e)) from e
@@ -757,7 +740,7 @@ def app_token(gs, account):
     if token is None:
         raise Refused("the app token is not a plist")
     if token.get("status-code") != 200:
-        raise Refused("app token refused: %r" % token)
+        raise Refused("app token refused: status %s" % token.get("status-code"))
     entry = (token.get("t") or {}).get(app) if isinstance(token.get("t"), dict) else None
     if not isinstance(entry, dict):
         raise Refused("no xcode token")
@@ -924,7 +907,16 @@ def resume():
     gs = GrandSlam(server, adv, claim)
     if not account.token_fresh():
         try:
-            app_token(gs, account)
+            try:
+                app_token(gs, account)
+            except ServiceRefused:
+                # A saved session uses one route. Retry only this token request.
+                log("gsa: HTTP 503 renewing the saved token, retrying once in 2 s")
+                time.sleep(2)
+                try:
+                    app_token(gs, account)
+                except ServiceRefused as e:
+                    raise RuntimeError("Apple sign-in is unavailable (HTTP 503). Try again later.") from e
         except (WrongPassword, IdentityRefused, Refused) as e:
             raise SessionEnded(e.args[0] if e.args else type(e).__name__) from e
         except LoginError as e:

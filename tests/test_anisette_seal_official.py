@@ -94,13 +94,14 @@ class GsaFingerprintTest(unittest.TestCase):
         gs.info = anisette.claim_info(anisette.ADVERTISED, LEGACY)
         return gs
 
-    def test_base_headers_match_seal(self):
+    def test_base_headers_match_upstream(self):
         h = dict(self._gs().base_headers(False).pairs)
         self.assertEqual(h["X-Mme-Client-Info"], LEGACY["client_info"])
         self.assertEqual(h["User-Agent"], LEGACY["user_agent"])
-        self.assertEqual(h["X-Xcode-Version"], "27.0 (27A5218g)")
+        # 上游 BariStore 原样（复刻）：14.2、无 Connection 头
+        self.assertEqual(h["X-Xcode-Version"], "14.2 (14C18)")
         self.assertEqual(h["X-Apple-App-Info"], "com.apple.gs.xcode.auth")
-        self.assertEqual(h["Connection"], "close")
+        self.assertNotIn("Connection", h)
 
     def test_error_classification(self):
         with self.assertRaises(gsa.IdentityRefused) as cm:

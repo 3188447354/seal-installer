@@ -511,13 +511,14 @@ class RefreshCancelPairNetworkTest(unittest.TestCase):
         self.assertIn("gsa.SessionEnded", src)
         self.assertIn("登录没有失效", src)
 
-    def test_tls_eof_retry_and_portal_read_retries(self):
+    def test_upstream_transport_retries(self):
+        # 复刻上游：kept 连接被关新连接重试一次；portal 读退避 (2, 5)
         import inspect
         from seal_installer.vendor.baristore import http
         from seal_installer.vendor.baristore.apple import portal
-        self.assertIn("SSLEOFError", inspect.getsource(http.Client._send))
-        self.assertEqual(portal.RETRY_WAITS, (1, 3, 6))
-        self.assertIn("headers", inspect.getsource(portal.Portal.call))
+        self.assertIn("kept and attempt == 0",
+                      inspect.getsource(http.Client._send))
+        self.assertEqual(portal.RETRY_WAITS, (2, 5))
 
 
 class HandoffReconcileTest(unittest.TestCase):

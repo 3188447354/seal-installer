@@ -36,11 +36,11 @@ class FakeClient:
     def __init__(self, responses):
         self.responses = list(responses)
         self.calls = 0
-        self.via_curl = None
+        self.kw = None
 
     def get(self, url, headers=None, **kw):
         self.calls += 1
-        self.via_curl = kw.get("via_curl")
+        self.kw = kw
         return self.responses.pop(0)
 
 
@@ -57,24 +57,24 @@ def make_gs(responses, **kw):
 
 
 class UrlBagFetchTest(unittest.TestCase):
-    def test_truncated_xml_refetched_until_complete(self):
+    """上游拉取原样：只对 503 重试一次；截断不重拉，
+    靠缓存/内置兜底（安装器保留的缓存兜底）。"""
+
+    def test_503_retried_once_then_complete(self):
         saved = []
         gs, client = make_gs(
-            [FakeResponse(TRUNCATED), FakeResponse(TRUNCATED),
-             FakeResponse(GOOD)],
+            [FakeResponse(status=503), FakeResponse(GOOD)],
             on_bag=saved.append)
-        self.assertEqual(client.calls, 3)
-        self.assertTrue(client.via_curl)
+        self.assertEqual(client.calls, 2)
+        self.assertEqual(client.kw, {})     # 无 curl 等偏离参数
         self.assertEqual(gs.bag, URLS)
         self.assertEqual(saved, [URLS])
 
-    def test_truncated_read_error_refetched(self):
-        gs, client = make_gs([
-            FakeResponse(error=http.HttpError(
-                "the answer broke off: 100 of 200 bytes")),
-            FakeResponse(GOOD)])
-        self.assertEqual(client.calls, 2)
-        self.assertEqual(gs.url("gsService"), URLS["gsService"])
+    def test_truncated_xml_not_refetched_builtin_fallback(self):
+        gs, client = make_gs([FakeResponse(TRUNCATED)])
+        self.assertEqual(client.calls, 1)
+        self.assertEqual(gs.url("gsService"),
+                         gsa.URL_BAG.rsplit("/lookup", 1)[0])
 
     def test_fresh_cache_used_without_fetch(self):
         cached = {"urls": URLS, "saved_at": int(time.time())}
@@ -82,15 +82,17 @@ class UrlBagFetchTest(unittest.TestCase):
         self.assertEqual(client.calls, 0)
         self.assertEqual(gs.bag, URLS)
 
-    def test_stale_cache_fallback_when_fetch_keeps_truncating(self):
+    def test_stale_cache_fallback_when_fetch_truncates(self):
         cached = {"urls": URLS, "saved_at": 1}
-        gs, client = make_gs([FakeResponse(TRUNCATED)] * 4,
+        gs, client = make_gs([FakeResponse(TRUNCATED)],
                              cached_bag=cached)
-        self.assertGreaterEqual(client.calls, 3)
+        self.assertEqual(client.calls, 1)
         self.assertEqual(gs.bag, URLS)
+        self.assertEqual(gs.bag_source, "cache")
 
     def test_no_cache_builtin_gsservice_fallback(self):
-        gs, _ = make_gs([FakeResponse(TRUNCATED)] * 4)
+        gs, _ = make_gs([FakeResponse(error=http.HttpError(
+            "the answer broke off: the server closed the connection"))])
         # 只用现有 URL_BAG 常量派生，不编造其他端点
         self.assertEqual(gs.url("gsService"),
                          gsa.URL_BAG.rsplit("/lookup", 1)[0])
@@ -104,16 +106,17 @@ class UrlBagFetchTest(unittest.TestCase):
 
 
 class HttpCompletenessTest(unittest.TestCase):
-    def _response(self, chunks, headers):
+    def _response(self, chunks, headers, remaining=0):
         raw = SimpleNamespace(
-            status=200, will_close=True,
+            status=200, will_close=True, close=lambda: None, length=remaining,
             getheaders=lambda: headers,
             read1=lambda size=1 << 20: chunks.pop(0) if chunks else b"")
         return http.Response(raw, None, "https://gsa.apple.com/x",
                              lambda conn, keep: None)
 
     def test_content_length_short_read_is_error_not_partial(self):
-        resp = self._response([b"abc"], [("Content-Length", "10")])
+        resp = self._response([b"abc"], [("Content-Length", "10")],
+                              remaining=7)
         with self.assertRaises(http.HttpError) as cm:
             resp.read()
         self.assertIn("broke off", str(cm.exception))
@@ -163,14 +166,31 @@ class VaultCacheTest(unittest.TestCase):
 
 
 class PortalTruncatedTest(unittest.TestCase):
-    def test_read_endpoint_parse_failure_retried(self):
+    """上游原样：200 解析不出不重试直接报错；5xx 解析不出才退避重试。"""
+
+    def _portal(self, responses):
         p = portal.Portal.__new__(portal.Portal)
         p.account = SimpleNamespace(ended=False)
+        p.tv = False
         p._headers = lambda: http.Headers()
-        good = plistlib.dumps({"resultCode": 0, "teams": []})
-        responses = [FakeResponse(TRUNCATED), FakeResponse(good)]
         p.gs = SimpleNamespace(http=SimpleNamespace(
-            post=lambda url, headers=None, body=None, **kw: responses.pop(0)))
+            post=lambda url, headers=None, body=None, **kw:
+            responses.pop(0)))
+        return p
+
+    def test_200_parse_failure_not_retried(self):
+        responses = [FakeResponse(TRUNCATED)]
+        p = self._portal(responses)
+        with mock.patch.object(portal.time, "sleep", lambda s: None):
+            with self.assertRaises(portal.PortalError):
+                p.call("listTeams")
+        self.assertEqual(responses, [])
+
+    def test_500_parse_failure_retried(self):
+        good = plistlib.dumps({"resultCode": 0, "teams": []})
+        responses = [FakeResponse(TRUNCATED, status=500),
+                     FakeResponse(good)]
+        p = self._portal(responses)
         with mock.patch.object(portal.time, "sleep", lambda s: None):
             reply = p.call("listTeams")
         self.assertEqual(reply["resultCode"], 0)
