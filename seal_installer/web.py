@@ -102,6 +102,8 @@ _LOGIN_NETWORK_MARKERS = (
     "截断", "URL bag", "网络", "无响应", "没有响应", "Wi-Fi",
     "truncated", "broke off", "no element found",
     "connection reset", "timed out", "timeout",
+    "TLS EOF", "closed the connection", "EOF occurred",
+    "连接被中断", "网络连接被断开",
 )
 
 
@@ -140,7 +142,7 @@ def _fix_for(step: str, message: str) -> str:
         if _can_reset_login_env(step, text):
             return "请重新登录；还不行就重置登录环境后再登。"
         if any(mark in text for mark in _LOGIN_NETWORK_MARKERS):
-            return "检查 Wi-Fi 后重新登录。"
+            return "网络连接被中断，检查 Wi-Fi 和代理/VPN 后重新登录，不用重置环境。"
     if step == "portal" and any(mark in text for mark in (
             "网络连接被断开", "connection reset", "broke off",
             "truncated", "截断", "无响应", "Wi-Fi",

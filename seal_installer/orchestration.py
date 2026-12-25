@@ -1872,6 +1872,10 @@ class VendorCore:
         """固定 anisette 列表内轮换登录；错密码/锁定/限流立即停。"""
         from .vendor.baristore.apple import anisette, gsa
 
+        # 与 vendor login() 一致：Apple 账号按小写查，SRP 证明里
+        # H(I) 也用同一个串；页面填的大小写不能带进证明。
+        email = email.strip().lower()
+
         def ask(prompt):
             ctx.check_cancelled("login")
             return ctx.callbacks.ask_code(prompt.message, list(prompt.options))
@@ -1956,6 +1960,17 @@ class VendorCore:
                 try:
                     account = gsa.login_on(gs, email, password, ask)
                 except gsa.WrongPassword as exc:
+                    if getattr(exc, "stage", "") == "init":
+                        # init 阶段 Apple 还没验密码证明就拒了这个
+                        # 账号+身份组合：不算一次密码尝试，轮换下一
+                        # 声明再试（2026-12-25 真机：advertised 身份
+                        # 两次 -20970 后直接停，current-Mac 从没试过）。
+                        _log("login: attempt %d claim=%s Apple refused "
+                             "at init before password proof; "
+                             "rotating claim" % (attempts, claim))
+                        refused.append(claim)
+                        last = exc
+                        continue
                     raise StepError(
                         "login",
                         "Apple ID 或密码不对，已停止。确认后重试。",
@@ -2036,7 +2051,11 @@ class VendorCore:
                     "login", "info", f"登录成功：{bootstrap_package.mask_email(account.email)}"
                 )
                 return
-        if isinstance(last, gsa.IdentityRefused):
+        if isinstance(last, gsa.WrongPassword):
+            message = ("Apple 在验密码前就拒绝了这个账号的登录请求"
+                       "（已换身份重试仍被拒），不是密码填错。"
+                       "稍后再重新登录。")
+        elif isinstance(last, gsa.IdentityRefused):
             message = ("Apple 不认当前登录身份（环境不匹配），已自动换新身份重试仍失败。"
                        "请重新登录；还不行就重置登录环境后再登。")
         elif isinstance(last, gsa.ServiceRefused):

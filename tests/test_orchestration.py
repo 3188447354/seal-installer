@@ -516,7 +516,7 @@ class RefreshCancelPairNetworkTest(unittest.TestCase):
         import inspect
         from seal_installer.vendor.baristore import http
         from seal_installer.vendor.baristore.apple import portal
-        self.assertIn("kept and attempt == 0",
+        self.assertIn("attempt == 0 and (kept or isinstance(e, ssl.SSLEOFError))",
                       inspect.getsource(http.Client._send))
         self.assertEqual(portal.RETRY_WAITS, (2, 5))
 

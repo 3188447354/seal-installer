@@ -70,7 +70,18 @@ class LoginError(Exception):
 
 class WrongPassword(LoginError):
     """-20101 / -20970 / -22406, with Apple's own words. -22406 can also mean
-    Apple is throttling, or did not believe the anisette identity."""
+    Apple is throttling, or did not believe the anisette identity.
+
+    `stage` says where Apple answered it: "init" is before any password
+    proof was sent (Apple looked the account up and refused this
+    account+identity combination; another claim can be tried without
+    spending a password attempt), "complete" is after the SRP proof
+    (the proof itself was judged; retrying the same password under
+    another claim only risks a lock)."""
+
+    def __init__(self, *args, stage=""):
+        super().__init__(*args)
+        self.stage = stage
 
     def __str__(self):
         return ("Apple rejected the email or password (%s). If they are right, Apple may be limiting sign-ins: "
@@ -135,15 +146,15 @@ class SessionEnded(LoginError):
         return "Apple ended the saved sign-in (%s). Sign in again in Options." % self.args[0]
 
 
-def check(response):
+def check(response, stage=""):
     status = response.get("Status") if isinstance(response.get("Status"), dict) else {}
     code = status.get("ec", 0) if isinstance(status.get("ec", 0), int) else 0
     if code == 0:
         return
     what = "%d %s" % (code, status.get("em") or "")
-    log("gsa: Apple answered %s" % what)
+    log("gsa: Apple answered %s%s" % (what, " at %s" % stage if stage else ""))
     if code in (-20101, -20970, -22406):
-        raise WrongPassword(what)
+        raise WrongPassword(what, stage=stage)
     if code == -23782:
         raise LegacyMacRefused(what)
     if code in (-80045, -80046, -22410, -29004):   # -22410/-29004: ADI provisioned under another client info
@@ -425,7 +436,7 @@ def srp_login(gs, email, password):
         log("gsa: Apple asked for an anisette resync (hsc 434)")
         headers = _other(gs.resync, sim)
         r1 = _post(gs, url, init(headers))
-    check(r1)
+    check(r1, "init")
 
     def data(d, k):
         v = d.get(k)
@@ -440,6 +451,7 @@ def srp_login(gs, email, password):
     if not isinstance(c, str):
         raise Other("no c")
     protocol = r1.get("sp") if isinstance(r1.get("sp"), str) else "s2k"
+    log("gsa: init ok, protocol %s, iterations %s" % (protocol, iterations))
     if protocol not in ("s2k", "s2k_fo"):
         raise Other("Apple asked for an unsupported protocol: %s" % protocol)
     digest = hashlib.sha256(password.encode()).digest()
@@ -450,7 +462,7 @@ def srp_login(gs, email, password):
 
     r2 = _post(gs, url, request_body({"M1": session.client_proof, "c": c, "cpd": headers.cpd(), "o": "complete",
                                       "u": email}))
-    check(r2)
+    check(r2, "complete")
     if not srp.same(data(r2, "M2"), session.server_proof):
         raise Other("Apple's server proof did not verify")
     sealed = data(r2, "spd")

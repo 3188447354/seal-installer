@@ -160,14 +160,23 @@ class Thin:
         if self.linkedit.fileoff != self.last_fileoff:
             raise SignError("__LINKEDIT is not the last segment; this binary cannot be re-signed safely")
         linkedit_end = self.linkedit.fileoff + self.linkedit.filesize
+        if linkedit_end > self.len:
+            raise SignError("the binary ends inside __LINKEDIT")
         if self.signature:
             _, dataoff, datasize = self.signature
-            if dataoff + datasize != self.len or linkedit_end != self.len:
-                raise SignError("the existing signature is not at the end of the binary")
+            if not self.linkedit.fileoff <= dataoff <= self.len or datasize < 0 \
+                    or dataoff + datasize > self.len:
+                raise SignError("the existing signature runs past the binary")
+            # Real IPAs (WeChat among them) carry bytes after the old
+            # signature: page padding inside __LINKEDIT, a fat slice
+            # padded to its alignment, or appended junk. Re-signing
+            # replaces everything from the old signature on, so the
+            # code ends where the old signature starts; trailing bytes
+            # are dropped instead of refusing the whole app.
             return dataoff
-        if linkedit_end != self.len:
-            raise SignError("the binary has data after __LINKEDIT")
-        return self.len
+        # Same for unsigned binaries with trailing padding/junk after
+        # __LINKEDIT: the new signature goes at the segment end.
+        return linkedit_end
 
     def patched(self, dataoff, datasize):
         """The head with the load commands announcing a signature of

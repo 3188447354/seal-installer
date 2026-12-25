@@ -94,6 +94,8 @@ def cause(e):
         return "connection reset"
     if isinstance(e, ssl.SSLCertVerificationError):
         return "TLS certificate not trusted (%s)" % e.verify_message
+    if isinstance(e, ssl.SSLEOFError):
+        return "the server closed the connection (TLS EOF)"
     if isinstance(e, ssl.SSLError):
         return "TLS failed (%s)" % (e.reason or e)
     if isinstance(e, (http.client.RemoteDisconnected, http.client.IncompleteRead)):
@@ -509,10 +511,17 @@ class Client:
                     conn.putheader("Content-Length", str(len(body or b"")))
                 conn.endheaders(body)
                 raw = conn.getresponse()
-            except (http.client.RemoteDisconnected, BrokenPipeError, ConnectionResetError) as e:
+            except (http.client.RemoteDisconnected, BrokenPipeError,
+                    ConnectionResetError, ssl.SSLEOFError) as e:
                 conn.close()
-                if kept and attempt == 0:
-                    continue        # a kept connection the server closed: once more on a new one
+                if attempt == 0 and (kept or isinstance(e, ssl.SSLEOFError)):
+                    # A kept connection the server closed, or a fresh
+                    # handshake cut off mid-TLS (EOF in violation of
+                    # protocol: proxy/VPN node or Apple edge resetting
+                    # the handshake): once more on a new connection.
+                    # The request never completed, so re-sending is
+                    # the same retry login already allows.
+                    continue
                 raise HttpError(cause(e)) from e
             except HttpError:
                 conn.close()

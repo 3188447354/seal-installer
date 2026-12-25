@@ -22,9 +22,10 @@ _written = 0
 
 _REDACTIONS = [
     # 服务器地址：报错和日志都不带域名/URL（MJ 2026-12-24）。
+    # 前面是 / 的是包内路径（Payload/WeChat.app/WeChat），不是域名，别误伤。
     # 安装行是用户主动要的命令，不走这里。
     (re.compile(r"\b(?:https?|wss?)://[^\s<>\"')\]]+"), "服务器"),
-    (re.compile(r"(?<![\w@.-])(?!(?:com|org|net)\.)(?:[A-Za-z0-9-]+\.)+"
+    (re.compile(r"(?<![\w@./-])(?!(?:com|org|net)\.)(?:[A-Za-z0-9-]+\.)+"
                 r"(?:xyz|com|io|app|net|org|cc|cn)(?::\d+)?"
                 r"(?:/[^\s<>\"')\]]*)?"), "服务器"),
     # IPv6 地址（时间戳纯数字冒号串不命中：要求含十六进制字母）
