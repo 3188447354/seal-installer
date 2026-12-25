@@ -1,4 +1,4 @@
-"""-29004 对齐 Seal 官方 Anisette 用法：官方一台 ani.749863.xyz、声明身份原样、
+"""Anisette 用法：固定列表（自定义两台在前、官方在后）、声明身份原样、
 设备标识稳定只重建 ADI、-23782 兼容身份重试、GSA 指纹头。"""
 import plistlib
 import threading
@@ -15,7 +15,7 @@ LEGACY = {"client_info": "<MacBookPro13,3> <Mac OS X;10.12.6;16G29> "
           "user_agent": "akd/1.0 CFNetwork/811.5.4 Darwin/16.7.0"}
 
 
-class OfficialServersOnlyTest(unittest.TestCase):
+class FixedServersOnlyTest(unittest.TestCase):
     def test_chosen_and_added_settings_ignored(self):
         with mock.patch.object(vendor_state, "settings", return_value={
                 "anisette": "https://evil.example",

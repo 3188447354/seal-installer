@@ -1895,11 +1895,11 @@ class VendorCore:
         route = secret_store.vault_get_json(
             ctx.vault, accounts_mod.route_entry(
                 accounts_mod.normalize_email(email))) or {}
+        # 固定顺序：自定义服务器在前、官方在后。保存路线不再
+        # 插队（2026-12-25：保存的官方路线正是 init 被拒的身份），
+        # 只在轮到该服务器时给保存声明优先。
         servers = gsa.candidate_servers(None)
         saved = str(route.get("server") or "")
-        if saved in servers:
-            servers.remove(saved)
-            servers.insert(0, saved)
         for server in servers:
             if attempts >= 4:
                 break
@@ -1967,10 +1967,13 @@ class VendorCore:
                         # 两次 -20970 后直接停，current-Mac 从没试过）。
                         _log("login: attempt %d claim=%s Apple refused "
                              "at init before password proof; "
-                             "rotating claim" % (attempts, claim))
+                             "rotating server" % (attempts, claim))
                         refused.append(claim)
                         last = exc
-                        continue
+                        # 同一服务器换声明仍是同一被拒身份来源
+                        # （2026-12-25 官方两声明均 init -20970，
+                        # 换自定义服务器即成功）：直接换下一台。
+                        break
                     raise StepError(
                         "login",
                         "Apple ID 或密码不对，已停止。确认后重试。",
@@ -1986,9 +1989,11 @@ class VendorCore:
                 except gsa.Cancelled as exc:
                     raise CancelledError("login") from exc
                 except gsa.ServiceRefused as exc:
+                    # 客户端/身份被拒（503/-8004x）：同服务器换声明
+                    # 仍是同一来源，直接换下一台服务器。
                     refused.append(claim)
                     last = exc
-                    continue
+                    break
                 except gsa.NoCode as exc:
                     no_code.append(claim)
                     last = exc
@@ -2053,7 +2058,7 @@ class VendorCore:
                 return
         if isinstance(last, gsa.WrongPassword):
             message = ("Apple 在验密码前就拒绝了这个账号的登录请求"
-                       "（已换身份重试仍被拒），不是密码填错。"
+                       "（已换服务器重试仍被拒），不是密码填错。"
                        "稍后再重新登录。")
         elif isinstance(last, gsa.IdentityRefused):
             message = ("Apple 不认当前登录身份（环境不匹配），已自动换新身份重试仍失败。"

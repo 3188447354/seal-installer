@@ -805,18 +805,17 @@ def saved_route():
 
 
 def allowed_servers():
-    """Seal's official server, nothing else (MJ, 2026-12-23): no chosen,
-    added, saved or live-list server ever expands this set."""
+    """The fixed server list (MJ, 2026-12-25): no chosen, added, saved
+    or live-list server ever expands this set."""
     return list(anisette.SERVERS)
 
 
 def candidate_servers(client):
-    """Seal's official server only; a saved route naming any other
-    (removed) server is ignored."""
-    route = saved_route()
-    out = [route[0]] if route and route[0] in allowed_servers() else []
-    out += [s for s in allowed_servers() if s not in out]
-    return out
+    """Fixed list order (custom servers first, official last); a saved
+    route naming a removed server is ignored, and a saved route no
+    longer jumps the queue (2026-12-25: the saved official route is
+    exactly the identity Apple refuses at init)."""
+    return allowed_servers()
 
 
 def login(email, password, ask, status, store_client):

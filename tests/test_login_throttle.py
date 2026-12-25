@@ -32,8 +32,14 @@ def make_ctx(vault):
 
 
 class ServerListTest(unittest.TestCase):
-    def test_only_seal_official_server(self):
-        self.assertEqual(anisette.SERVERS, ["https://ani.749863.xyz"])
+    def test_custom_servers_first_official_last(self):
+        # MJ 2026-12-25 给定：两台自定义在前，官方保留最后。
+        # 真机证据：官方身份 init -20970，自定义同账号成功。
+        self.assertEqual(anisette.SERVERS, [
+            "https://mac-ani.jkcoxson.com",
+            "https://ani.iloader.app",
+            "https://ani.749863.xyz",
+        ])
 
 
 class FreshLoginThrottleTest(unittest.TestCase):

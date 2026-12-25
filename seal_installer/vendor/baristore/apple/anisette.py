@@ -3,7 +3,8 @@ Apple's ADI. The server never sees the Apple ID or password: it gets a
 random keychain identifier and relays Apple's provisioning blobs.
 
 Identity usage follows Seal's official route (AnisetteClient.swift,
-following iLoader/isideload): only Seal's official server below, and
+following iLoader/isideload): the fixed server list below (MJ-added
+custom servers first, Seal's official server last), and
 the client info each server advertises at /v3/client_info is used
 verbatim (only "<macOS;" becomes "<Mac OS X;"), paired with the user
 agent the server declared. Claiming a different, newer Mac than the
@@ -31,12 +32,14 @@ import uuid
 from .. import http, state
 from ..log import line as log
 
-# Seal 官方服务器，只用这一台（MJ 2026-12-23 给定，旧四台全部移除）。
-# 2026-12-23 实测 /v3/client_info 声明：
-#   <MacBookPro16,2> <Mac OS X;26.7.1;25G241> <com.apple.AuthKit/1 (com.apple.akd/1.0)>
-#   user_agent akd/1.0 CFNetwork/3860.100.1 Darwin/25.0.0
-# 登录时原样采用这对声明，不冒充、不改写（改写即 -29004）。
+# 登录服务器固定列表（MJ 2026-12-25 给定两台自定义在前、官方在后）。
+# 2026-12-25 真机：官方服务器声明身份在 SRP init 被 Apple -20970
+# 拒绝（两个账号、Seal 与安装器一致），自定义服务器同账号登录成功；
+# 故自定义优先，官方保留作最后候选。登录时原样采用各服务器
+# /v3/client_info 声明，不冒充、不改写（改写即 -29004）。
 SERVERS = [
+    "https://mac-ani.jkcoxson.com",
+    "https://ani.iloader.app",
     "https://ani.749863.xyz",
 ]
 
@@ -50,8 +53,7 @@ COMPATIBLE_MAC_USER_AGENT = "akd/1.0 CFNetwork/1410.1 Darwin/22.6.0"
 # Upstream BariStore 1.6.7 current-Mac claim: the identity is
 # provisioned under this client info too (state stamped by it), so the
 # declared environment is the minting environment. Tried only after
-# the advertised identity is refused, never first on the official
-# server (which already advertises a current Mac).
+# the advertised identity is refused, never first.
 CURRENT_MAC_CLIENT_INFO = "<MacBookPro18,3> <Mac OS X;26.6;25F84> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
 CURRENT_MAC_USER_AGENT = "AuthKit/1 (Macintosh; OS X 26.6) (com.apple.akd/1.0)"
 LEGACY_MAC_MARKER = "<Mac OS X;10.12.6;16G29>"
@@ -61,13 +63,13 @@ STOCK_CLIENTS = ("<MacBookPro13,2> <macOS;13.1;22C65>", "<MacBookPro15,1> <Mac O
 
 
 def chosen():
-    """No user-chosen server: only Seal's official server is ever used
-    (MJ, 2026-12-23). Any stale setting is ignored."""
+    """No user-chosen server setting: the fixed SERVERS list is used.
+    Any stale setting is ignored."""
     return None
 
 
 def added():
-    """No user-added servers: only Seal's official server is ever used."""
+    """No user-added servers beyond the fixed SERVERS list."""
     return []
 
 
