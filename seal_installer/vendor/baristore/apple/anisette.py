@@ -38,9 +38,10 @@ from ..log import line as log
 # 故自定义优先，官方保留作最后候选。登录时原样采用各服务器
 # /v3/client_info 声明，不冒充、不改写（改写即 -29004）。
 SERVERS = [
-    # 上游 BariStore 当前顺序，官方服务器保留最后。
-    "https://ani.iloader.app",
+    # iLoader 2.4.7 默认 jkcoxson 在前，其余沿用上游顺序，
+    # 官方服务器保留最后。
     "https://mac-ani.jkcoxson.com",
+    "https://ani.iloader.app",
     "https://ani.sidestore.io",
     "https://ani.sidestore.app",
     "https://ani.749863.xyz",
@@ -59,6 +60,13 @@ COMPATIBLE_MAC_USER_AGENT = "akd/1.0 CFNetwork/1410.1 Darwin/22.6.0"
 # the advertised identity is refused, never first.
 CURRENT_MAC_CLIENT_INFO = "<MacBookPro18,3> <Mac OS X;26.6;25F84> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
 CURRENT_MAC_USER_AGENT = "AuthKit/1 (Macintosh; OS X 26.6) (com.apple.akd/1.0)"
+# iLoader 2.4.7 / isideload 1.0.1 default client-info override
+# (nab138/isideload 629759e "Fix -29004 environment error"): the
+# identity is provisioned under this pair, stamped by it, so its
+# state file is separate from every older identity -- the same
+# effect as isideload renaming ani_state to ani_state_2.
+ILOADER_MAC_CLIENT_INFO = "<MacBookPro17,1> <Mac OS X;27.2.1;26B131> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
+ILOADER_MAC_USER_AGENT = "akd/1.0 CFNetwork/3896.200.61 Darwin/27.2.0"
 LEGACY_MAC_MARKER = "<Mac OS X;10.12.6;16G29>"
 # Stock client infos of anisette-v3-server/omnisette: every public server
 # that still hands them out runs Apple's Android library.
@@ -108,7 +116,8 @@ def mac_version(client):
 # shape after -23782 on the legacy identity; it is never tried first.
 ADVERTISED, COMPATIBLE_MAC = "advertised", "compatible-mac"
 CURRENT_MAC = "current-mac"
-CLAIMS = (ADVERTISED, CURRENT_MAC, COMPATIBLE_MAC)
+ILOADER_MAC = "iloader-mac"
+CLAIMS = (ADVERTISED, CURRENT_MAC, ILOADER_MAC, COMPATIBLE_MAC)
 
 
 def authentication_info(advertised):
@@ -123,7 +132,7 @@ def authentication_info(advertised):
 def fits(adv, claim):
     if claim == ADVERTISED:
         return True
-    if claim == CURRENT_MAC:
+    if claim in (CURRENT_MAC, ILOADER_MAC):
         # Upstream: only a server naming a Mac can claim another.
         return mac_version(adv["client_info"]) is not None
     if claim == COMPATIBLE_MAC:
@@ -135,6 +144,9 @@ def claim_info(claim, advertised):
     if claim == CURRENT_MAC:
         return {"client_info": CURRENT_MAC_CLIENT_INFO,
                 "user_agent": CURRENT_MAC_USER_AGENT}
+    if claim == ILOADER_MAC:
+        return {"client_info": ILOADER_MAC_CLIENT_INFO,
+                "user_agent": ILOADER_MAC_USER_AGENT}
     if claim == COMPATIBLE_MAC:
         return {"client_info": COMPATIBLE_MAC_CLIENT_INFO,
                 "user_agent": COMPATIBLE_MAC_USER_AGENT}
@@ -241,7 +253,8 @@ class Anisette:
         # ADI stamp = the environment that provisions it: advertised
         # for advertised/compatible (compatible re-declares the legacy
         # ADI), the current-Mac claim itself for current-mac.
-        stamp = (claim_info(claim, adv) if claim == CURRENT_MAC
+        stamp = (claim_info(claim, adv)
+                 if claim in (CURRENT_MAC, ILOADER_MAC)
                  else authentication_info(adv))
         return cls(server, claim_info(claim, adv), identity_info=stamp)
 

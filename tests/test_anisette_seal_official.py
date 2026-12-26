@@ -135,11 +135,13 @@ class GsaFingerprintTest(unittest.TestCase):
                          "com.mjorb.seal")
         self.assertEqual(gsa.APP["X-Apple-Client-App-Name"], "Seal")
         self.assertNotIn("Connection", h)
+        # iLoader 2.4.7 / isideload 1.0.1 序列号头
+        self.assertEqual(h["X-Apple-I-SRL-NO"], "C02000000000")
 
     def test_upstream_server_order_and_identity_budget(self):
         self.assertEqual(anisette.SERVERS[:2], [
-            "https://ani.iloader.app",
-            "https://mac-ani.jkcoxson.com"])
+            "https://mac-ani.jkcoxson.com",
+            "https://ani.iloader.app"])
         self.assertEqual(anisette.SERVERS[-1],
                          "https://ani.749863.xyz")
         self.assertEqual(gsa.IDENTITIES, 20)
@@ -245,20 +247,23 @@ class FreshLoginClaimOrderTest(unittest.TestCase):
     def test_first_attempt_current_mac_upstream_order(self):
         claims, _, exc = self._run([SimpleNamespace(email="a@b.com")])
         self.assertIsNone(exc)
-        self.assertEqual(claims, [(anisette.SERVERS[0], "current-mac")])
+        self.assertEqual(claims, [(anisette.SERVERS[0], "iloader-mac")])
 
     def test_legacy_refused_retries_compatible_same_server_no_reset(self):
         claims, resets, exc = self._run([
             gsa.IdentityRefused("-23782 legacy"),
+            gsa.IdentityRefused("-23782 legacy"),
             gsa.LegacyMacRefused("-23782"),
             SimpleNamespace(email="a@b.com")])
         self.assertIsNone(exc)
-        self.assertEqual(claims, [(anisette.SERVERS[0], "current-mac"),
+        self.assertEqual(claims, [(anisette.SERVERS[0], "iloader-mac"),
+                                  (anisette.SERVERS[0], "current-mac"),
                                   (anisette.SERVERS[0], "advertised"),
                                   (anisette.SERVERS[0], "compatible-mac")])
-        # current-mac 的 -23782 按 IdentityRefused forget 一次；
-        # advertised 的 LegacyMacRefused 不重置、直接兼容重试。
-        self.assertEqual(resets, [1])
+        # iloader-mac/current-mac 的 -23782 按 IdentityRefused
+        # 各 forget 一次；advertised 的 LegacyMacRefused 不重置、
+        # 直接兼容重试。
+        self.assertEqual(resets, [1, 1])
 
     def test_29004_remakes_identity_up_to_twenty_per_server(self):
         # 上游：-29004 forget 换全新身份，同服务器同声明重试，
@@ -268,7 +273,7 @@ class FreshLoginClaimOrderTest(unittest.TestCase):
         self.assertIsNotNone(exc)
         self.assertIn("账号本身没问题", str(exc))
         self.assertEqual(len(claims), 40)
-        self.assertTrue(all(c == "current-mac" for _s, c in claims))
+        self.assertTrue(all(c == "iloader-mac" for _s, c in claims))
         self.assertEqual([s for s, _c in claims[:20]],
                          [anisette.SERVERS[0]] * 20)
         self.assertEqual([s for s, _c in claims[20:]],

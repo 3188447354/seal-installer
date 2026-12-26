@@ -1916,8 +1916,10 @@ class VendorCore:
             # UA）；被拒后轮换上游 current-Mac 声明，其 ADI 按该
             # 声明 provision、戳与声明一致。保存路线优先；兼容
             # 身份只在保存路线证明需要或 -23782 后追加。
-            # 上游顺序：current-Mac 先，声明身份后。
-            claims = [anisette.CURRENT_MAC, anisette.ADVERTISED]
+            # iLoader 2.4.7 身份先，其次上游 current-Mac，
+            # 声明身份最后。
+            claims = [anisette.ILOADER_MAC, anisette.CURRENT_MAC,
+                      anisette.ADVERTISED]
             server_mismatched = 0
             saved_claim = str(route.get("claim") or "")
             if server == saved and saved_claim in claims:

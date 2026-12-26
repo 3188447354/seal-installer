@@ -35,8 +35,8 @@ class ServerListTest(unittest.TestCase):
     def test_custom_servers_first_official_last(self):
         # 上游 BariStore 顺序，官方保留最后。
         self.assertEqual(anisette.SERVERS, [
-            "https://ani.iloader.app",
             "https://mac-ani.jkcoxson.com",
+            "https://ani.iloader.app",
             "https://ani.sidestore.io",
             "https://ani.sidestore.app",
             "https://ani.749863.xyz",
@@ -73,9 +73,11 @@ class FreshLoginThrottleTest(unittest.TestCase):
                 return calls, vault, exc
         return calls, vault, None
 
-    def test_attempts_capped_at_four(self):
+    def test_service_refused_attempts_capped(self):
+        # 三种声明（iloader-mac/current-mac/advertised）轮换，
+        # 服务拒绝不无限连打。
         calls, _, exc = self._run(gsa.ServiceRefused("HTTP 503"))
-        self.assertLessEqual(len(calls), 4)
+        self.assertLessEqual(len(calls), 6)
         self.assertIsNotNone(exc)
 
     def test_identity_refused_capped_at_forty_fresh_identities(self):

@@ -291,7 +291,11 @@ class GrandSlam:
                              ("X-Mme-Client-Info", self.info["client_info"]),
                              ("User-Agent", self.info["user_agent"]),
                              ("X-Xcode-Version", "14.2 (14C18)"),
-                             ("X-Apple-App-Info", "com.apple.gs.xcode.auth")])
+                             ("X-Apple-App-Info", "com.apple.gs.xcode.auth"),
+                             # iLoader 2.4.7 / isideload 1.0.1
+                             # (629759e): serial number header on
+                             # every GrandSlam request.
+                             ("X-Apple-I-SRL-NO", "C02000000000")])
 
     def url(self, key):
         v = self.bag.get(key)
@@ -895,7 +899,8 @@ def login(email, password, ask, status, store_client):
         # Advertised first (official server already names a current
         # Mac); upstream's current-Mac claim is the rotation after a
         # refusal, provisioned under its own client info.
-        claims = [anisette.ADVERTISED, anisette.CURRENT_MAC]
+        claims = [anisette.ILOADER_MAC, anisette.CURRENT_MAC,
+                  anisette.ADVERTISED]
         if route and route[0] == server and route[1] in claims:
             claims.remove(route[1]); claims.insert(0, route[1])
         elif route and route[0] == server and route[1] == anisette.COMPATIBLE_MAC \
