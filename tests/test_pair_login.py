@@ -680,6 +680,42 @@ class WebEntryTest(unittest.TestCase):
                               {"action": "login_only", "email": "", "password": "x"})
         self.assertEqual(status, 400)
 
+    def test_login_draft_survives_page_reload_and_failure(self):
+        def runner(mode, callbacks, cancelled, app=None, options=None):
+            raise RuntimeError("login failed")
+
+        server, session, csrf = self.make(runner)
+        status, _ = self.post(server, session, csrf, "/api/action", {
+            "action": "set_login_draft",
+            "email": "user@example.com",
+            "password": "draft-secret",
+        })
+        self.assertEqual(status, 200)
+        status, body = self.post(server, session, csrf, "/api/action",
+                                 {"action": "get_login_draft"})
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["email"], "user@example.com")
+        self.assertEqual(json.loads(body)["password"], "draft-secret")
+        # 草稿不进状态快照
+        snapshot = json.dumps(server.bridge.snapshot(), ensure_ascii=False)
+        self.assertNotIn("draft-secret", snapshot)
+        # 登录失败后仍可恢复，成功后页面再清
+        status, _ = self.post(server, session, csrf, "/api/action", {
+            "action": "login_only", "email": "user@example.com",
+            "password": "draft-secret",
+        })
+        self.assertEqual(status, 200)
+        wait_for(lambda: server.bridge.phase == "failed")
+        status, body = self.post(server, session, csrf, "/api/action",
+                                 {"action": "get_login_draft"})
+        self.assertEqual(json.loads(body)["password"], "draft-secret")
+        status, _ = self.post(server, session, csrf, "/api/action",
+                              {"action": "clear_login_draft"})
+        self.assertEqual(status, 200)
+        status, body = self.post(server, session, csrf, "/api/action",
+                                 {"action": "get_login_draft"})
+        self.assertEqual(json.loads(body)["password"], "")
+
     def test_export_pairing_requires_confirm(self):
         raw = pairing_bytes()
         server, session, csrf = self.make(

@@ -356,6 +356,8 @@ class PageInitTest(unittest.TestCase):
             # 登录/双重认证：页内流程不弹抽屉盖验证码、错误内联、
             # 取消真取消、提交失败按钮恢复、验证码格当前格高亮
             'id="login-error"', "renderLoginState", "loginSubmitting",
+            "set_login_draft", "get_login_draft", "clear_login_draft",
+            "syncLoginDraft(true)", "restoreLoginDraft()",
             '!(state.mode === "login" && view === "addaccount")',
             "验证码不对，请重新输入。", "vh-error", "code-box.active",
             "回答没送达，请再试一次。", 'action({action: "cancel"})',

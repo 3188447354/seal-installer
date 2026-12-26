@@ -5971,6 +5971,7 @@ function render(state) {
   renderLoginState(state);
   if (state.phase === "done" && prevPhase === "running" &&
       state.mode === "login" && view === "addaccount") {
+    clearLoginDraft();
     setTimeout(() => { if (view === "addaccount") setView("account"); }, 600);
   }
   if (state.phase !== "running" && prevPhase === "running") {
@@ -6184,17 +6185,81 @@ function renderLoginState(state) {
   }
   updateLoginButton();
 }
+/* 添加账号草稿只同步到本机服务内存：切后台页面重载、登录
+   失败、取消再进都不丢；不写 localStorage，成功后清掉。 */
+let loginDraftTimer = null;
+function syncLoginDraft(keepalive) {
+  const payload = {action: "set_login_draft",
+    email: $("login-email").value,
+    password: $("login-password").value};
+  if (keepalive) {
+    try {
+      fetch("/api/action", {
+        method: "POST", credentials: "same-origin", keepalive: true,
+        headers: {"Content-Type": "application/json",
+          "X-Seal-Request": "1", "X-Seal-CSRF": csrf,
+          "X-Seal-Session": sessionToken},
+        body: JSON.stringify(payload)
+      }).catch(() => {});
+    } catch (e) {}
+    return;
+  }
+  api("/api/action", {method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify(payload)}).catch(() => {});
+}
+function scheduleLoginDraft() {
+  if (loginDraftTimer) clearTimeout(loginDraftTimer);
+  loginDraftTimer = setTimeout(() => {
+    loginDraftTimer = null;
+    syncLoginDraft(false);
+  }, 250);
+}
+async function restoreLoginDraft() {
+  try {
+    const result = await api("/api/action", {method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({action: "get_login_draft"})});
+    if (result.status !== 200 || !result.data) return;
+    const email = result.data.email || "";
+    const password = result.data.password || "";
+    if (!$("login-email").value && email) {
+      $("login-email").value = email;
+    }
+    if (!$("login-password").value && password &&
+        $("login-email").value.trim().toLowerCase() ===
+          email.trim().toLowerCase()) {
+      $("login-password").value = password;
+    }
+    updateLoginButton();
+  } catch (e) {}
+}
+function clearLoginDraft() {
+  $("login-email").value = "";
+  $("login-password").value = "";
+  api("/api/action", {method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({action: "clear_login_draft"})})
+    .catch(() => {});
+  updateLoginButton();
+}
 function openAddAccount(replacing, email) {
   replacingAccount = !!replacing;
   loginSubmitting = false;
   verifyMode = false;
   $("verify-stack").classList.add("hidden");
   document.querySelector(".add-stack").classList.remove("hidden");
-  $("login-email").value = email || "";
-  $("login-password").value = "";
+  if (email) {
+    if ($("login-email").value.trim().toLowerCase() !==
+        email.trim().toLowerCase()) {
+      $("login-password").value = "";
+    }
+    $("login-email").value = email;
+  }
   setLoginError("");
   updateLoginButton();
   setView("addaccount");
+  restoreLoginDraft();
 }
 const viewScroll = {};
 function setView(next) {
@@ -6397,9 +6462,13 @@ function scrollFieldIntoView(field) {
   $(id).addEventListener("input", () => {
     setLoginError("");
     updateLoginButton();
+    scheduleLoginDraft();
   });
   /* 钥匙串自动填充不一定触发 input，change/focus 也刷新按钮 */
-  $(id).addEventListener("change", updateLoginButton);
+  $(id).addEventListener("change", () => {
+    updateLoginButton();
+    scheduleLoginDraft();
+  });
   $(id).addEventListener("focus", () => {
     updateLoginButton();
     scrollFieldIntoView($(id));
@@ -6420,7 +6489,7 @@ $("login-button").addEventListener("click", async () => {
   const password = $("login-password").value;
   if (!email) { try { $("login-email").focus({preventScroll: true}); } catch (e) { $("login-email").focus(); } return; }
   if (!password) { try { $("login-password").focus({preventScroll: true}); } catch (e) { $("login-password").focus(); } return; }
-  $("login-password").value = "";
+  syncLoginDraft(false);
   setLoginError("");
   loginSubmitting = true;
   updateLoginButton();
@@ -6863,16 +6932,20 @@ document.addEventListener("focusin", (event) => {
 document.addEventListener("visibilitychange", () => {
   /* 切后台前同步存页面/页签（keepalive 补发服务端），
      回来停在原处并刷新数据，不回已安装 */
-  if (document.hidden) persistUi(true);
+  if (document.hidden) { persistUi(true); syncLoginDraft(true); }
   else { syncPager(); poll(true); }
 });
-window.addEventListener("pagehide", () => persistUi(true));
+window.addEventListener("pagehide", () => {
+  persistUi(true);
+  syncLoginDraft(true);
+});
 window.addEventListener("pageshow", () => { syncPager(); poll(true); });
 
 async function bootstrapSession() {
   /* 有存的令牌先直接用，失效时 api() 自动恢复；
      没有就走恢复链（引导码 → 记住口令 → 口令框）。 */
   if (!sessionToken) await recoverSession();
+  restoreLoginDraft();
   poll(true);  /* 打开页面立即触发更新检查，不等周期 */
 }
 

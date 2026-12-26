@@ -47,6 +47,7 @@ BOOTSTRAP_TTL = 5 * 60  # 引导码有效期（秒）
 SESSION_TTL = 30 * 60  # 会话滑动有效期（秒）
 SESSION_ABSOLUTE_TTL = 12 * 60 * 60  # 解锁后服务保持，刷新切页不重输口令
 QUESTION_TIMEOUT = 10 * 60  # 提问等待上限（秒），配对等待与此对齐
+LOGIN_DRAFT_TTL = 30 * 60  # 添加账号草稿只放内存，切后台重载后恢复
 MAX_BODY = 16 * 1024
 # /api/action 可带 icon_png_base64（PNG ≤2 MB，base64 约 2.8 MB）
 MAX_ACTION_BODY = 3 * 1024 * 1024
@@ -56,6 +57,7 @@ ALLOWED_ACTIONS = frozenset({
     "start", "answer", "cancel", "quit",
     "install_app", "refresh_app", "refresh_all", "delete_app",
     "pair_only", "login_only", "check_connection",
+    "set_login_draft", "get_login_draft", "clear_login_draft",
     "select_account", "delete_account", "set_tab", "set_ui",
     "set_remember_passphrase", "refresh_list", "clear_log",
     "refresh_portal_apps", "export_certificate", "import_certificate",
@@ -875,6 +877,12 @@ class GuideServer:
         self.bridge.update_provider = self._update_state_snapshot
         self._active_posts = 0
         self._active_posts_lock = threading.Lock()
+        # 添加账号表单草稿：只存进程内存，不进快照/日志/磁盘。
+        # a-Shell 切后台常重载页面，回来靠它恢复账号密码；
+        # 登录失败也保留，成功后由页面清掉，超时自动失效。
+        self._login_draft = {"email": "", "password": "",
+                             "expires": 0.0}
+        self._login_draft_lock = threading.Lock()
 
     # ---------- 生命周期 ----------
 
@@ -1540,6 +1548,35 @@ class GuideServer:
                 cert_email=payload.get("cert_email"),
                 cert_return=payload.get("cert_return"))
             return 200, {"ok": True}
+        if action in ("set_login_draft", "get_login_draft",
+                      "clear_login_draft"):
+            if action == "clear_login_draft":
+                with self._login_draft_lock:
+                    self._login_draft = {"email": "", "password": "",
+                                         "expires": 0.0}
+                return 200, {"ok": True}
+            if action == "get_login_draft":
+                with self._login_draft_lock:
+                    draft = dict(self._login_draft)
+                    if draft["expires"] <= time.monotonic():
+                        self._login_draft = {
+                            "email": "", "password": "", "expires": 0.0}
+                        draft = dict(self._login_draft)
+                return 200, {"ok": True, "email": draft["email"],
+                             "password": draft["password"]}
+            email = payload.get("email")
+            password = payload.get("password")
+            if not isinstance(email, str) or len(email) > 254 \
+                    or not isinstance(password, str) \
+                    or len(password) > 512:
+                return 400, {"ok": False, "error": "账号草稿无效"}
+            with self._login_draft_lock:
+                self._login_draft = {
+                    "email": email,
+                    "password": password,
+                    "expires": time.monotonic() + LOGIN_DRAFT_TTL,
+                }
+            return 200, {"ok": True}
         if action == "refresh_portal_apps":
             email = str(payload.get("email") or "").strip()
             if not email or self.app_service is None:
@@ -1848,6 +1885,12 @@ class GuideServer:
             if not isinstance(password, str) or not password or len(password) > 512:
                 return 400, {"ok": False, "error": "请输入密码"}
             # 添加/重新验证账号：跳过已存会话，成功后新增或更新该账号；密码只进内存。
+            with self._login_draft_lock:
+                self._login_draft = {
+                    "email": email.strip(),
+                    "password": password,
+                    "expires": time.monotonic() + LOGIN_DRAFT_TTL,
+                }
             if not self._start_run("login", options={
                 "force_login": True,
                 "email": email.strip(),
