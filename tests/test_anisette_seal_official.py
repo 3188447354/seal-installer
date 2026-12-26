@@ -129,6 +129,9 @@ class GsaFingerprintTest(unittest.TestCase):
         # 上游 BariStore 原样（复刻）：14.2、无 Connection 头
         self.assertEqual(h["X-Xcode-Version"], "14.2 (14C18)")
         self.assertEqual(h["X-Apple-App-Info"], "com.apple.gs.xcode.auth")
+        self.assertEqual(h["X-Apple-I-Client-Bundle-Id"],
+                         "com.mjorb.seal")
+        self.assertEqual(h["X-Apple-Client-App-Name"], "Seal")
         self.assertNotIn("Connection", h)
 
     def test_plist_post_html_diagnostic_hides_body(self):

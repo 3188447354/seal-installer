@@ -281,7 +281,13 @@ class GrandSlam:
                              ("X-Mme-Client-Info", self.info["client_info"]),
                              ("User-Agent", self.info["user_agent"]),
                              ("X-Xcode-Version", "14.2 (14C18)"),
-                             ("X-Apple-App-Info", "com.apple.gs.xcode.auth")])
+                             ("X-Apple-App-Info", "com.apple.gs.xcode.auth"),
+                             # 2026-12-25 起 Apple 对不表明应用身份的
+                             # GSA init 直接回 -20970（验密码前）。
+                             # 表明 Seal 自身，不冒充其他应用。
+                             ("X-Apple-I-Client-Bundle-Id",
+                              "com.mjorb.seal"),
+                             ("X-Apple-Client-App-Name", "Seal")])
 
     def url(self, key):
         v = self.bag.get(key)
