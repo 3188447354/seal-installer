@@ -157,6 +157,8 @@ def advertised(client, server):
     info = {"client_info": info["client_info"], "user_agent": str(info.get("user_agent") or "")}
     if android_adi(info) or not info["client_info"].strip():
         raise RuntimeError("登录服务器身份类型不对，Apple 会拒绝（-80046）")
+    if "com.apple.dt.Xcode" in info["client_info"]:
+        raise RuntimeError("登录服务器声明了 Xcode 身份，Apple 会在登录初始化时拒绝")
     return info
 
 
@@ -211,8 +213,17 @@ class Anisette:
         try:
             with open(self.state_path(), "rb") as f:
                 d = plistlib.load(f)
-            if len(d["keychain_identifier"]) == 16 and d["adi_pb"]:
-                self.keychain_id, self.adi_pb = bytes(d["keychain_identifier"]), bytes(d["adi_pb"])
+            if len(d["keychain_identifier"]) == 16:
+                self.keychain_id = bytes(d["keychain_identifier"])
+                stored_pair = (str(d.get("client_info") or ""),
+                               str(d.get("user_agent") or ""))
+                current_pair = (self.identity_info["client_info"],
+                                self.identity_info["user_agent"])
+                # 旧条目没有身份对元数据时沿用；有元数据且任一项
+                # 变化时只保留设备标识，ADI 按新声明重新 provision。
+                if d.get("adi_pb") and (not any(stored_pair)
+                                        or stored_pair == current_pair):
+                    self.adi_pb = bytes(d["adi_pb"])
             if d.get("via") in fallbacks(server):
                 self.via = d["via"]
         except (OSError, ValueError, KeyError, TypeError, plistlib.InvalidFileException):
@@ -267,7 +278,9 @@ class Anisette:
             pass
 
     def _save(self):
-        d = {"keychain_identifier": self.keychain_id}
+        d = {"keychain_identifier": self.keychain_id,
+             "client_info": self.identity_info["client_info"],
+             "user_agent": self.identity_info["user_agent"]}
         if self.adi_pb:
             d["adi_pb"] = self.adi_pb
         if self.via != self.server:

@@ -188,6 +188,29 @@ class UrlBagFailed(RuntimeError):
     """gsa.apple.com gave no URL bag: Apple, not the anisette server."""
 
 
+class GsaResponseError(RuntimeError):
+    """A non-plist or HTTP-error GrandSlam response, with only safe
+    diagnostic fields (never the response body)."""
+
+    def __init__(self, status, content_type, response_kind):
+        self.status = status
+        self.content_type = content_type or "unknown"
+        self.response_kind = response_kind
+        super().__init__(
+            "HTTP %d from Apple (content_type=%s, response_kind=%s)"
+            % (status, self.content_type, response_kind))
+
+
+def _response_kind(content_type, text):
+    kind = (content_type or "").lower()
+    head = text[:512].decode("utf-8", "replace").lstrip().lower()
+    if "html" in kind or head.startswith(("<!doctype html", "<html")):
+        return "html"
+    if "plist" in kind or head.startswith(("<?xml", "<plist", "<dict")):
+        return "plist"
+    return "other"
+
+
 class GrandSlam:
     def __init__(self, server, adv, claim, cached_bag=None, on_bag=None):
         self.http = http_client()
@@ -284,19 +307,28 @@ class GrandSlam:
             text = r.read()
         except http.HttpError as e:
             raise RuntimeError(str(e)) from e
+        content_type = r.headers.get("Content-Type") or ""
+        response_kind = _response_kind(content_type, text)
         if r.status in (429, 503):
-            raise RuntimeError("HTTP %d from Apple" % r.status)
+            log("gsa: HTTP %d content_type=%s response_kind=%s"
+                % (r.status, content_type or "unknown", response_kind))
+            raise GsaResponseError(r.status, content_type, response_kind)
         if not r.ok:
             # GrandSlam explains some refusals (401) in a plist with a Status.
             d = bare_plist(text)
             if d and isinstance(d.get("Response"), dict) and "Status" in d["Response"]:
-                log("gsa: HTTP %d with a Status" % r.status)
+                log("gsa: HTTP %d with a Status content_type=%s "
+                    "response_kind=%s"
+                    % (r.status, content_type or "unknown", response_kind))
                 return d["Response"]
-            raise RuntimeError("HTTP %d from Apple: %s" % (r.status, text[:200].decode("utf-8", "replace")))
+            log("gsa: HTTP %d content_type=%s response_kind=%s"
+                % (r.status, content_type or "unknown", response_kind))
+            raise GsaResponseError(r.status, content_type, response_kind)
         d = bare_plist(text)
         if d is None:
-            raise RuntimeError("Apple answered with something that is not a plist: "
-                               % text[:200].decode("utf-8", "replace"))
+            log("gsa: HTTP %d content_type=%s response_kind=%s"
+                % (r.status, content_type or "unknown", response_kind))
+            raise GsaResponseError(r.status, content_type, response_kind)
         return d["Response"] if isinstance(d.get("Response"), dict) else d
 
     def headers(self):

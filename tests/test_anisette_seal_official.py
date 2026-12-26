@@ -59,6 +59,17 @@ class AdvertisedIdentityTest(unittest.TestCase):
                                     "user_agent": ""})
         self.assertEqual(info["user_agent"], "akd/1.0 CFNetwork/808.1.4")
 
+    def test_advertised_xcode_identity_rejected(self):
+        client = SimpleNamespace(get=lambda url, timeout=30: SimpleNamespace(
+            ok=True,
+            json=lambda: {
+                "client_info": "<MacBookPro18,3> <Mac OS X;26.6;25F84> "
+                               "<com.apple.dt.Xcode/1>",
+                "user_agent": "akd/1.0",
+            }))
+        with self.assertRaisesRegex(RuntimeError, "Xcode 身份"):
+            anisette.advertised(client, anisette.SERVERS[0])
+
     def test_compatible_only_for_legacy_identity(self):
         self.assertTrue(anisette.fits(LEGACY, anisette.COMPATIBLE_MAC))
         newer = {"client_info": "<MacBookPro18,3> <Mac OS X;26.6;25F84>",
@@ -119,6 +130,30 @@ class GsaFingerprintTest(unittest.TestCase):
         self.assertEqual(h["X-Xcode-Version"], "14.2 (14C18)")
         self.assertEqual(h["X-Apple-App-Info"], "com.apple.gs.xcode.auth")
         self.assertNotIn("Connection", h)
+
+    def test_plist_post_html_diagnostic_hides_body(self):
+        gs = self._gs()
+        body = b"<html>secret-token</html>"
+        gs.http = SimpleNamespace(post=lambda *a, **kw: SimpleNamespace(
+            status=503, ok=False,
+            headers={"Content-Type": "text/html"},
+            read=lambda: body))
+        with self.assertRaises(gsa.GsaResponseError) as cm:
+            gs.plist_post("https://gsa.apple.com/test", {})
+        self.assertEqual(cm.exception.status, 503)
+        self.assertEqual(cm.exception.response_kind, "html")
+        self.assertNotIn("secret-token", str(cm.exception))
+
+    def test_plist_post_non_plist_success_is_structured_error(self):
+        gs = self._gs()
+        gs.http = SimpleNamespace(post=lambda *a, **kw: SimpleNamespace(
+            status=200, ok=True,
+            headers={"Content-Type": "text/plain"},
+            read=lambda: b"not a plist"))
+        with self.assertRaises(gsa.GsaResponseError) as cm:
+            gs.plist_post("https://gsa.apple.com/test", {})
+        self.assertEqual(cm.exception.status, 200)
+        self.assertEqual(cm.exception.response_kind, "other")
 
     def test_error_classification(self):
         with self.assertRaises(gsa.IdentityRefused) as cm:
@@ -244,6 +279,35 @@ class VaultIdentityMigrationTest(unittest.TestCase):
         core._inject_anisette_identity(ctx, gs)
         self.assertEqual(gs.anisette.keychain_id, kid)
         self.assertEqual(gs.anisette.adi_pb, b"good-adi")
+
+    def test_user_agent_change_keeps_identifier_but_drops_adi(self):
+        vault = FakeVault()
+        kid = bytes(range(16))
+        core, ctx, gs = self._core_ctx_gs(vault)
+        import os
+        filename = os.path.basename(gs.anisette.state_path())
+        vault.set(secret_store.ANISETTE_IDENTITY_PREFIX + filename,
+                  plistlib.dumps({
+                      "keychain_identifier": kid,
+                      "adi_pb": b"old-adi",
+                      "client_info": LEGACY["client_info"],
+                      "user_agent": "akd/1.0 CFNetwork/old",
+                  }))
+        core._inject_anisette_identity(ctx, gs)
+        self.assertEqual(gs.anisette.keychain_id, kid)
+        self.assertIsNone(gs.anisette.adi_pb)
+
+    def test_capture_records_identity_pair(self):
+        vault = FakeVault()
+        core, ctx, gs = self._core_ctx_gs(vault)
+        gs.anisette.adi_pb = b"adi"
+        core._capture_anisette_identity(ctx, gs)
+        import os
+        filename = os.path.basename(gs.anisette.state_path())
+        data = plistlib.loads(vault.get(
+            secret_store.ANISETTE_IDENTITY_PREFIX + filename))
+        self.assertEqual(data["client_info"], LEGACY["client_info"])
+        self.assertEqual(data["user_agent"], LEGACY["user_agent"])
 
     def test_forget_clears_adi_keeps_identifier(self):
         vault = FakeVault()

@@ -1946,9 +1946,15 @@ class VendorCore:
                 if attempts:
                     time.sleep(3 * attempts)
                 attempts += 1
-                _log("login: attempt %d claim=%s "
-                     "client_info=%s adi=%s"
-                     % (attempts, claim, (getattr(gs, "info", None) or {}).get("client_info", ""),
+                info = getattr(gs, "info", None) or {}
+                user_agent = str(info.get("user_agent") or "")
+                ua_family = ("akd" if user_agent.startswith("akd/")
+                             else "authkit" if user_agent.startswith("AuthKit/")
+                             else "other")
+                _log("login: attempt %d identity_source=%s claim=%s "
+                     "client_info=%s user_agent_family=%s adi=%s"
+                     % (attempts, claim, claim, info.get("client_info", ""),
+                        ua_family,
                         "present" if getattr(gs.anisette, "adi_pb", None)
                         else "absent, will provision fresh"))
                 ctx.event(
@@ -2118,8 +2124,19 @@ class VendorCore:
                 keychain_id, adi_pb = b"", b""
             if len(keychain_id) == 16:
                 gs.anisette.keychain_id = keychain_id
-                # 无 adi_pb = ADI 已作废待按声明身份重建，设备标识不变。
-                gs.anisette.adi_pb = adi_pb or None
+                stored_pair = (str(data.get("client_info") or ""),
+                               str(data.get("user_agent") or ""))
+                identity_info = getattr(gs.anisette, "identity_info", {}) or {}
+                current_pair = (str(identity_info.get("client_info") or ""),
+                                str(identity_info.get("user_agent") or ""))
+                # 旧条目无身份对元数据时沿用 ADI；元数据存在且
+                # client_info/user_agent 任一变化时，只保留设备标识，
+                # ADI 按新声明重新 provision，避免声明与 ADI 不一致。
+                if any(stored_pair) and stored_pair != current_pair:
+                    gs.anisette.adi_pb = None
+                else:
+                    # 无 adi_pb = ADI 已作废待按声明身份重建，设备标识不变。
+                    gs.anisette.adi_pb = adi_pb or None
                 return
         # 该声明身份还没有 ADI：用跨服务器稳定的设备标识去 provision，
         # 官方服务器看到的始终是同一台设备（Seal 同款）。
@@ -2151,7 +2168,13 @@ class VendorCore:
                 continue
             if len(keychain_id) != 16:
                 continue
-            if name.endswith("-" + filename.removeprefix("anisette-")) and adi_pb:
+            stored_pair = (str(data.get("client_info") or ""),
+                           str(data.get("user_agent") or ""))
+            identity_info = getattr(gs.anisette, "identity_info", {}) or {}
+            current_pair = (str(identity_info.get("client_info") or ""),
+                            str(identity_info.get("user_agent") or ""))
+            if name.endswith("-" + filename.removeprefix("anisette-")) and adi_pb \
+                    and (not any(stored_pair) or stored_pair == current_pair):
                 gs.anisette.keychain_id = keychain_id
                 gs.anisette.adi_pb = adi_pb
                 return
@@ -2177,10 +2200,13 @@ class VendorCore:
                 ctx.vault.set(secret_store.ANISETTE_IDENTIFIER,
                               bytes(gs.anisette.keychain_id))
             if gs.anisette.adi_pb:
+                identity_info = getattr(gs.anisette, "identity_info", {}) or {}
                 raw = plistlib.dumps(
                     {
                         "keychain_identifier": gs.anisette.keychain_id,
                         "adi_pb": gs.anisette.adi_pb,
+                        "client_info": str(identity_info.get("client_info") or ""),
+                        "user_agent": str(identity_info.get("user_agent") or ""),
                     },
                     fmt=plistlib.FMT_XML,
                 )
@@ -2198,10 +2224,14 @@ class VendorCore:
             keychain_id = bytes(gs.anisette.keychain_id)
             if len(keychain_id) != 16:
                 return
+            identity_info = getattr(gs.anisette, "identity_info", {}) or {}
             ctx.vault.set(
                 secret_store.ANISETTE_IDENTITY_PREFIX + filename,
-                plistlib.dumps({"keychain_identifier": keychain_id},
-                               fmt=plistlib.FMT_XML))
+                plistlib.dumps({
+                    "keychain_identifier": keychain_id,
+                    "client_info": str(identity_info.get("client_info") or ""),
+                    "user_agent": str(identity_info.get("user_agent") or ""),
+                }, fmt=plistlib.FMT_XML))
             if ctx.vault.get(secret_store.ANISETTE_IDENTIFIER) != keychain_id:
                 ctx.vault.set(secret_store.ANISETTE_IDENTIFIER, keychain_id)
         except Exception:
