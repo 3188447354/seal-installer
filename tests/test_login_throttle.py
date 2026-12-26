@@ -33,9 +33,9 @@ def make_ctx(vault):
 
 class ServerListTest(unittest.TestCase):
     def test_custom_servers_first_official_last(self):
-        # MJ 2026-12-25 给定：两台自定义在前，官方保留最后。
-        # 真机证据：官方身份 init -20970，自定义同账号成功。
+        # Gnoix 默认节点在前，原两台自定义随后，官方保留最后。
         self.assertEqual(anisette.SERVERS, [
+            "https://new.ani.sidestore.io",
             "https://mac-ani.jkcoxson.com",
             "https://ani.iloader.app",
             "https://ani.749863.xyz",
@@ -72,9 +72,9 @@ class FreshLoginThrottleTest(unittest.TestCase):
                 return calls, vault, exc
         return calls, vault, None
 
-    def test_attempts_capped_at_three(self):
+    def test_attempts_capped_at_four(self):
         calls, _, exc = self._run(gsa.ServiceRefused("HTTP 503"))
-        self.assertLessEqual(len(calls), 3)
+        self.assertLessEqual(len(calls), 4)
         self.assertIsNotNone(exc)
 
     def test_identity_refused_capped_at_four_fresh_identities(self):

@@ -120,6 +120,8 @@ class GsaFingerprintTest(unittest.TestCase):
     def _gs(self):
         gs = gsa.GrandSlam.__new__(gsa.GrandSlam)
         gs.info = anisette.claim_info(anisette.ADVERTISED, LEGACY)
+        gs.presented_info = {"client_info": gsa.GNOIX_CLIENT_INFO,
+                             "user_agent": gsa.GNOIX_USER_AGENT}
         return gs
 
     def test_base_headers_match_upstream(self):
@@ -133,6 +135,29 @@ class GsaFingerprintTest(unittest.TestCase):
                          "com.mjorb.seal")
         self.assertEqual(h["X-Apple-Client-App-Name"], "Seal")
         self.assertNotIn("Connection", h)
+
+    def test_auth_headers_replicate_gnoix(self):
+        h = dict(self._gs().base_headers(False, auth=True).pairs)
+        self.assertEqual(h["X-Mme-Client-Info"], gsa.GNOIX_CLIENT_INFO)
+        self.assertEqual(h["User-Agent"], gsa.GNOIX_USER_AGENT)
+        self.assertEqual(h["X-Xcode-Version"], "27.0 (27A5218g)")
+        self.assertEqual(h["Connection"], "close")
+        self.assertEqual(anisette.SERVERS[0],
+                         "https://new.ani.sidestore.io")
+
+    def test_cpd_and_pairs_replicate_gnoix(self):
+        headers = anisette.Headers("mid", "otp", "17106176",
+                                   "device-id", "local-user")
+        pairs = dict(headers.pairs())
+        self.assertEqual(pairs["X-Apple-I-MD-LU"], "local-user")
+        self.assertEqual(pairs["X-Apple-I-SRL-NO"], "C02Z1234MD6R")
+        cpd = headers.cpd(gsa.GNOIX_CLIENT_INFO)
+        self.assertIs(cpd["bootstrap"], True)
+        self.assertIs(cpd["pbe"], False)
+        self.assertEqual(cpd["X-Apple-I-MD-RINFO"], 17106176)
+        self.assertEqual(cpd["X-MMe-Client-Info"],
+                         gsa.GNOIX_CLIENT_INFO)
+        self.assertEqual(cpd["X-Apple-I-TimeZone"], "CST")
 
     def test_plist_post_html_diagnostic_hides_body(self):
         gs = self._gs()

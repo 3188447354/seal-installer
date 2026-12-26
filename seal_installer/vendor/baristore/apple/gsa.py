@@ -211,6 +211,14 @@ def _response_kind(content_type, text):
     return "other"
 
 
+# Gnoix/AltSign 呈现给 GSA 的固定现代 Mac 身份。ADI 仍按
+# anisette 服务器声明身份 provision，登录请求统一呈现这一套。
+GNOIX_CLIENT_INFO = ("<Mac15,7> <Mac OS X;15.3.1;24D70> "
+                     "<com.apple.AuthKit/1 (com.apple.akd/1.0)>")
+GNOIX_USER_AGENT = ("AuthKit/1 (Macintosh; Mac OS X 15.3.1) "
+                    "(com.apple.dt.Xcode/16.2)")
+
+
 class GrandSlam:
     def __init__(self, server, adv, claim, cached_bag=None, on_bag=None):
         self.http = http_client()
@@ -220,6 +228,8 @@ class GrandSlam:
         self.anisette = a
         self.anisette_lock = threading.Lock()
         self.info = a.info
+        self.presented_info = {"client_info": GNOIX_CLIENT_INFO,
+                               "user_agent": GNOIX_USER_AGENT}
         self.recent = None
         self.failed_headers = None
         cached, saved_at = _cached_urls(cached_bag)
@@ -275,19 +285,25 @@ class GrandSlam:
         self.bag = dict(BUILTIN_URLS)
         self.bag_source = "builtin"
 
-    def base_headers(self, as_json):
+    def base_headers(self, as_json, auth=False):
         kind = "application/json" if as_json else "text/x-xml-plist"
-        return http.Headers([("Content-Type", kind), ("Accept", kind),
-                             ("X-Mme-Client-Info", self.info["client_info"]),
-                             ("User-Agent", self.info["user_agent"]),
-                             ("X-Xcode-Version", "14.2 (14C18)"),
-                             ("X-Apple-App-Info", "com.apple.gs.xcode.auth"),
-                             # 2026-12-25 起 Apple 对不表明应用身份的
-                             # GSA init 直接回 -20970（验密码前）。
-                             # 表明 Seal 自身，不冒充其他应用。
-                             ("X-Apple-I-Client-Bundle-Id",
-                              "com.mjorb.seal"),
-                             ("X-Apple-Client-App-Name", "Seal")])
+        info = self.presented_info if auth else self.info
+        pairs = [("Content-Type", kind), ("Accept", kind),
+                 ("X-Mme-Client-Info", info["client_info"]),
+                 ("User-Agent", info["user_agent"]),
+                 ("X-Xcode-Version",
+                  "27.0 (27A5218g)" if auth else "14.2 (14C18)"),
+                 ("X-Apple-App-Info", "com.apple.gs.xcode.auth"),
+                 # 2026-12-25 起 Apple 对不表明应用身份的
+                 # GSA init 直接回 -20970（验密码前）。
+                 # 表明 Seal 自身，不冒充其他应用。
+                 ("X-Apple-I-Client-Bundle-Id", "com.mjorb.seal"),
+                 ("X-Apple-Client-App-Name", "Seal")]
+        if auth:
+            # Gnoix/AltSign 登录请求头形态。
+            pairs += [("Connection", "close"),
+                      ("Accept-Language", "en-us")]
+        return http.Headers(pairs)
 
     def url(self, key):
         v = self.bag.get(key)
@@ -299,8 +315,8 @@ class GrandSlam:
             raise RuntimeError("Apple's URL bag gave a non-Apple address for %s" % key)
         return v
 
-    def plist_post(self, url, body, extra=None):
-        headers = self.base_headers(False)
+    def plist_post(self, url, body, extra=None, auth=False):
+        headers = self.base_headers(False, auth=auth)
         if extra:
             headers.update(extra)
         data = plistlib.dumps(body, fmt=plistlib.FMT_XML)
@@ -438,9 +454,10 @@ def _resync_sim(response):
     return None
 
 
-def _post(gs, url, body):
+def _post(gs, url, body, headers=None):
     try:
-        return gs.plist_post(url, body)
+        extra = dict(headers.pairs()) if headers is not None else None
+        return gs.plist_post(url, body, extra, auth=True)
     except RuntimeError as e:
         raise _gsa_failure(e) from e
 
@@ -463,17 +480,17 @@ def srp_login(gs, email, password):
     client = srp.Client(srp.GRANDSLAM)
 
     def init(h):
-        return request_body({"A2k": client.public(), "cpd": h.cpd(), "o": "init", "ps": ["s2k", "s2k_fo"],
+        return request_body({"A2k": client.public(), "cpd": h.cpd(gs.presented_info["client_info"]), "o": "init", "ps": ["s2k", "s2k_fo"],
                              "u": email})
 
-    r1 = _post(gs, url, init(headers))
+    r1 = _post(gs, url, init(headers), headers)
     # Windows-library servers get hsc 434 (-22421) on a machine's first
     # sign-in, with resync data for ADI; once applied, the same request works.
     sim = _resync_sim(r1)
     if sim is not None:
         log("gsa: Apple asked for an anisette resync (hsc 434)")
         headers = _other(gs.resync, sim)
-        r1 = _post(gs, url, init(headers))
+        r1 = _post(gs, url, init(headers), headers)
     check(r1, "init")
 
     def data(d, k):
@@ -498,8 +515,8 @@ def srp_login(gs, email, password):
     x = srp.x_without_user(srp.GRANDSLAM, salt, derived)
     session = _other(client.process, email.encode(), salt, b_pub, x)
 
-    r2 = _post(gs, url, request_body({"M1": session.client_proof, "c": c, "cpd": headers.cpd(), "o": "complete",
-                                      "u": email}))
+    r2 = _post(gs, url, request_body({"M1": session.client_proof, "c": c, "cpd": headers.cpd(gs.presented_info["client_info"]), "o": "complete",
+                                      "u": email}), headers)
     check(r2, "complete")
     if not srp.same(data(r2, "M2"), session.server_proof):
         raise Other("Apple's server proof did not verify")
@@ -541,7 +558,7 @@ def srp_login(gs, email, password):
 
 def _second_factor_headers(gs, spd, as_json):
     a = _other(gs.headers)
-    h = gs.base_headers(as_json)
+    h = gs.base_headers(as_json, auth=True)
     h.update(dict(a.pairs()))
     s = lambda k: spd.get(k) if isinstance(spd.get(k), str) else ""
     h["X-Apple-Identity-Token"] = base64.b64encode(("%s:%s" % (s("adsid"), s("GsIdmsToken"))).encode()).decode()
@@ -774,9 +791,9 @@ def app_token(gs, account):
     headers = _other(gs.headers)
     checksum = hmac.new(account.session_key, b"apptokens" + account.adsid.encode() + app.encode(),
                         hashlib.sha256).digest()
-    request = {"app": [app], "c": account.c, "checksum": checksum, "cpd": headers.cpd(), "o": "apptokens",
+    request = {"app": [app], "c": account.c, "checksum": checksum, "cpd": headers.cpd(gs.presented_info["client_info"]), "o": "apptokens",
                "u": account.adsid, "t": account.idms_token}
-    reply = _post(gs, _other(gs.url, "gsService"), request_body(request))
+    reply = _post(gs, _other(gs.url, "gsService"), request_body(request), headers)
     check(reply)
     sealed = reply.get("et")
     if not isinstance(sealed, bytes):

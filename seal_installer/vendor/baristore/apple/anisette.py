@@ -28,6 +28,7 @@ import os
 import plistlib
 import time
 import uuid
+from datetime import datetime, timezone
 
 from .. import http, state
 from ..log import line as log
@@ -38,6 +39,9 @@ from ..log import line as log
 # 故自定义优先，官方保留作最后候选。登录时原样采用各服务器
 # /v3/client_info 声明，不冒充、不改写（改写即 -29004）。
 SERVERS = [
+    # Gnoix 默认远程节点；其端内引擎无法在 Python 安装器复刻，
+    # 故先走同一远程节点，再保留原有三台。
+    "https://new.ani.sidestore.io",
     "https://mac-ani.jkcoxson.com",
     "https://ani.iloader.app",
     "https://ani.749863.xyz",
@@ -187,15 +191,54 @@ class Headers:
         self.machine_id, self.otp, self.routing_info, self.device_id = machine_id, otp, routing_info, device_id
         self.local_user = local_user
 
-    def pairs(self):
-        return [("X-Mme-Device-Id", self.device_id), ("X-Apple-I-MD", self.otp), ("X-Apple-I-MD-M", self.machine_id)]
+    def _client_time(self):
+        return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
-    def cpd(self):
-        """The cpd ("client provided data") dictionary GrandSlam requests carry."""
-        d = {"bootstrap": "true", "icscrec": "true", "loc": "en_US", "pbe": "false", "prkgen": "true",
-             "svct": "iCloud"}
-        d.update(dict(self.pairs()))
-        return d
+    def pairs(self):
+        # 复刻 Gnoix/AltSign：完整 anisette 头同时进 HTTP 头，
+        # 不只塞进 cpd。序列号用其 Mac 兜底值。
+        return [
+            ("X-Apple-I-MD", self.otp),
+            ("X-Apple-I-MD-M", self.machine_id),
+            ("X-Apple-I-MD-LU", self.local_user),
+            ("X-Apple-I-MD-RINFO", self.routing_info or "17106176"),
+            ("X-Mme-Device-Id", self.device_id),
+            ("X-Apple-I-SRL-NO", "C02Z1234MD6R"),
+            ("X-Apple-I-Client-Time", self._client_time()),
+            ("X-Apple-Locale", "en_US"),
+            ("X-Apple-I-Locale", "en_US"),
+            ("X-Apple-I-TimeZone", "CST"),
+        ]
+
+    def cpd(self, client_info=""):
+        """The cpd ("client provided data") dictionary GrandSlam requests carry.
+
+        复刻 Gnoix/AltSign 的 clientDictionary：布尔值用 plist
+        bool，完整 anisette 字段与呈现的 client_info 一并带上。
+        """
+        try:
+            routing = int(self.routing_info)
+        except (TypeError, ValueError):
+            routing = 17106176
+        return {
+            "bootstrap": True,
+            "icscrec": True,
+            "loc": "en_US",
+            "pbe": False,
+            "prkgen": True,
+            "svct": "iCloud",
+            "X-Apple-I-MD": self.otp,
+            "X-Apple-I-MD-M": self.machine_id,
+            "X-Apple-I-MD-LU": self.local_user,
+            "X-Apple-I-MD-RINFO": routing,
+            "X-Mme-Device-Id": self.device_id,
+            "X-Apple-I-SRL-NO": "C02Z1234MD6R",
+            "X-MMe-Client-Info": client_info,
+            "X-Apple-I-Client-Time": self._client_time(),
+            "X-Apple-Locale": "en_US",
+            "X-Apple-I-Locale": "en_US",
+            "X-Apple-I-TimeZone": "CST",
+        }
 
 
 class Anisette:
