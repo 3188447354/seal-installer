@@ -1888,10 +1888,11 @@ class VendorCore:
         attempts = 0
         no_bag = 0
         identity_refused = 0
-        remade: set[str] = set()
-        # 最少请求：一次密码登录最多 4 次尝试（声明身份+上游
-        # current-Mac 声明各一次、-29004 各换新身份重做一次；
-        # -29004 在验密码前拒绝，不增加锁号风险）。保存路线优先。
+        mismatched = 0
+        # 上游 BariStore 当前修法：-29004 是新身份抽签，Apple
+        # 拒绝多数新身份且永久拒绝；forget 换全新身份在同一
+        # 服务器同声明重试，每台最多 20 个、最多两台（共 40）。
+        # -29004 在验密码前拒绝，不增加锁号风险。
         route = secret_store.vault_get_json(
             ctx.vault, accounts_mod.route_entry(
                 accounts_mod.normalize_email(email))) or {}
@@ -1901,7 +1902,7 @@ class VendorCore:
         servers = gsa.candidate_servers(None)
         saved = str(route.get("server") or "")
         for server in servers:
-            if attempts >= 4:
+            if mismatched >= 2 * gsa.IDENTITIES:
                 break
             ctx.check_cancelled("login")
             try:
@@ -1915,7 +1916,9 @@ class VendorCore:
             # UA）；被拒后轮换上游 current-Mac 声明，其 ADI 按该
             # 声明 provision、戳与声明一致。保存路线优先；兼容
             # 身份只在保存路线证明需要或 -23782 后追加。
-            claims = [anisette.ADVERTISED, anisette.CURRENT_MAC]
+            # 上游顺序：current-Mac 先，声明身份后。
+            claims = [anisette.CURRENT_MAC, anisette.ADVERTISED]
+            server_mismatched = 0
             saved_claim = str(route.get("claim") or "")
             if server == saved and saved_claim in claims:
                 claims.remove(saved_claim)
@@ -1923,8 +1926,8 @@ class VendorCore:
             elif server == saved and saved_claim == anisette.COMPATIBLE_MAC \
                     and anisette.fits(adv, anisette.COMPATIBLE_MAC):
                 claims = [anisette.COMPATIBLE_MAC] + claims
-            for claim in claims:
-                if attempts >= 4:
+            for claim_idx, claim in enumerate(claims):
+                if mismatched >= 2 * gsa.IDENTITIES:
                     break
                 if refused.count(claim) >= 2 or claim in no_code:
                     continue
@@ -1943,8 +1946,6 @@ class VendorCore:
                         ) from exc
                     continue
                 self._inject_anisette_identity(ctx, gs)
-                if attempts:
-                    time.sleep(3 * attempts)
                 attempts += 1
                 info = getattr(gs, "info", None) or {}
                 user_agent = str(info.get("user_agent") or "")
@@ -1961,7 +1962,9 @@ class VendorCore:
                     "login",
                     "progress",
                     "正在向 Apple 登录…"
-                    + (f"（第 {attempts} 次尝试）" if attempts > 1 else ""),
+                    + (f"（第 {attempts} 次尝试，可能需要几分钟）"
+                       if mismatched else
+                       f"（第 {attempts} 次尝试）" if attempts > 1 else ""),
                 )
                 try:
                     account = gsa.login_on(gs, email, password, ask)
@@ -2012,7 +2015,7 @@ class VendorCore:
                     if claim == anisette.ADVERTISED \
                             and anisette.COMPATIBLE_MAC not in claims \
                             and anisette.fits(adv, anisette.COMPATIBLE_MAC):
-                        claims.insert(claims.index(claim) + 1,
+                        claims.insert(claim_idx + 1,
                                       anisette.COMPATIBLE_MAC)
                         continue
                     identity_refused += 1
@@ -2035,9 +2038,13 @@ class VendorCore:
                     except Exception:
                         pass
                     self._forget_anisette_identity(ctx, gs)
-                    if code.startswith("-29004") and claim not in remade:
-                        remade.add(claim)
-                        claims.append(claim)
+                    if code.startswith("-29004"):
+                        mismatched += 1
+                        server_mismatched += 1
+                        if server_mismatched >= gsa.IDENTITIES:
+                            break
+                        # 同服务器同声明立刻换全新身份重试。
+                        claims.insert(claim_idx + 1, claim)
                     continue
                 except gsa.LoginError as exc:
                     last = exc
@@ -2067,8 +2074,8 @@ class VendorCore:
                        "（已换服务器重试仍被拒），不是密码填错。"
                        "稍后再重新登录。")
         elif isinstance(last, gsa.IdentityRefused):
-            message = ("Apple 不认当前登录身份（环境不匹配），已自动换新身份重试仍失败。"
-                       "请重新登录；还不行就重置登录环境后再登。")
+            message = ("Apple 拒绝了所有新登录身份（环境不匹配），"
+                       "账号本身没问题。稍后再重新登录。")
         elif isinstance(last, gsa.ServiceRefused):
             message = "Apple 登录服务拒绝了当前客户端。"
         elif isinstance(last, gsa.NoCode):

@@ -33,11 +33,12 @@ def make_ctx(vault):
 
 class ServerListTest(unittest.TestCase):
     def test_custom_servers_first_official_last(self):
-        # Gnoix 默认节点在前，原两台自定义随后，官方保留最后。
+        # 上游 BariStore 顺序，官方保留最后。
         self.assertEqual(anisette.SERVERS, [
-            "https://new.ani.sidestore.io",
-            "https://mac-ani.jkcoxson.com",
             "https://ani.iloader.app",
+            "https://mac-ani.jkcoxson.com",
+            "https://ani.sidestore.io",
+            "https://ani.sidestore.app",
             "https://ani.749863.xyz",
         ])
 
@@ -77,12 +78,11 @@ class FreshLoginThrottleTest(unittest.TestCase):
         self.assertLessEqual(len(calls), 4)
         self.assertIsNotNone(exc)
 
-    def test_identity_refused_capped_at_four_fresh_identities(self):
-        # -29004 在验密码前拒绝：两声明各换新身份重做一次封顶，
-        # 不连打；失败文案给重置登录环境入口。
+    def test_identity_refused_capped_at_forty_fresh_identities(self):
+        # 上游：-29004 每台服务器最多换 20 个新身份、最多两台。
         calls, _, exc = self._run(gsa.IdentityRefused("-29004"))
-        self.assertEqual(len(calls), 4)
-        self.assertIn("重置登录环境", str(exc))
+        self.assertEqual(len(calls), 40)
+        self.assertIn("账号本身没问题", str(exc))
 
     def test_stop_no_cooldown_immediate_retry(self):
         calls, vault, exc = self._run(gsa.Stop("429"))
