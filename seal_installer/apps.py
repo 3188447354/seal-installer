@@ -84,10 +84,8 @@ class AppRecord:
 
     @property
     def pending(self) -> bool:
-        # 内置 Seal 已去掉：待安装只放用户上传的包；
-        # 已装的 Seal 记录保留在已安装可续签，不再回待安装。
         if self.is_seal:
-            return False
+            return not self.installed
         return bool(self.ipa_file) and self.imported_at >= self.installed_at
 
     @property
@@ -556,11 +554,6 @@ class AppRegistry:
                 record = AppRecord(**fields)
             except TypeError:
                 continue
-            if record.is_seal and not record.installed:
-                # 旧数据自愈：内置 Seal 待安装记录移除；
-                # 真正装成功过的 Seal 记录保留可续签。
-                healed = True
-                continue
             if record.installed_at and not record.signed_id:
                 # 旧误登记自愈：没签名身份=没真正装成功过，清掉
                 # 已安装痕迹，只保留待安装包本身。
@@ -602,18 +595,15 @@ class AppRegistry:
         cert_serial: str = "",
         signing_email: str = "",
     ) -> AppRecord | None:
-        """仅同步已装 Seal 的安装记录（续签用）；不再创建待安装官方包。
-
-        清单下载 Seal 逻辑停用但保留：恢复时去掉此守卫即可。
-        """
+        """同步 Seal 官方包记录：待安装入口与已装续签共用。"""
         with self._lock:
             record = self._records.get(SEAL_APP_ID)
-            if record is None and installed_at and \
+            if installed_at and \
                     installed_at <= self._seal_deleted_installed_at:
-                # 用户删过这条已安装记录，旧保险库记录不复活
-                return None
-            if record is None and not (installed_at and signed_id):
-                return None
+                # 用户删过这条已安装记录，旧保险库记录不复活；
+                # 待安装入口保留，只是不认这次旧安装。
+                installed_at = 0
+                signed_id = ""
             if record is None and signed_id:
                 # 上传的 Seal 包安装后保险库记录也会同步到这里：
                 # 已有同签名身份的上传记录就认它，不再造一条

@@ -3307,8 +3307,7 @@ class AppService:
         if mode == "refresh" and not record.installed:
             return None  # 没真正装成功过的不能续签，更不能续签出已安装
         if record.is_seal:
-            # 已装 Seal 只许续签，不再走内置包安装/下载。
-            return record if mode == "refresh" else None
+            return record
         # 续签沿用已装自定义图标：把图标文件路径挂到记录上给编排层
         record.icon_path = self.registry.icon_path(record)  # type: ignore[attr-defined]
         path = self.registry.ipa_path(record)
@@ -3553,8 +3552,9 @@ def install_page(
     app_service = AppService(config, vault)
     app_service.login_env_resetter = getattr(
         core, "reset_login_environment", None)
-    # 内置 Seal 已去掉：清单拉取停用（refresh_manifest_version 代码
-    # 保留，恢复内置包时重新启动此线程即可）。
+    threading.Thread(
+        target=app_service.refresh_manifest_version,
+        name="seal-manifest", daemon=True).start()
 
     def runner(run_mode: str, callbacks: Callbacks,
                cancelled: threading.Event, app: Any = None,
