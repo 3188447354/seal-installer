@@ -145,6 +145,8 @@ def _fix_for(step: str, message: str) -> str:
             return "请重新登录；还不行就重置登录环境后再登。"
         if any(mark in text for mark in _LOGIN_NETWORK_MARKERS):
             return "网络连接被中断，检查 Wi-Fi 和代理/VPN 后重新登录，不用重置环境。"
+    if step == "portal" and ("1100" in text or "登录已失效" in text):
+        return "重新登录这个 Apple ID 后再签名。"
     if step == "portal" and any(mark in text for mark in (
             "网络连接被断开", "connection reset", "broke off",
             "truncated", "截断", "无响应", "Wi-Fi",

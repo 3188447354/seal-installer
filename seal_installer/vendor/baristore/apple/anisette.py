@@ -38,13 +38,14 @@ from ..log import line as log
 # 故自定义优先，官方保留作最后候选。登录时原样采用各服务器
 # /v3/client_info 声明，不冒充、不改写（改写即 -29004）。
 SERVERS = [
-    # iLoader 2.4.7 默认 jkcoxson 在前，其余沿用上游顺序，
-    # 官方服务器保留最后。
+    # MJ 2026-12-27 定：默认 Seal 官方服务器在前，公共服务器
+    # 作后备。身份声明走 iloader-mac/current-mac，不依赖官方
+    # 服务器自己的旧声明。
+    "https://ani.749863.xyz",
     "https://mac-ani.jkcoxson.com",
     "https://ani.iloader.app",
     "https://ani.sidestore.io",
     "https://ani.sidestore.app",
-    "https://ani.749863.xyz",
 ]
 
 AKD_USER_AGENT = "akd/1.0 CFNetwork/808.1.4"

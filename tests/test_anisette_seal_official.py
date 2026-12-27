@@ -139,11 +139,11 @@ class GsaFingerprintTest(unittest.TestCase):
         self.assertEqual(h["X-Apple-I-SRL-NO"], "C02000000000")
 
     def test_upstream_server_order_and_identity_budget(self):
-        self.assertEqual(anisette.SERVERS[:2], [
+        self.assertEqual(anisette.SERVERS[0],
+                         "https://ani.749863.xyz")
+        self.assertEqual(anisette.SERVERS[1:3], [
             "https://mac-ani.jkcoxson.com",
             "https://ani.iloader.app"])
-        self.assertEqual(anisette.SERVERS[-1],
-                         "https://ani.749863.xyz")
         self.assertEqual(gsa.IDENTITIES, 20)
 
     def test_cpd_matches_upstream(self):

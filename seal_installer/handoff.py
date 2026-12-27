@@ -8,12 +8,10 @@
   即成功。信封 {v:1, id, created, expires=created+600,
   alg:"AES-256-GCM",
   nonce, ciphertext, certSerial}，nonce/ciphertext 为标准 base64。
-- 明文 payload {email, teamID, session, certificate:{serial, p12,
-  profiles}, pairing}，p12/profiles/pairing 为标准 base64，
-  pairing 可为空串；session 为 _account_to_json 字段
-  （email/adsid/idms_token/session_key/c/first_name/last_name/
-  xcode_token/xcode_expiry_ms，session_key/c 为 base64 字符串），
-  无会话时也给至少带 email 的对象（Seal 必填校验）。
+- 明文 payload 只写证书信息 {certificate:{serial, p12,
+  profiles}}，p12/profiles 为标准 base64。账号 ID（email/
+  teamID/session/adsid）一律不再写入；为兼容 Seal 旧校验，
+  email/teamID 给空串、session 给空对象、pairing 给空串。
 - AAD = id 的 UTF-8 字节；ciphertext = 密文||16 字节 tag。
 - 一次性 32 字节密钥只出现在打开 Seal 的按钮链接里
   （seal://installer-handoff?id=<uuid>&key=<base64url>），
@@ -66,16 +64,19 @@ def build_payload(*, email: str, team_id: str, session: Any,
                   cert_serial: str, p12: bytes,
                   profiles: list[bytes],
                   pairing: bytes | None) -> dict:
+    # MJ 2026-12-27 定：给 Seal 只写证书信息，账号 ID 不再
+    # 写入。email/team_id/session/pairing 参数保留签名兼容，
+    # 一律不进包；空字段只为过 Seal 旧必填校验。
     return {
-        "email": str(email or ""),
-        "teamID": str(team_id or ""),
-        "session": clean_session(session, email),
+        "email": "",
+        "teamID": "",
+        "session": {},
         "certificate": {
             "serial": str(cert_serial or ""),
             "p12": _b64(bytes(p12)),
             "profiles": [_b64(bytes(p)) for p in profiles if p],
         },
-        "pairing": _b64(bytes(pairing)) if pairing else "",
+        "pairing": "",
     }
 
 

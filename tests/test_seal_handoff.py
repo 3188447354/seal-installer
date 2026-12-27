@@ -59,9 +59,9 @@ class HandoffPackageTest(unittest.TestCase):
         self.assertEqual(package_id, envelope["id"])
         self.assertEqual(len(key), 32)
         opened = _decrypt(envelope, key)
-        self.assertEqual(opened["email"], EMAIL)
-        self.assertEqual(opened["teamID"], TEAM)
-        self.assertEqual(opened["session"]["idms_token"], "tok")
+        self.assertEqual(opened["email"], "")
+        self.assertEqual(opened["teamID"], "")
+        self.assertEqual(opened["session"], {})
         self.assertNotIn("password", opened["session"])
         self.assertNotIn("secret-pw", json.dumps(opened))
         self.assertEqual(opened["certificate"]["serial"], "ABC123")
@@ -71,7 +71,7 @@ class HandoffPackageTest(unittest.TestCase):
             [base64.b64decode(p)
              for p in opened["certificate"]["profiles"]],
             [b"prof-1", b"prof-2"])
-        self.assertEqual(base64.b64decode(opened["pairing"]), b"pair-bytes")
+        self.assertEqual(opened["pairing"], "")
         # 密钥与明文都不在信封里
         body = json.dumps(envelope)
         self.assertNotIn(parse_qs(urlparse(link).query)["key"][0], body)
@@ -138,21 +138,15 @@ class HandoffWriteTest(unittest.TestCase):
             self.assertEqual(envelope["expires"] - envelope["created"],
                              600)
             opened = _decrypt(envelope, key)
-            self.assertEqual(opened["email"], EMAIL)
-            self.assertEqual(opened["teamID"], TEAM)
-            self.assertEqual(opened["session"]["idms_token"], "tok")
-            self.assertEqual(
-                set(opened["session"]),
-                {"email", "adsid", "idms_token", "session_key", "c",
-                 "first_name", "last_name", "xcode_token",
-                 "xcode_expiry_ms"})
-            self.assertEqual(
-                base64.b64decode(opened["session"]["session_key"]),
-                b"key")
+            self.assertEqual(opened["email"], "")
+            self.assertEqual(opened["teamID"], "")
+            self.assertEqual(opened["session"], {})
+            self.assertNotIn(EMAIL, json.dumps(opened))
+            self.assertNotIn(TEAM, json.dumps(opened))
             self.assertEqual(opened["certificate"]["serial"], "ABC123")
             self.assertTrue(opened["certificate"]["p12"])
             self.assertEqual(len(opened["certificate"]["profiles"]), 1)
-            self.assertTrue(opened["pairing"])
+            self.assertEqual(opened["pairing"], "")
             # 密钥不落盘：包文件、保险库、事件文案里都没有
             key_text = parse_qs(urlparse(ctx.handoff_url).query)["key"][0]
             self.assertNotIn(key_text.encode(),
@@ -172,11 +166,11 @@ class HandoffWriteTest(unittest.TestCase):
             _name, envelope = self._package(documents)
             _id, key = _key_from_link(ctx.handoff_url)
             opened = _decrypt(envelope, key)
-            self.assertEqual(opened["session"], {"email": EMAIL})
-            self.assertEqual(opened["email"], EMAIL)
-            self.assertEqual(opened["teamID"], TEAM)
+            self.assertEqual(opened["session"], {})
+            self.assertEqual(opened["email"], "")
+            self.assertEqual(opened["teamID"], "")
             self.assertTrue(opened["certificate"]["p12"])
-            self.assertTrue(opened["pairing"])
+            self.assertEqual(opened["pairing"], "")
 
     def test_write_failure_prompts_without_link_or_blocking(self):
         class FailingAfc(FakeAfc):

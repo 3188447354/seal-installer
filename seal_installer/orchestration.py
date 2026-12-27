@@ -3134,9 +3134,45 @@ class VendorCore:
         try:
             teams = portal.teams()
         except Exception as exc:
-            raise StepError(
-                "portal", f"读取开发者 Team 失败：{_redact_text(str(exc))}"
-            ) from exc
+            from .vendor.baristore.apple import portal as portal_mod
+
+            if not isinstance(exc, portal_mod.SessionEnded):
+                raise StepError(
+                    "portal",
+                    f"读取开发者 Team 失败：{_redact_text(str(exc))}"
+                ) from exc
+            # 1100 会话过期：本地 token 看着没过期、门户却拒绝。
+            # 先强制刷新 app token 再读一次；还不行就作废保存的
+            # 会话并明确让用户重新登录，不再拿过期会话反复签名
+            # 失败、也不误导去处理证书/App ID 名额。
+            teams = None
+            if ctx.gs is not None and ctx.account is not None:
+                try:
+                    from .vendor.baristore.apple import gsa
+
+                    gsa.app_token(ctx.gs, ctx.account)
+                    self._save_session(ctx)
+                    teams = portal.teams()
+                    _log("portal: session refreshed after 1100")
+                except Exception as retry_exc:
+                    _log("portal: session refresh failed: %s"
+                         % _redact_text(str(retry_exc)))
+            if teams is None:
+                email = accounts_mod.normalize_email(
+                    ctx.email or ctx.target_email)
+                if email:
+                    try:
+                        ctx.vault.delete(
+                            accounts_mod.session_entry(email))
+                    except Exception:
+                        pass
+                self._shared.clear()
+                raise StepError(
+                    "portal",
+                    "登录已失效（Apple code 1100）：请重新登录"
+                    "这个 Apple ID 后再签名，账号和证书都不用动。",
+                    retryable=False,
+                ) from exc
         if not teams:
             raise StepError("portal", "这个 Apple ID 没有开发者 Team。", retryable=False)
         account = self._registry(ctx).get(ctx.email or ctx.target_email) or {}

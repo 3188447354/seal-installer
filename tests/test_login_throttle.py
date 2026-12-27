@@ -32,14 +32,14 @@ def make_ctx(vault):
 
 
 class ServerListTest(unittest.TestCase):
-    def test_custom_servers_first_official_last(self):
-        # 上游 BariStore 顺序，官方保留最后。
+    def test_official_server_first(self):
+        # MJ 定：默认 Seal 官方在前，公共服务器后备。
         self.assertEqual(anisette.SERVERS, [
+            "https://ani.749863.xyz",
             "https://mac-ani.jkcoxson.com",
             "https://ani.iloader.app",
             "https://ani.sidestore.io",
             "https://ani.sidestore.app",
-            "https://ani.749863.xyz",
         ])
 
 
