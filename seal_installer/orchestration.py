@@ -1821,8 +1821,11 @@ class VendorCore:
             try:
                 gs = self._make_grand_slam(ctx, gsa, server, adv, claim)
                 self._inject_anisette_identity(ctx, gs)
-                if not account.token_fresh():
-                    gsa.app_token(gs, account)
+                # 每次恢复都刷新 app token：本地 expiry 没到、
+                # 门户却回 1100 的情况实测反复出现（2026-12-27
+                # 三账号全中），只看 token_fresh 会把过期会话
+                # 当已登录，签名时才失败逼用户重新验证。
+                gsa.app_token(gs, account)
                 break
             except gsa.IdentityRefused as exc:
                 # -29004 等：上游 1.6.7 实证约一半新身份被永久拒，
