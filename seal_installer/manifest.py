@@ -216,13 +216,17 @@ def download_release(
     }
     errors: list[str] = []
     for url in release.urls:
-        try:
-            _download_one(url, part, release.size, timeout, allowed_hosts)
-            verify_file(part, release)
-            os.replace(part, dest)
-            return dest
-        except Exception as exc:  # 换下一个镜像
-            errors.append(f"{url}: {exc}")
-            if part.exists() and part.stat().st_size > release.size:
-                part.unlink()
+        # 真机 github 下载常 TLS 握手超时/中途断：同地址重试
+        # 3 次，.part 断点续传，不用从头下。
+        for _attempt in range(3):
+            try:
+                _download_one(url, part, release.size, timeout,
+                              allowed_hosts)
+                verify_file(part, release)
+                os.replace(part, dest)
+                return dest
+            except Exception as exc:
+                errors.append(f"{url}: {exc}")
+                if part.exists() and part.stat().st_size > release.size:
+                    part.unlink()
     raise ManifestError("Seal IPA 下载失败：" + "；".join(errors))

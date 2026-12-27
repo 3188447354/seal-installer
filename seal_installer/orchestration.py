@@ -2315,7 +2315,7 @@ class VendorCore:
             "portal", "progress", f"下载 Seal {release.version}（{release.size // 1000000} MB）…"
         )
         try:
-            path = download_release(release, cache_dir, timeout=60.0)
+            path = download_release(release, cache_dir, timeout=120.0)
         except ManifestError as exc:
             raise StepError("portal", str(exc)) from exc
         ctx.release, ctx.ipa_path = release, path
