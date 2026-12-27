@@ -71,7 +71,7 @@ class HandoffPackageTest(unittest.TestCase):
             [base64.b64decode(p)
              for p in opened["certificate"]["profiles"]],
             [b"prof-1", b"prof-2"])
-        self.assertEqual(opened["pairing"], "")
+        self.assertTrue(opened["pairing"])
         # 密钥与明文都不在信封里
         body = json.dumps(envelope)
         self.assertNotIn(parse_qs(urlparse(link).query)["key"][0], body)
@@ -146,7 +146,7 @@ class HandoffWriteTest(unittest.TestCase):
             self.assertEqual(opened["certificate"]["serial"], "ABC123")
             self.assertTrue(opened["certificate"]["p12"])
             self.assertEqual(len(opened["certificate"]["profiles"]), 1)
-            self.assertEqual(opened["pairing"], "")
+            self.assertTrue(opened["pairing"])
             # 密钥不落盘：包文件、保险库、事件文案里都没有
             key_text = parse_qs(urlparse(ctx.handoff_url).query)["key"][0]
             self.assertNotIn(key_text.encode(),
@@ -170,7 +170,7 @@ class HandoffWriteTest(unittest.TestCase):
             self.assertEqual(opened["email"], "")
             self.assertEqual(opened["teamID"], "")
             self.assertTrue(opened["certificate"]["p12"])
-            self.assertEqual(opened["pairing"], "")
+            self.assertTrue(opened["pairing"])
 
     def test_write_failure_prompts_without_link_or_blocking(self):
         class FailingAfc(FakeAfc):

@@ -8,10 +8,10 @@
   即成功。信封 {v:1, id, created, expires=created+600,
   alg:"AES-256-GCM",
   nonce, ciphertext, certSerial}，nonce/ciphertext 为标准 base64。
-- 明文 payload 只写证书信息 {certificate:{serial, p12,
+- 明文 payload 只写证书与配对信息 {certificate:{serial, p12,
   profiles}}，p12/profiles 为标准 base64。账号 ID（email/
   teamID/session/adsid）一律不再写入；为兼容 Seal 旧校验，
-  email/teamID 给空串、session 给空对象、pairing 给空串。
+  email/teamID 给空串、session 给空对象；pairing 为配对文件 base64。
 - AAD = id 的 UTF-8 字节；ciphertext = 密文||16 字节 tag。
 - 一次性 32 字节密钥只出现在打开 Seal 的按钮链接里
   （seal://installer-handoff?id=<uuid>&key=<base64url>），
@@ -64,8 +64,8 @@ def build_payload(*, email: str, team_id: str, session: Any,
                   cert_serial: str, p12: bytes,
                   profiles: list[bytes],
                   pairing: bytes | None) -> dict:
-    # MJ 2026-12-27 定：给 Seal 只写证书信息，账号 ID 不再
-    # 写入。email/team_id/session/pairing 参数保留签名兼容，
+    # MJ 2026-12-27 定：给 Seal 只写证书和配对文件信息，账号
+    # 不导入。email/team_id/session 参数保留签名兼容，
     # 一律不进包；空字段只为过 Seal 旧必填校验。
     return {
         "email": "",
@@ -76,7 +76,7 @@ def build_payload(*, email: str, team_id: str, session: Any,
             "p12": _b64(bytes(p12)),
             "profiles": [_b64(bytes(p)) for p in profiles if p],
         },
-        "pairing": "",
+        "pairing": _b64(bytes(pairing)) if pairing else "",
     }
 
 
