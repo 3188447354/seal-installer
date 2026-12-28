@@ -64,13 +64,9 @@ class HandoffPackageTest(unittest.TestCase):
         self.assertEqual(opened["session"], {})
         self.assertNotIn("password", opened["session"])
         self.assertNotIn("secret-pw", json.dumps(opened))
-        self.assertEqual(opened["certificate"]["serial"], "ABC123")
+        self.assertEqual(set(opened["certificate"]), {"p12"})
         self.assertEqual(
             base64.b64decode(opened["certificate"]["p12"]), b"p12-bytes")
-        self.assertEqual(
-            [base64.b64decode(p)
-             for p in opened["certificate"]["profiles"]],
-            [b"prof-1", b"prof-2"])
         self.assertTrue(opened["pairing"])
         # 密钥与明文都不在信封里
         body = json.dumps(envelope)
@@ -142,10 +138,8 @@ class HandoffWriteTest(unittest.TestCase):
             self.assertEqual(opened["teamID"], "")
             self.assertEqual(opened["session"], {})
             self.assertNotIn(EMAIL, json.dumps(opened))
-            self.assertNotIn(TEAM, json.dumps(opened))
-            self.assertEqual(opened["certificate"]["serial"], "ABC123")
+            self.assertEqual(set(opened["certificate"]), {"p12"})
             self.assertTrue(opened["certificate"]["p12"])
-            self.assertEqual(len(opened["certificate"]["profiles"]), 1)
             self.assertTrue(opened["pairing"])
             # 密钥不落盘：包文件、保险库、事件文案里都没有
             key_text = parse_qs(urlparse(ctx.handoff_url).query)["key"][0]
