@@ -1,13 +1,13 @@
 {
   "manifest": {
     "schema": 1,
-    "sequence": 123,
-    "expires_at": "2027-03-28T02:22:09.181371+00:00",
+    "sequence": 124,
+    "expires_at": "2027-03-29T02:09:10.807066+00:00",
     "installer": {
-      "version": "0.2.36",
-      "tarball_url": "https://github.com/3188447354/seal-installer/releases/download/v0.2.36/seal-installer.tar.gz",
-      "tarball_sha256": "243e87eb68b8470c78804a8caea41810743d02fbd7c1b68cfd5815899e4892d3",
-      "tarball_size": 380229
+      "version": "0.2.37",
+      "tarball_url": "https://github.com/3188447354/seal-installer/releases/download/v0.2.37/seal-installer.tar.gz",
+      "tarball_sha256": "15f0026b4625fbadbc7f010ae5d75dfed68bd0e748a92b23771b0dd1dd08b799",
+      "tarball_size": 380327
     },
     "releases": [
       {
@@ -29,5 +29,5 @@
     ]
   },
   "key_id": "seal-release-1",
-  "signature": "xWUGNGpjwoiINpEhCezFW7OCY7jRC5F3lnexIIU8r87jxzdLdoGBP+h8obU6ISw4VmSOBfvqseV7pJXfVhixDA=="
+  "signature": "4L/CgsqMjmBAgBvL073EjjoXXOQD279T5mtPUj+xo1uJicRuaSSsV6c1RcqJg9SF0i91GW7nNrQWZ35er22TAw=="
 }

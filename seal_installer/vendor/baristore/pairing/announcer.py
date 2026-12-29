@@ -330,7 +330,10 @@ class Announcer:
         now = time.time()
         if now - self._last_answer >= 0.2:
             self._last_answer = now
-            self._send(self.ttl)
+            # 设置提问窗口很短：连发三轮全路广播，确保应答
+            # 落进 mDNSResponder 缓存、选项刷出来。
+            for _ in range(3):
+                self._send(self.ttl)
         if addr[1] != mdns.PORT:
             # legacy 单播提问：回同 id+带回问题，提问方才认
             packet = self.ann.packet(self.ttl, msg_id=mdns.query_id(data),
