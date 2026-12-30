@@ -1,0 +1,21 @@
+# Seal · Clash Mi 独立配置，仅用于设备回环。无需订阅或代理节点。
+mode: rule
+ipv6: false
+proxies:
+  - name: Seal-Direct
+    type: direct
+proxy-groups:
+  - name: Seal
+    type: select
+    proxies: [Seal-Direct]
+rules:
+  - MATCH,DIRECT
+tun:
+  enable: true
+  stack: gvisor
+  auto-route: true
+  mtu: 1280
+  loopback-address:
+    - 10.7.0.1
+  route-address:
+    - 10.7.0.1/32
