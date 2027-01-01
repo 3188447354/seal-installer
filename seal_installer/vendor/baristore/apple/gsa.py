@@ -826,7 +826,7 @@ def app_token(gs, account):
                         hashlib.sha256).digest()
     request = {"app": [app], "c": account.c, "checksum": checksum, "cpd": cpd(headers), "o": "apptokens",
                "u": account.adsid, "t": account.idms_token}
-    reply = _post(gs, _other(gs.url, "gsService"), request_body(request))
+    reply = _post(gs, _other(gs.url, "gsService"), request_body(request), APP)  # 上游 apptokens 也带应用身份头
     check(reply)
     sealed = reply.get("et")
     if not isinstance(sealed, bytes):
@@ -1001,8 +1001,8 @@ def login(email, password, ask, status, store_client):
                     gs.anisette.forget()   # upstream: brand-new identity
                 last = e
                 if str(e.args[0]).startswith("-29004") \
-                        and claims.count(claim) < 2:
-                    claims.append(claim)   # remake once, fresh identity
+                        and claims.count(claim) < IDENTITIES:
+                    claims.append(claim)   # 上游：同服务器最多换 5 个新身份
             except (WrongPassword, Stop, Cancelled):
                 raise
             except Other as e:

@@ -171,9 +171,13 @@ def advertised(client, server):
         info = r.json()
     except http.HttpError as e:
         raise RuntimeError("登录服务器没有响应：%s" % e) from e
-    if not isinstance(info, dict) or not isinstance(info.get("client_info"), str):
+    if (not isinstance(info, dict) or not isinstance(info.get("client_info"), str)
+            or not isinstance(info.get("user_agent", ""), str)):
         raise RuntimeError("登录服务器返回的身份信息不对")
     info = {"client_info": info["client_info"], "user_agent": str(info.get("user_agent") or "")}
+    if any(len(v) > 512 or not v.isascii() or not v.isprintable()
+           for v in info.values()):
+        raise RuntimeError("登录服务器返回的身份信息不对")
     if android_adi(info) or not info["client_info"].strip():
         raise RuntimeError("登录服务器身份类型不对，Apple 会拒绝（-80046）")
     if "com.apple.dt.Xcode" in info["client_info"]:
@@ -268,6 +272,10 @@ class Anisette:
                     self.adi_pb = bytes(d["adi_pb"])
             if str(d.get("serial") or ""):
                 self.serial = str(d["serial"])
+            elif self.adi_pb:
+                # 上游：旧身份（无序列号字段）保持无序列号，
+                # Apple 接受；只有新身份才生成自己的。
+                self.serial = ""
             if d.get("via") in fallbacks(server):
                 self.via = d["via"]
         except (OSError, ValueError, KeyError, TypeError, plistlib.InvalidFileException):
@@ -401,7 +409,7 @@ class Anisette:
         answered one request in three with 502 at times)."""
         for asked in range(1, 4):
             try:
-                r = client.post(server + "/v3/get_headers", json=body, timeout=20)
+                r = client.post(server + "/v3/get_headers", json=body, timeout=10, redirects=0)
                 if r.status >= 500 and asked < 3:
                     r.read()
                     log("anisette: answered %d; asking again" % r.status)
@@ -410,7 +418,14 @@ class Anisette:
                 if not r.ok:
                     raise http.HttpError("HTTP %d" % r.status)
                 reply = r.json()
-                return reply if isinstance(reply, dict) else {}
+                if not isinstance(reply, dict) or not reply.get("result"):
+                    raise RuntimeError("登录服务器返回的身份头不对")
+                if reply["result"] == "Headers" and not all(
+                        isinstance(reply.get(k), str) and reply[k].strip()
+                        and reply[k].isprintable()
+                        for k in ("X-Apple-I-MD-M", "X-Apple-I-MD")):
+                    raise RuntimeError("登录服务器返回的身份头不完整")
+                return reply
             except http.HttpError as e:
                 if asked < 3:
                     log("anisette: %s; asking again" % e)

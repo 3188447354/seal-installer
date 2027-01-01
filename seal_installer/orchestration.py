@@ -1825,7 +1825,16 @@ class VendorCore:
                 # 门户却回 1100 的情况实测反复出现（2026-12-27
                 # 三账号全中），只看 token_fresh 会把过期会话
                 # 当已登录，签名时才失败逼用户重新验证。
-                gsa.app_token(gs, account)
+                try:
+                    gsa.app_token(gs, account)
+                except gsa.UnknownAccount:
+                    # 上游 resume：共享序列号被拒时换号重试一次；
+                    # 换不了说明会话真失效，走重新登录。
+                    renew = getattr(gs.anisette, "renew_serial", None)
+                    if renew is None or not renew():
+                        raise gsa.SessionEnded("-20970")
+                    gsa.app_token(gs, account)
+                    self._capture_anisette_identity(ctx, gs)
                 break
             except gsa.IdentityRefused as exc:
                 # -29004 等：上游 1.6.7 实证约一半新身份被永久拒，
@@ -2153,6 +2162,8 @@ class VendorCore:
                 gs.anisette.keychain_id = keychain_id
                 if str(data.get("serial") or ""):
                     gs.anisette.serial = str(data["serial"])
+                elif data.get("adi_pb"):
+                    gs.anisette.serial = ""  # 旧身份无序列号（上游语义）
                 stored_pair = (str(data.get("client_info") or ""),
                                str(data.get("user_agent") or ""))
                 identity_info = getattr(gs.anisette, "identity_info", {}) or {}
@@ -2208,6 +2219,8 @@ class VendorCore:
                 gs.anisette.adi_pb = adi_pb
                 if str(data.get("serial") or ""):
                     gs.anisette.serial = str(data["serial"])
+                elif adi_pb:
+                    gs.anisette.serial = ""
                 return
             # 只继承旧格式条目（带 host）的设备标识；现格式条目是
             # 其他声明的身份，forget 后绝不把被拒标识捡回来。
