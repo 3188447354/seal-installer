@@ -33,7 +33,10 @@ import uuid
 from .. import http, state
 from ..log import line as log
 
-# Last-resort defaults when both the feed and its cache are unavailable.
+# Seal's own server always goes first; the upstream feed list follows
+# as fallback (public servers go down in batches, ours is the one we
+# can fix). Last-resort defaults when feed and cache are unavailable.
+OFFICIAL_SERVER = "https://ani.749863.xyz"
 SERVERS = ["https://ani.iloader.app", "https://mac-ani.jkcoxson.com",
            "https://ani.sidestore.io", "https://ani.sidestore.app"]
 SERVER_LIST = "https://raw.githubusercontent.com/barismd/BariStore/anisette/servers.json"
@@ -100,7 +103,8 @@ def valid_feed(data, now):
 def servers():
     """A snapshot never does network I/O, including while a refresh is pending."""
     data = state.read_json(state.path("anisette-list.json"))
-    return data["servers"] if valid_feed(data, time.time()) else SERVERS
+    urls = data["servers"] if valid_feed(data, time.time()) else SERVERS
+    return [OFFICIAL_SERVER] + [u for u in urls if u != OFFICIAL_SERVER]
 
 
 def _download():
