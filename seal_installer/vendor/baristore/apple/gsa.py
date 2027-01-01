@@ -88,6 +88,16 @@ class WrongPassword(LoginError):
                 "wait a while" % self.args[0])
 
 
+class UnknownAccount(WrongPassword):
+    """-20970（上游 BariStore）：验密码前 Apple 就拒了——要么账号不存在，
+    要么这个客户端请求对所有账号都被拒。用 refuses_all() 区分。"""
+
+
+class RequestRefused(LoginError):
+    """-20970 且 refuses_all：Apple 拒的是客户端/身份，不是账号；
+    forget 换身份、轮换声明/服务器，不算密码尝试。"""
+
+
 class IdentityRefused(LoginError):
     """Apple refused this anisette identity (-80045/-80046/-22410/-29004).
     Upstream BariStore 1.6.7: since 2026-12-22 Apple refuses about
@@ -153,7 +163,9 @@ def check(response, stage=""):
         return
     what = "%d %s" % (code, status.get("em") or "")
     log("gsa: Apple answered %s%s" % (what, " at %s" % stage if stage else ""))
-    if code in (-20101, -20970, -22406):
+    if code == -20970:
+        raise UnknownAccount(what, stage=stage)
+    if code in (-20101, -22406):
         raise WrongPassword(what, stage=stage)
     if code == -23782:
         raise LegacyMacRefused(what)
@@ -218,7 +230,7 @@ APP = {"X-Apple-I-Client-Bundle-Id": "com.mjorb.seal",
 # -29004：Apple 拒绝多数新 anisette 身份且永久拒绝，换全新
 # 身份才有新机会。上游每台服务器最多试 20 个、最多两台。
 MISMATCH = -29004
-IDENTITIES = 20
+IDENTITIES = 5  # 对齐上游 BariStore：每台服务器最多 5 个新身份、最多两台
 
 
 class GrandSlam:
@@ -290,12 +302,11 @@ class GrandSlam:
         return http.Headers([("Content-Type", kind), ("Accept", kind),
                              ("X-Mme-Client-Info", self.info["client_info"]),
                              ("User-Agent", self.info["user_agent"]),
-                             ("X-Xcode-Version", "14.2 (14C18)"),
-                             ("X-Apple-App-Info", "com.apple.gs.xcode.auth"),
-                             # iLoader 2.4.7 / isideload 1.0.1
-                             # (629759e): serial number header on
-                             # every GrandSlam request.
-                             ("X-Apple-I-SRL-NO", "C02000000000")])
+                             ("X-Xcode-Version", "27.0 (27A5218g)"),
+                             ("X-Apple-App-Info", "com.apple.gs.xcode.auth")])
+        # 序列号不在基础头：上游每身份一个自己的序列号，只进
+        # provision 与 cpd（anisette.serial_pairs）；共用占位号
+        # C02000000000 自 2027-01-01 起被 Apple -20970 拒。
 
     def url(self, key):
         v = self.bag.get(key)
@@ -462,6 +473,38 @@ def _other(f, *args):
         raise Other(str(e)) from e
 
 
+def cpd(h):
+    """cpd 里也要带应用身份（capp/cbid），不能只带 HTTP 头：
+    上游 BariStore 当前版 init/complete/apptokens 都走这里，
+    缺 capp/cbid 时 Apple 在 init 直接回 -20970。"""
+    return dict(h.cpd(), capp=APP["X-Apple-Client-App-Name"],
+                cbid=APP["X-Apple-I-Client-Bundle-Id"])
+
+
+NOBODY = "nobody@example.com"
+
+
+def init_request(h, client, email):
+    return request_body({"A2k": client.public(), "cpd": cpd(h), "o": "init",
+                         "ps": ["s2k", "s2k_fo"], "u": email})
+
+
+def refuses_all(gs):
+    """上游 BariStore：用不存在的账号问 init，Apple 若仍回 -20970，
+    说明拒的是这个客户端/身份而非账号本身。"""
+    try:
+        reply = _post(gs, _other(gs.url, "gsService"),
+                      init_request(_other(gs.headers),
+                                   srp.Client(srp.GRANDSLAM), NOBODY), APP)
+    except LoginError as e:
+        log("gsa: could not ask whether Apple refuses every sign-in: %s" % e)
+        return False
+    status = reply.get("Status") if isinstance(reply.get("Status"), dict) else {}
+    log("gsa: Apple answers an address that is nobody's with %s"
+        % status.get("ec"))
+    return status.get("ec") == -20970
+
+
 # What srp_login ends in: ("logged_in", spd), ("devices", spd, sent) where
 # `sent` means Apple pushed a code already (hsc 409), or ("phone", spd).
 
@@ -471,8 +514,7 @@ def srp_login(gs, email, password):
     client = srp.Client(srp.GRANDSLAM)
 
     def init(h):
-        return request_body({"A2k": client.public(), "cpd": h.cpd(), "o": "init", "ps": ["s2k", "s2k_fo"],
-                             "u": email})
+        return init_request(h, client, email)
 
     r1 = _post(gs, url, init(headers), APP)
     # Windows-library servers get hsc 434 (-22421) on a machine's first
@@ -506,7 +548,7 @@ def srp_login(gs, email, password):
     x = srp.x_without_user(srp.GRANDSLAM, salt, derived)
     session = _other(client.process, email.encode(), salt, b_pub, x)
 
-    r2 = _post(gs, url, request_body({"M1": session.client_proof, "c": c, "cpd": headers.cpd(), "o": "complete",
+    r2 = _post(gs, url, request_body({"M1": session.client_proof, "c": c, "cpd": cpd(headers), "o": "complete",
                                       "u": email}), APP)
     check(r2, "complete")
     if not srp.same(data(r2, "M2"), session.server_proof):
@@ -782,7 +824,7 @@ def app_token(gs, account):
     headers = _other(gs.headers)
     checksum = hmac.new(account.session_key, b"apptokens" + account.adsid.encode() + app.encode(),
                         hashlib.sha256).digest()
-    request = {"app": [app], "c": account.c, "checksum": checksum, "cpd": headers.cpd(), "o": "apptokens",
+    request = {"app": [app], "c": account.c, "checksum": checksum, "cpd": cpd(headers), "o": "apptokens",
                "u": account.adsid, "t": account.idms_token}
     reply = _post(gs, _other(gs.url, "gsService"), request_body(request))
     check(reply)
@@ -899,8 +941,7 @@ def login(email, password, ask, status, store_client):
         # Advertised first (official server already names a current
         # Mac); upstream's current-Mac claim is the rotation after a
         # refusal, provisioned under its own client info.
-        claims = [anisette.ILOADER_MAC, anisette.CURRENT_MAC,
-                  anisette.ADVERTISED]
+        claims = list(anisette.CLAIMS)  # 上游顺序：current-mac, advertised
         if route and route[0] == server and route[1] in claims:
             claims.remove(route[1]); claims.insert(0, route[1])
         elif route and route[0] == server and route[1] == anisette.COMPATIBLE_MAC \
@@ -923,9 +964,23 @@ def login(email, password, ask, status, store_client):
             status("Signing in to Apple" if attempts == 1 else "Signing in to Apple (attempt %d)" % attempts)
             log("gsa: trying as %s (%s)" % (claim, gs.info["client_info"]))
             try:
-                account = login_on(gs, email, password, ask)
+                with gs.anisette_lock:
+                    gs.anisette.renew_serial()
+                try:
+                    account = login_on(gs, email, password, ask)
+                except UnknownAccount as e:
+                    if refuses_all(gs):
+                        raise RequestRefused(e.args[0]) from e
+                    raise
                 _save_route(server, claim, adv)
                 return gs, account
+            except RequestRefused as e:
+                log("gsa: as %s: refused before the account (%s)"
+                    % (claim, e.args[0]))
+                with gs.anisette_lock:
+                    gs.anisette.forget()
+                refused.append(claim)
+                last = e
             except ServiceRefused as e:
                 log("gsa: as %s: %s" % (claim, e.args[0]))
                 refused.append(claim)

@@ -42,12 +42,12 @@ class AdvertisedIdentityTest(unittest.TestCase):
         self.assertEqual(info["user_agent"],
                          "akd/1.0 CFNetwork/811.5.4 Darwin/16.7.0")
 
-    def test_current_mac_claim_is_upstream_rotation_not_first(self):
-        # 上游 1.6.7 current-Mac 声明：ADI 按该声明 provision；
-        # 官方服务器声明身份优先，current-mac 只作被拒后轮换。
+    def test_current_mac_claim_is_upstream_first(self):
+        # 对齐上游 BariStore：current-mac 先、advertised 后；
+        # ADI 按该声明 provision。
         self.assertIn("MacBookPro18,3", anisette.CURRENT_MAC_CLIENT_INFO)
         self.assertTrue(anisette.fits(LEGACY, anisette.CURRENT_MAC))
-        self.assertEqual(anisette.CLAIMS[0], anisette.ADVERTISED)
+        self.assertEqual(anisette.CLAIMS, (anisette.CURRENT_MAC, anisette.ADVERTISED))
         a = anisette.Anisette.for_claim(anisette.SERVERS[0], LEGACY,
                                         anisette.CURRENT_MAC)
         self.assertEqual(a.identity_info["client_info"],
@@ -103,6 +103,20 @@ class IdentityStabilityTest(unittest.TestCase):
         self.assertEqual(len(a.keychain_id), 16)
         self.assertIsNone(a.adi_pb)
 
+    def test_each_identity_has_own_serial_and_renew_shared(self):
+        a = anisette.Anisette.for_claim(anisette.SERVERS[0], LEGACY,
+                                        anisette.ADVERTISED)
+        self.assertEqual(len(a.serial), 10)
+        self.assertNotEqual(a.serial, anisette.SHARED)
+        a.serial = anisette.SHARED
+        with mock.patch.object(a, "_save"):
+            self.assertTrue(a.renew_serial())
+        self.assertNotEqual(a.serial, anisette.SHARED)
+        old = a.serial
+        with mock.patch("os.remove", side_effect=OSError):
+            a.forget()
+        self.assertNotEqual(a.serial, old)
+
     def test_same_advertised_identity_shares_adi_file_across_servers(self):
         a = anisette.Anisette.for_claim(anisette.SERVERS[0], LEGACY,
                                         anisette.ADVERTISED)
@@ -126,8 +140,8 @@ class GsaFingerprintTest(unittest.TestCase):
         h = dict(self._gs().base_headers(False).pairs)
         self.assertEqual(h["X-Mme-Client-Info"], LEGACY["client_info"])
         self.assertEqual(h["User-Agent"], LEGACY["user_agent"])
-        # 上游 BariStore 原样（复刻）：14.2、无 Connection 头
-        self.assertEqual(h["X-Xcode-Version"], "14.2 (14C18)")
+        # 上游 BariStore 现版：Xcode 27.0、无 Connection 头
+        self.assertEqual(h["X-Xcode-Version"], "27.0 (27A5218g)")
         self.assertEqual(h["X-Apple-App-Info"], "com.apple.gs.xcode.auth")
         # 应用身份只进 init/complete（gsa.APP），不进基础头
         self.assertNotIn("X-Apple-I-Client-Bundle-Id", h)
@@ -135,8 +149,9 @@ class GsaFingerprintTest(unittest.TestCase):
                          "com.mjorb.seal")
         self.assertEqual(gsa.APP["X-Apple-Client-App-Name"], "Seal")
         self.assertNotIn("Connection", h)
-        # iLoader 2.4.7 / isideload 1.0.1 序列号头
-        self.assertEqual(h["X-Apple-I-SRL-NO"], "C02000000000")
+        # 共享占位序列号已被 Apple -20970 拒：基础头不带序列号，
+        # 每身份自己的序列号只进 provision 与 cpd
+        self.assertNotIn("X-Apple-I-SRL-NO", h)
 
     def test_upstream_server_order_and_identity_budget(self):
         self.assertEqual(anisette.SERVERS[0],
@@ -144,19 +159,27 @@ class GsaFingerprintTest(unittest.TestCase):
         self.assertEqual(anisette.SERVERS[1:3], [
             "https://mac-ani.jkcoxson.com",
             "https://ani.iloader.app"])
-        self.assertEqual(gsa.IDENTITIES, 20)
+        self.assertEqual(gsa.IDENTITIES, 5)
 
     def test_cpd_matches_upstream(self):
         headers = anisette.Headers("mid", "otp", "17106176",
-                                   "device-id", "local-user")
+                                   "device-id", "local-user", "ABC123XYZ0")
         self.assertEqual(dict(headers.pairs()), {
             "X-Mme-Device-Id": "device-id",
             "X-Apple-I-MD": "otp",
-            "X-Apple-I-MD-M": "mid"})
+            "X-Apple-I-MD-M": "mid",
+            "X-Apple-I-SRL-NO": "ABC123XYZ0"})
         cpd = headers.cpd()
         self.assertEqual(cpd["bootstrap"], "true")
         self.assertEqual(cpd["pbe"], "false")
         self.assertEqual(cpd["X-Apple-I-MD-M"], "mid")
+        self.assertEqual(cpd["X-Apple-I-MD-LU"], "local-user")
+        self.assertIn("X-Apple-I-Client-Time", cpd)
+        # 应用身份必须同时进 cpd（capp/cbid），只带 HTTP 头会被
+        # Apple 在 init 回 -20970（上游 BariStore 当前版做法）
+        full = gsa.cpd(headers)
+        self.assertEqual(full["capp"], "Seal")
+        self.assertEqual(full["cbid"], "com.mjorb.seal")
 
     def test_plist_post_html_diagnostic_hides_body(self):
         gs = self._gs()
@@ -247,38 +270,35 @@ class FreshLoginClaimOrderTest(unittest.TestCase):
     def test_first_attempt_current_mac_upstream_order(self):
         claims, _, exc = self._run([SimpleNamespace(email="a@b.com")])
         self.assertIsNone(exc)
-        self.assertEqual(claims, [(anisette.SERVERS[0], "iloader-mac")])
+        self.assertEqual(claims, [(anisette.SERVERS[0], "current-mac")])
 
     def test_legacy_refused_retries_compatible_same_server_no_reset(self):
         claims, resets, exc = self._run([
             gsa.IdentityRefused("-23782 legacy"),
-            gsa.IdentityRefused("-23782 legacy"),
             gsa.LegacyMacRefused("-23782"),
             SimpleNamespace(email="a@b.com")])
         self.assertIsNone(exc)
-        self.assertEqual(claims, [(anisette.SERVERS[0], "iloader-mac"),
-                                  (anisette.SERVERS[0], "current-mac"),
+        self.assertEqual(claims, [(anisette.SERVERS[0], "current-mac"),
                                   (anisette.SERVERS[0], "advertised"),
                                   (anisette.SERVERS[0], "compatible-mac")])
-        # iloader-mac/current-mac 的 -23782 按 IdentityRefused
-        # 各 forget 一次；advertised 的 LegacyMacRefused 不重置、
-        # 直接兼容重试。
-        self.assertEqual(resets, [1, 1])
+        # current-mac 的 -23782 按 IdentityRefused forget 一次；
+        # advertised 的 LegacyMacRefused 不重置、直接兼容重试。
+        self.assertEqual(resets, [1])
 
-    def test_29004_remakes_identity_up_to_twenty_per_server(self):
+    def test_29004_remakes_identity_up_to_five_per_server(self):
         # 上游：-29004 forget 换全新身份，同服务器同声明重试，
-        # 每台 20 个、最多两台。
+        # 每台 5 个、最多两台。
         claims, resets, exc = self._run([
-            gsa.IdentityRefused("-29004 environment mismatch")] * 40)
+            gsa.IdentityRefused("-29004 environment mismatch")] * 10)
         self.assertIsNotNone(exc)
         self.assertIn("账号本身没问题", str(exc))
-        self.assertEqual(len(claims), 40)
-        self.assertTrue(all(c == "iloader-mac" for _s, c in claims))
-        self.assertEqual([s for s, _c in claims[:20]],
-                         [anisette.SERVERS[0]] * 20)
-        self.assertEqual([s for s, _c in claims[20:]],
-                         [anisette.SERVERS[1]] * 20)
-        self.assertEqual(len(resets), 40)
+        self.assertEqual(len(claims), 10)
+        self.assertTrue(all(c == "current-mac" for _s, c in claims))
+        self.assertEqual([s for s, _c in claims[:5]],
+                         [anisette.SERVERS[0]] * 5)
+        self.assertEqual([s for s, _c in claims[5:]],
+                         [anisette.SERVERS[1]] * 5)
+        self.assertEqual(len(resets), 10)
 
 
 class VaultIdentityMigrationTest(unittest.TestCase):
@@ -342,6 +362,7 @@ class VaultIdentityMigrationTest(unittest.TestCase):
         filename = os.path.basename(gs.anisette.state_path())
         data = plistlib.loads(vault.get(
             secret_store.ANISETTE_IDENTITY_PREFIX + filename))
+        self.assertEqual(data["serial"], gs.anisette.serial)
         self.assertEqual(data["client_info"], LEGACY["client_info"])
         self.assertEqual(data["user_agent"], LEGACY["user_agent"])
 

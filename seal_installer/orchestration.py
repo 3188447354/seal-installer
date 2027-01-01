@@ -1921,8 +1921,7 @@ class VendorCore:
             # 身份只在保存路线证明需要或 -23782 后追加。
             # iLoader 2.4.7 身份先，其次上游 current-Mac，
             # 声明身份最后。
-            claims = [anisette.ILOADER_MAC, anisette.CURRENT_MAC,
-                      anisette.ADVERTISED]
+            claims = list(anisette.CLAIMS)  # 上游顺序：current-mac, advertised
             server_mismatched = 0
             saved_claim = str(route.get("claim") or "")
             if server == saved and saved_claim in claims:
@@ -1972,22 +1971,38 @@ class VendorCore:
                        f"（第 {attempts} 次尝试）" if attempts > 1 else ""),
                 )
                 try:
+                    renew = getattr(gs.anisette, "renew_serial", None)
+                    if renew is not None:
+                        with gs.anisette_lock:
+                            renew()
                     account = gsa.login_on(gs, email, password, ask)
                 except gsa.WrongPassword as exc:
                     if getattr(exc, "stage", "") == "init":
-                        # init 阶段 Apple 还没验密码证明就拒了这个
-                        # 账号+身份组合：不算一次密码尝试，轮换下一
-                        # 声明再试（2026-12-25 真机：advertised 身份
-                        # 两次 -20970 后直接停，current-Mac 从没试过）。
+                        # 对齐上游 BariStore：init -20970 先用不存在
+                        # 的账号探 refuses_all——对所有账号都拒说明
+                        # 拒的是客户端/身份，forget 换身份轮换声明；
+                        # 只拒这个账号则停，不连打。
+                        if isinstance(exc, gsa.UnknownAccount) and \
+                                not gsa.refuses_all(gs):
+                            raise StepError(
+                                "login",
+                                "Apple 不认识这个 Apple ID，"
+                                "确认邮箱后重试。",
+                                retryable=False,
+                            ) from exc
                         _log("login: attempt %d claim=%s Apple refused "
                              "at init before password proof; "
-                             "rotating server" % (attempts, claim))
+                             "forgetting identity, rotating claim"
+                             % (attempts, claim))
+                        try:
+                            with gs.anisette_lock:
+                                gs.anisette.forget()
+                        except Exception:
+                            pass
+                        self._forget_anisette_identity(ctx, gs)
                         refused.append(claim)
                         last = exc
-                        # 同一服务器换声明仍是同一被拒身份来源
-                        # （2026-12-25 官方两声明均 init -20970，
-                        # 换自定义服务器即成功）：直接换下一台。
-                        break
+                        continue
                     raise StepError(
                         "login",
                         "Apple ID 或密码不对，已停止。确认后重试。",
@@ -2136,6 +2151,8 @@ class VendorCore:
                 keychain_id, adi_pb = b"", b""
             if len(keychain_id) == 16:
                 gs.anisette.keychain_id = keychain_id
+                if str(data.get("serial") or ""):
+                    gs.anisette.serial = str(data["serial"])
                 stored_pair = (str(data.get("client_info") or ""),
                                str(data.get("user_agent") or ""))
                 identity_info = getattr(gs.anisette, "identity_info", {}) or {}
@@ -2189,6 +2206,8 @@ class VendorCore:
                     and (not any(stored_pair) or stored_pair == current_pair):
                 gs.anisette.keychain_id = keychain_id
                 gs.anisette.adi_pb = adi_pb
+                if str(data.get("serial") or ""):
+                    gs.anisette.serial = str(data["serial"])
                 return
             # 只继承旧格式条目（带 host）的设备标识；现格式条目是
             # 其他声明的身份，forget 后绝不把被拒标识捡回来。
@@ -2217,6 +2236,7 @@ class VendorCore:
                     {
                         "keychain_identifier": gs.anisette.keychain_id,
                         "adi_pb": gs.anisette.adi_pb,
+                        "serial": str(getattr(gs.anisette, "serial", "") or ""),
                         "client_info": str(identity_info.get("client_info") or ""),
                         "user_agent": str(identity_info.get("user_agent") or ""),
                     },
@@ -2241,6 +2261,7 @@ class VendorCore:
                 secret_store.ANISETTE_IDENTITY_PREFIX + filename,
                 plistlib.dumps({
                     "keychain_identifier": keychain_id,
+                    "serial": str(getattr(gs.anisette, "serial", "") or ""),
                     "client_info": str(identity_info.get("client_info") or ""),
                     "user_agent": str(identity_info.get("user_agent") or ""),
                 }, fmt=plistlib.FMT_XML))

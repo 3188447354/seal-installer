@@ -74,16 +74,16 @@ class FreshLoginThrottleTest(unittest.TestCase):
         return calls, vault, None
 
     def test_service_refused_attempts_capped(self):
-        # 三种声明（iloader-mac/current-mac/advertised）轮换，
+        # 两种声明（current-mac/advertised）轮换，
         # 服务拒绝不无限连打。
         calls, _, exc = self._run(gsa.ServiceRefused("HTTP 503"))
         self.assertLessEqual(len(calls), 6)
         self.assertIsNotNone(exc)
 
-    def test_identity_refused_capped_at_forty_fresh_identities(self):
-        # 上游：-29004 每台服务器最多换 20 个新身份、最多两台。
+    def test_identity_refused_capped_at_ten_fresh_identities(self):
+        # 上游：-29004 每台服务器最多换 5 个新身份、最多两台。
         calls, _, exc = self._run(gsa.IdentityRefused("-29004"))
-        self.assertEqual(len(calls), 40)
+        self.assertEqual(len(calls), 10)
         self.assertIn("账号本身没问题", str(exc))
 
     def test_stop_no_cooldown_immediate_retry(self):

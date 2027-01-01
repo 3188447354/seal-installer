@@ -26,6 +26,7 @@ import hashlib
 import json
 import os
 import plistlib
+import secrets
 import time
 import uuid
 
@@ -118,7 +119,9 @@ def mac_version(client):
 ADVERTISED, COMPATIBLE_MAC = "advertised", "compatible-mac"
 CURRENT_MAC = "current-mac"
 ILOADER_MAC = "iloader-mac"
-CLAIMS = (ADVERTISED, CURRENT_MAC, ILOADER_MAC, COMPATIBLE_MAC)
+# 对齐上游 BariStore：current-mac 先、advertised 后。
+# iloader-mac（27.2.1 声明）与 compatible-mac 只保留给旧保存路线/兼容重试。
+CLAIMS = (CURRENT_MAC, ADVERTISED)
 
 
 def authentication_info(advertised):
@@ -198,18 +201,40 @@ def advertised_for(client, server, claim):
     raise first
 
 
+# 对齐上游 BariStore（2027-01-01 实测）：所有安装器共用的占位序列号
+# C02000000000 已被 Apple 拒（-20970，不看账号）；每个身份用自己的
+# 10 位序列号并持久保存，旧身份带共享号时换新号（renew_serial）。
+SHARED = "C02000000000"
+
+
+def new_serial():
+    return "".join(secrets.choice("0123456789CDFGHJKLMNPQRTVWXY")
+                   for _ in range(10))
+
+
+def serial_pairs(serial):
+    return [("X-Apple-I-SRL-NO", serial)] if serial else []
+
+
 class Headers:
-    def __init__(self, machine_id, otp, routing_info, device_id, local_user=""):
+    def __init__(self, machine_id, otp, routing_info, device_id, local_user="", serial=""):
         self.machine_id, self.otp, self.routing_info, self.device_id = machine_id, otp, routing_info, device_id
         self.local_user = local_user
+        self.serial = serial
 
     def pairs(self):
-        return [("X-Mme-Device-Id", self.device_id), ("X-Apple-I-MD", self.otp), ("X-Apple-I-MD-M", self.machine_id)]
+        return [("X-Mme-Device-Id", self.device_id), ("X-Apple-I-MD", self.otp),
+                ("X-Apple-I-MD-M", self.machine_id)] + serial_pairs(self.serial)
 
     def cpd(self, client_info=""):
         """The cpd ("client provided data") dictionary GrandSlam requests carry."""
         d = {"bootstrap": "true", "icscrec": "true", "loc": "en_US", "pbe": "false", "prkgen": "true",
-             "svct": "iCloud"}
+             "svct": "iCloud",
+             "X-Apple-I-Client-Time": time.strftime(
+                 "%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+             "X-Apple-I-TimeZone": "UTC", "X-Apple-Locale": "en_US"}
+        if self.local_user:
+            d["X-Apple-I-MD-LU"] = self.local_user
         d.update(dict(self.pairs()))
         return d
 
@@ -226,6 +251,7 @@ class Anisette:
         self.identity_info = identity_info or info
         self.keychain_id = os.urandom(16)
         self.adi_pb = None
+        self.serial = new_serial()
         try:
             with open(self.state_path(), "rb") as f:
                 d = plistlib.load(f)
@@ -240,6 +266,8 @@ class Anisette:
                 if d.get("adi_pb") and (not any(stored_pair)
                                         or stored_pair == current_pair):
                     self.adi_pb = bytes(d["adi_pb"])
+            if str(d.get("serial") or ""):
+                self.serial = str(d["serial"])
             if d.get("via") in fallbacks(server):
                 self.via = d["via"]
         except (OSError, ValueError, KeyError, TypeError, plistlib.InvalidFileException):
@@ -281,6 +309,14 @@ class Anisette:
         except OSError:
             pass
 
+    def renew_serial(self):
+        """旧身份带共享占位序列号时换自己的（上游 renew_serial）。"""
+        if self.serial != SHARED:
+            return False
+        self.serial = new_serial()
+        self._save()
+        return True
+
     def forget(self):
         """Upstream BariStore 1.6.7 forget(): a brand-new identity --
         new keychain identifier and no ADI. Since 2026-12-22 Apple
@@ -288,7 +324,7 @@ class Anisette:
         (before the password); keeping the device identifier and only
         re-provisioning the ADI rebuilds the same refused identity,
         so a -29004 retry must start from a fresh identifier."""
-        self.keychain_id, self.adi_pb = os.urandom(16), None
+        self.keychain_id, self.adi_pb, self.serial = os.urandom(16), None, new_serial()
         try:
             os.remove(self.state_path())
         except OSError:
@@ -300,6 +336,8 @@ class Anisette:
              "user_agent": self.identity_info["user_agent"]}
         if self.adi_pb:
             d["adi_pb"] = self.adi_pb
+        if self.serial:
+            d["serial"] = self.serial
         if self.via != self.server:
             d["via"] = self.via
         try:
@@ -323,7 +361,7 @@ class Anisette:
             if reply.get("result") == "Headers":
                 return Headers(str(reply.get("X-Apple-I-MD-M") or ""), str(reply.get("X-Apple-I-MD") or ""),
                                str(reply.get("X-Apple-I-MD-RINFO") or "17106176"), self.device_id(),
-                               self.local_user())
+                               self.local_user(), self.serial)
             message = str(reply.get("message") or json.dumps(reply))
             log("anisette: get_headers: %s" % message)
             if "-45061" in message:
@@ -390,7 +428,8 @@ class Anisette:
             ws = http.websocket(ws_url, timeout=30)
         except http.HttpError as e:
             raise RuntimeError("anisette provisioning socket: %s" % e) from e
-        extra = {"X-Apple-I-MD-LU": self.local_user(), "X-Mme-Device-Id": self.device_id()}
+        extra = {"X-Apple-I-MD-LU": self.local_user(), "X-Mme-Device-Id": self.device_id(),
+                 **dict(serial_pairs(self.serial))}
         try:
             while True:
                 try:
