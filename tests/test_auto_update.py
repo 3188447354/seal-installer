@@ -107,6 +107,17 @@ class StageApplyTest(unittest.TestCase):
         self.assertEqual(applied.status, "updated")
         self.assertEqual(disk_version(self.app), "9.9.9")
 
+    def test_rotated_release_key_prompts_rerun_install(self):
+        other_key, _other_public = _keypair()
+        manifest = _manifest(other_key, "9.9.9", _tarball())
+        result = stage_update(
+            ("https://example.com/manifest.json",), self.public, 1,
+            app_dir=self.app, current_version="0.1.78",
+            fetcher=lambda url, limit, timeout: manifest)
+        self.assertEqual(result.status, "failed")
+        self.assertIn("重新跑安装命令", result.message)
+        self.assertIn("curl -fsSL", result.message)
+
     def test_broken_package_rejected_old_kept(self):
         result = self._stage(_tarball(broken=True))
         self.assertEqual(result.status, "failed")

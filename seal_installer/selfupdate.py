@@ -13,6 +13,7 @@ import collections
 import hashlib
 import http.client
 import io
+import json
 import os
 import re
 import shutil
@@ -448,8 +449,20 @@ def fetch_installer_info(manifest_urls, public_key: bytes | None,
                          fetcher=None,
                          deadline: float | None = None) -> dict | None:
     """拉签名清单，返回 installer 段；任一环节失败返回 None。"""
+    info, _notice = fetch_installer_info_ex(
+        manifest_urls, public_key, min_sequence, timeout, fetcher, deadline)
+    return info
+
+
+def fetch_installer_info_ex(manifest_urls, public_key: bytes | None,
+                            min_sequence: int, timeout: float = 6.0,
+                            fetcher=None,
+                            deadline: float | None = None):
+    """(installer 段, 密钥轮换提示版本)。清单能解析、版本更新，
+    但签名对不上本机公钥（发布密钥轮换）时返回提示版本，
+    让界面明说重新跑安装命令，而不是只报查不到新版。"""
     if not manifest_urls or not public_key:
-        return None
+        return None, None
 
     def fetch(url, limit, fetch_timeout):
         if deadline is not None:
@@ -473,12 +486,21 @@ def fetch_installer_info(manifest_urls, public_key: bytes | None,
             text = fetch(url + bust, _MAX_MANIFEST_BYTES,
                          timeout).decode("utf-8")
             manifest = verify_signed_manifest(text, public_key, min_sequence)
-        except Exception:
+        except Exception as exc:
+            if "签名校验失败" in str(exc):
+                try:
+                    env = json.loads(text)
+                    ver = str((env.get("manifest") or {})
+                              .get("installer", {}).get("version") or "")
+                    if _version_key(ver):
+                        return None, ver
+                except Exception:
+                    pass
             continue
         info = manifest.get("installer")
         if isinstance(info, dict) and _version_key(str(info.get("version") or "")):
-            return info
-    return None
+            return info, None
+    return None, None
 
 
 def _safe_members(archive: tarfile.TarFile) -> dict[str, tarfile.TarInfo]:
@@ -617,9 +639,18 @@ def stage_update(manifest_urls, public_key: bytes | None,
         current_version = max(
             (__version__, on_disk),
             key=lambda v: _version_key(v) or ())
-    info = fetch_installer_info(
+    info, rotated = fetch_installer_info_ex(
         manifest_urls, public_key, min_sequence, timeout, fetcher,
         deadline=deadline)
+    if info is None and rotated and \
+            (_version_key(rotated) or ()) > (_version_key(current_version) or ()):
+        return UpdateResult(
+            "failed", rotated,
+            "发布密钥已轮换，旧版无法自动更新到 %s。"
+            "请在 a-Shell 里重新跑安装命令："
+            "curl -fsSL https://3188447354.github.io/seal-installer/install.sh | sh"
+            % rotated,
+            reason="发布密钥已轮换，请重新跑安装命令")
     if info is None:
         if time.monotonic() >= deadline:
             return UpdateResult(
