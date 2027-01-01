@@ -15,29 +15,27 @@ LEGACY = {"client_info": "<MacBookPro13,3> <Mac OS X;10.12.6;16G29> "
           "user_agent": "akd/1.0 CFNetwork/811.5.4 Darwin/16.7.0"}
 
 
-class FixedServersOnlyTest(unittest.TestCase):
-    def test_chosen_and_added_settings_ignored(self):
+class UpstreamServersTest(unittest.TestCase):
+    def test_chosen_and_added_settings_upstream(self):
         with mock.patch.object(vendor_state, "settings", return_value={
-                "anisette": "https://evil.example",
-                "anisette_servers": ["https://evil2.example"]}):
-            self.assertIsNone(anisette.chosen())
-            self.assertEqual(anisette.added(), [])
-            self.assertEqual(gsa.allowed_servers(), anisette.SERVERS)
-            with mock.patch.object(gsa, "saved_route",
-                                   return_value=("https://evil.example",
-                                                 "advertised", LEGACY)):
-                self.assertEqual(gsa.candidate_servers(None),
-                                 anisette.SERVERS)
+                "anisette": "https://ani.example.com",
+                "anisette_servers": ["https://ani2.example.com"],
+                "fallback_auto": True, "fallback_manual": False}):
+            self.assertEqual(anisette.chosen(), "https://ani.example.com")
+            self.assertIn("https://ani2.example.com", anisette.added())
+            # 选定服务器且不许 fallback：只用它（上游 policy）
+            self.assertEqual(anisette.routes(), ["https://ani.example.com"])
 
 
 class AdvertisedIdentityTest(unittest.TestCase):
-    def test_advertised_verbatim_only_macos_normalized(self):
+    def test_advertised_verbatim_upstream(self):
         adv = {"client_info": " <MacBookPro13,3> <macOS;10.12.6;16G29> "
                               "<com.apple.AuthKit/1 (com.apple.akd/1.0)> ",
                "user_agent": " akd/1.0 CFNetwork/811.5.4 Darwin/16.7.0 "}
         info = anisette.claim_info(anisette.ADVERTISED, adv)
+        # 上游原样声明，不改写 <macOS;
         self.assertEqual(info["client_info"],
-                         "<MacBookPro13,3> <Mac OS X;10.12.6;16G29> "
+                         "<MacBookPro13,3> <macOS;10.12.6;16G29> "
                          "<com.apple.AuthKit/1 (com.apple.akd/1.0)>")
         self.assertEqual(info["user_agent"],
                          "akd/1.0 CFNetwork/811.5.4 Darwin/16.7.0")
@@ -59,27 +57,12 @@ class AdvertisedIdentityTest(unittest.TestCase):
                                     "user_agent": ""})
         self.assertEqual(info["user_agent"], "akd/1.0 CFNetwork/808.1.4")
 
-    def test_advertised_xcode_identity_rejected(self):
-        client = SimpleNamespace(get=lambda url, timeout=30: SimpleNamespace(
-            ok=True,
-            json=lambda: {
-                "client_info": "<MacBookPro18,3> <Mac OS X;26.6;25F84> "
-                               "<com.apple.dt.Xcode/1>",
-                "user_agent": "akd/1.0",
-            }))
-        with self.assertRaisesRegex(RuntimeError, "Xcode 身份"):
+    def test_advertised_bad_client_info_rejected(self):
+        client = SimpleNamespace(get=lambda url, **kw: SimpleNamespace(
+            ok=True, close=lambda: None,
+            json=lambda: {"client_info": "x" * 600, "user_agent": "akd/1.0"}))
+        with self.assertRaisesRegex(RuntimeError, "bad client_info"):
             anisette.advertised(client, anisette.SERVERS[0])
-
-    def test_compatible_only_for_legacy_identity(self):
-        self.assertTrue(anisette.fits(LEGACY, anisette.COMPATIBLE_MAC))
-        newer = {"client_info": "<MacBookPro18,3> <Mac OS X;26.6;25F84>",
-                 "user_agent": ""}
-        self.assertFalse(anisette.fits(newer, anisette.COMPATIBLE_MAC))
-        info = anisette.claim_info(anisette.COMPATIBLE_MAC, LEGACY)
-        self.assertIn("13.6.7;22G720", info["client_info"])
-        self.assertEqual(info["user_agent"],
-                         "akd/1.0 CFNetwork/1410.1 Darwin/22.6.0")
-
 
 class IdentityStabilityTest(unittest.TestCase):
     def test_reset_adi_keeps_device_identifier(self):
@@ -123,10 +106,9 @@ class IdentityStabilityTest(unittest.TestCase):
         b = anisette.Anisette.for_claim("https://ani.749863.xyz", LEGACY,
                                         anisette.ADVERTISED)
         c = anisette.Anisette.for_claim(anisette.SERVERS[0], LEGACY,
-                                        anisette.COMPATIBLE_MAC)
+                                        anisette.CURRENT_MAC)
         self.assertEqual(a.state_path(), b.state_path())
-        # 兼容重试沿用同一 ADI 文件，不另建身份
-        self.assertEqual(a.state_path(), c.state_path())
+        self.assertNotEqual(a.state_path(), c.state_path())
         self.assertNotIn("749863", a.state_path())
 
 
@@ -154,11 +136,11 @@ class GsaFingerprintTest(unittest.TestCase):
         self.assertNotIn("X-Apple-I-SRL-NO", h)
 
     def test_upstream_server_order_and_identity_budget(self):
-        self.assertEqual(anisette.SERVERS[0],
-                         "https://ani.749863.xyz")
-        self.assertEqual(anisette.SERVERS[1:3], [
+        self.assertEqual(anisette.SERVERS, [
+            "https://ani.iloader.app",
             "https://mac-ani.jkcoxson.com",
-            "https://ani.iloader.app"])
+            "https://ani.sidestore.io",
+            "https://ani.sidestore.app"])
         self.assertEqual(gsa.IDENTITIES, 5)
 
     def test_cpd_matches_upstream(self):
@@ -208,8 +190,8 @@ class GsaFingerprintTest(unittest.TestCase):
     def test_error_classification(self):
         with self.assertRaises(gsa.IdentityRefused) as cm:
             gsa.check({"Status": {"ec": -29004, "em": "environment mismatch"}})
-        self.assertNotIsInstance(cm.exception, gsa.LegacyMacRefused)
-        with self.assertRaises(gsa.LegacyMacRefused):
+        self.assertTrue(cm.exception.mismatch())
+        with self.assertRaises(gsa.IdentityRefused):
             gsa.check({"Status": {"ec": -23782, "em": "legacy"}})
 
 
@@ -258,6 +240,8 @@ class FreshLoginClaimOrderTest(unittest.TestCase):
             anisette_server="")
         account = SimpleNamespace(email="a@b.com")
         with mock.patch.object(anisette, "advertised", return_value=LEGACY), \
+             mock.patch.object(anisette, "attempts",
+                               side_effect=lambda pref=None: iter(anisette.SERVERS)), \
              mock.patch.object(gsa, "GrandSlam", side_effect=make_gs), \
              mock.patch.object(gsa, "login_on", side_effect=login_on), \
              mock.patch.object(orchestration.time, "sleep", lambda s: None):
@@ -272,18 +256,16 @@ class FreshLoginClaimOrderTest(unittest.TestCase):
         self.assertIsNone(exc)
         self.assertEqual(claims, [(anisette.SERVERS[0], "current-mac")])
 
-    def test_legacy_refused_retries_compatible_same_server_no_reset(self):
+    def test_legacy_refused_rotates_claim_then_server(self):
         claims, resets, exc = self._run([
             gsa.IdentityRefused("-23782 legacy"),
-            gsa.LegacyMacRefused("-23782"),
+            gsa.IdentityRefused("-23782 legacy"),
             SimpleNamespace(email="a@b.com")])
         self.assertIsNone(exc)
         self.assertEqual(claims, [(anisette.SERVERS[0], "current-mac"),
                                   (anisette.SERVERS[0], "advertised"),
-                                  (anisette.SERVERS[0], "compatible-mac")])
-        # current-mac 的 -23782 按 IdentityRefused forget 一次；
-        # advertised 的 LegacyMacRefused 不重置、直接兼容重试。
-        self.assertEqual(resets, [1])
+                                  (anisette.SERVERS[1], "current-mac")])
+        self.assertEqual(resets, [1, 1])
 
     def test_29004_remakes_identity_up_to_five_per_server(self):
         # 上游：-29004 forget 换全新身份，同服务器同声明重试，

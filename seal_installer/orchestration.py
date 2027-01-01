@@ -1009,18 +1009,8 @@ class VendorCore:
 
     def _make_grand_slam(self, ctx: Context, gsa: Any, server: str,
                          adv: Any, claim: str) -> Any:
-        """建 GrandSlam 并接上保险库 URL bag 缓存：拉到完整的
-        就存，后续登录优先用缓存、拉取被截断时用缓存兜底。"""
-        cached = secret_store.vault_get_json(
-            ctx.vault, secret_store.APPLE_URL_BAG)
-
-        def save_bag(urls: dict) -> None:
-            secret_store.vault_set_json(
-                ctx.vault, secret_store.APPLE_URL_BAG,
-                {"urls": urls, "saved_at": int(time.time())})
-
-        return gsa.GrandSlam(server, adv, claim, cached_bag=cached,
-                             on_bag=save_bag)
+        """建 GrandSlam（上游 BariStore：URL bag 每次现拉，不缓存）。"""
+        return gsa.GrandSlam(server, adv, claim)
 
     def close(self, ctx: Context) -> None:
         if ctx.session is not None:
@@ -1453,20 +1443,44 @@ class VendorCore:
             )
             if not email or not email.strip():
                 raise CancelledError("login")
-            password = ctx.preset_password or ctx.callbacks.ask_text(
-                "Apple ID 密码", True
-            )
-            ctx.preset_password = None
-            if not password:
-                raise CancelledError("login")
             ctx.email = email.strip()
-            ctx.password = password
-            try:
-                self._fresh_login(ctx, ctx.email, password)
-            finally:
-                # 安装/续签内存里留一份（run 结束必清）。
-                if ctx.mode not in ("install", "refresh"):
-                    ctx.password = None
+            # 登录过的账号密码存加密保险库：会话失效或重进安装器
+            # 续签时自动重新登录，不再输密码（验证码仍可能要输）。
+            saved = secret_store.vault_get_json(
+                ctx.vault,
+                accounts_mod.password_entry(ctx.email)) or {}
+            used_saved = not ctx.preset_password and bool(
+                saved.get("password"))
+            password = ctx.preset_password or str(
+                saved.get("password") or "") or None
+            ctx.preset_password = None
+            for attempt in range(2):
+                if not password:
+                    password = ctx.callbacks.ask_text(
+                        "Apple ID 密码", True)
+                    used_saved = False
+                if not password:
+                    raise CancelledError("login")
+                ctx.password = password
+                try:
+                    self._fresh_login(ctx, ctx.email, password)
+                    break
+                except StepError as exc:
+                    if not used_saved or attempt or \
+                            "密码不对" not in str(exc):
+                        raise
+                    # 保存的密码已失效（改过密码）：清掉，问一次新的。
+                    ctx.vault.delete(
+                        accounts_mod.password_entry(ctx.email))
+                    password = None
+                    used_saved = False
+                finally:
+                    if ctx.mode not in ("install", "refresh"):
+                        ctx.password = None
+            secret_store.vault_set_json(
+                ctx.vault,
+                accounts_mod.password_entry(ctx.email),
+                {"password": password})
             if ctx.mode == "login":
                 self._capture_team(ctx)
                 password = ""
@@ -1807,10 +1821,10 @@ class VendorCore:
             return False
         server = str(route.get("server") or "")
         claim = str(route.get("claim") or "")
-        if claim not in ("advertised", "compatible-mac", "current-mac"):
+        if claim not in ("advertised", "current-mac"):
             claim = "advertised"
         adv = route.get("adv") if isinstance(route.get("adv"), dict) else None
-        if server not in gsa.allowed_servers() or not adv:
+        if not server.startswith("https://") or not adv:
             return False
         account = _account_from_json(session_data)
         if account is None:
@@ -1911,8 +1925,8 @@ class VendorCore:
         # 固定顺序：自定义服务器在前、官方在后。保存路线不再
         # 插队（2026-12-25：保存的官方路线正是 init 被拒的身份），
         # 只在轮到该服务器时给保存声明优先。
-        servers = gsa.candidate_servers(None)
         saved = str(route.get("server") or "")
+        servers = list(anisette.attempts(saved or None))
         for server in servers:
             if mismatched >= 2 * gsa.IDENTITIES:
                 break
@@ -1936,9 +1950,6 @@ class VendorCore:
             if server == saved and saved_claim in claims:
                 claims.remove(saved_claim)
                 claims.insert(0, saved_claim)
-            elif server == saved and saved_claim == anisette.COMPATIBLE_MAC \
-                    and anisette.fits(adv, anisette.COMPATIBLE_MAC):
-                claims = [anisette.COMPATIBLE_MAC] + claims
             for claim_idx, claim in enumerate(claims):
                 if mismatched >= 2 * gsa.IDENTITIES:
                     break
@@ -2031,23 +2042,10 @@ class VendorCore:
                     # 仍是同一来源，直接换下一台服务器。
                     refused.append(claim)
                     last = exc
-                    break
+                    continue
                 except gsa.NoCode as exc:
                     no_code.append(claim)
                     last = exc
-                    continue
-                except gsa.LegacyMacRefused as exc:
-                    # -23782：旧 Mac 身份本身被拒。按 Seal 原样：同一
-                    # ADI、同一设备标识，改声明兼容 Mac 再试一次，
-                    # 不清 ADI、不换设备。
-                    last = exc
-                    if claim == anisette.ADVERTISED \
-                            and anisette.COMPATIBLE_MAC not in claims \
-                            and anisette.fits(adv, anisette.COMPATIBLE_MAC):
-                        claims.insert(claim_idx + 1,
-                                      anisette.COMPATIBLE_MAC)
-                        continue
-                    identity_refused += 1
                     continue
                 except gsa.IdentityRefused as exc:
                     identity_refused += 1
@@ -2073,6 +2071,17 @@ class VendorCore:
                         if server_mismatched >= gsa.IDENTITIES:
                             break
                         # 同服务器同声明立刻换全新身份重试。
+                        claims.insert(claim_idx + 1, claim)
+                    continue
+                except gsa.IdentityLost as exc:
+                    last = exc
+                    if exc.own and claims.count(claim) < 2:
+                        try:
+                            with gs.anisette_lock:
+                                gs.anisette.forget()
+                        except Exception:
+                            pass
+                        self._forget_anisette_identity(ctx, gs)
                         claims.insert(claim_idx + 1, claim)
                     continue
                 except gsa.LoginError as exc:

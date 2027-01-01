@@ -86,20 +86,19 @@ class StateHardeningTests(unittest.TestCase):
 
 
 class AnisetteTrustTests(unittest.TestCase):
-    def test_no_silent_fallback(self):
-        self.assertEqual(anisette.fallbacks(anisette.SERVERS[0]), [])
+    def test_fallback_upstream_policy(self):
+        with mock.patch.object(anisette, "policy", return_value=(None, True)), \
+             mock.patch.object(anisette, "servers", return_value=list(anisette.SERVERS)):
+            self.assertEqual(anisette.fallbacks(anisette.SERVERS[0]),
+                             list(anisette.SERVERS[1:]))
+        with mock.patch.object(anisette, "policy",
+                               return_value=(anisette.SERVERS[0], False)):
+            self.assertEqual(anisette.fallbacks(anisette.SERVERS[0]), [])
 
-    def test_candidate_servers_fixed_list_only(self):
-        with mock.patch.object(anisette, "chosen", return_value=None), mock.patch.object(
-            gsa, "saved_route", return_value=None
-        ), mock.patch.object(anisette, "added", return_value=[]):
-            self.assertEqual(gsa.candidate_servers(None), list(anisette.SERVERS))
-
-    def test_saved_route_rejects_unknown_server(self):
-        with mock.patch.object(
-            vendor_state, "read_text", return_value="https://evil.example\nadvertised\n"
-        ), mock.patch.object(anisette, "added", return_value=[]):
-            self.assertIsNone(gsa.saved_route())
+    def test_routes_upstream_order(self):
+        with mock.patch.object(anisette, "policy", return_value=(None, True)), \
+             mock.patch.object(anisette, "servers", return_value=list(anisette.SERVERS)):
+            self.assertEqual(anisette.routes(), list(anisette.SERVERS))
 
 
 if __name__ == "__main__":

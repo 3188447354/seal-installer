@@ -57,52 +57,24 @@ def make_gs(responses, **kw):
 
 
 class UrlBagFetchTest(unittest.TestCase):
-    """上游拉取原样：只对 503 重试一次；截断不重拉，
-    靠缓存/内置兜底（安装器保留的缓存兜底）。"""
+    """上游 BariStore：URL bag 每次现拉，只对 503 重试一次，不缓存。"""
 
     def test_503_retried_once_then_complete(self):
-        saved = []
-        gs, client = make_gs(
-            [FakeResponse(status=503), FakeResponse(GOOD)],
-            on_bag=saved.append)
+        gs, client = make_gs([FakeResponse(status=503), FakeResponse(GOOD)])
         self.assertEqual(client.calls, 2)
-        self.assertEqual(client.kw, {})     # 无 curl 等偏离参数
-        self.assertEqual(gs.bag, URLS)
-        self.assertEqual(saved, [URLS])
-
-    def test_truncated_xml_not_refetched_builtin_fallback(self):
-        gs, client = make_gs([FakeResponse(TRUNCATED)])
-        self.assertEqual(client.calls, 1)
-        self.assertEqual(gs.url("gsService"),
-                         gsa.URL_BAG.rsplit("/lookup", 1)[0])
-
-    def test_fresh_cache_used_without_fetch(self):
-        cached = {"urls": URLS, "saved_at": int(time.time())}
-        gs, client = make_gs([], cached_bag=cached)
-        self.assertEqual(client.calls, 0)
         self.assertEqual(gs.bag, URLS)
 
-    def test_stale_cache_fallback_when_fetch_truncates(self):
-        cached = {"urls": URLS, "saved_at": 1}
-        gs, client = make_gs([FakeResponse(TRUNCATED)],
-                             cached_bag=cached)
-        self.assertEqual(client.calls, 1)
-        self.assertEqual(gs.bag, URLS)
-        self.assertEqual(gs.bag_source, "cache")
+    def test_truncated_xml_raises_url_bag_failed(self):
+        with self.assertRaises(gsa.UrlBagFailed):
+            make_gs([FakeResponse(TRUNCATED)])
 
-    def test_no_cache_builtin_gsservice_fallback(self):
-        gs, _ = make_gs([FakeResponse(error=http.HttpError(
-            "the answer broke off: the server closed the connection"))])
-        # 只用现有 URL_BAG 常量派生，不编造其他端点
-        self.assertEqual(gs.url("gsService"),
-                         gsa.URL_BAG.rsplit("/lookup", 1)[0])
+    def test_fetch_failure_raises_url_bag_failed(self):
+        with self.assertRaises(gsa.UrlBagFailed):
+            make_gs([FakeResponse(error=http.HttpError("broke off"))])
 
-    def test_non_apple_cached_urls_rejected(self):
-        cached = {"urls": {"gsService": "https://evil.example/x"},
-                  "saved_at": int(time.time())}
-        gs, client = make_gs([FakeResponse(GOOD)], cached_bag=cached)
-        self.assertEqual(client.calls, 1)
-        self.assertEqual(gs.bag, URLS)
+    def test_no_urls_raises(self):
+        with self.assertRaises(gsa.UrlBagFailed):
+            make_gs([FakeResponse(plistlib.dumps({"other": 1}))])
 
 
 class HttpCompletenessTest(unittest.TestCase):
@@ -138,31 +110,6 @@ class FakeVault:
 
     def delete(self, name):
         self.data.pop(name, None)
-
-
-class VaultCacheTest(unittest.TestCase):
-    def test_orchestration_passes_and_saves_vault_cache(self):
-        vault = FakeVault()
-        secret_store.vault_set_json(
-            vault, secret_store.APPLE_URL_BAG,
-            {"urls": URLS, "saved_at": 123})
-        core = orchestration.VendorCore.__new__(orchestration.VendorCore)
-        ctx = SimpleNamespace(vault=vault)
-        seen = {}
-
-        def fake_grandslam(server, adv, claim, **kw):
-            seen.update(kw)
-            kw["on_bag"](URLS)
-            return SimpleNamespace(bag=URLS)
-
-        with mock.patch.object(gsa, "GrandSlam", side_effect=fake_grandslam):
-            core._make_grand_slam(ctx, gsa, "https://ani.749863.xyz",
-                                  ADV, anisette.ADVERTISED)
-        self.assertEqual(seen["cached_bag"]["urls"], URLS)
-        saved = secret_store.vault_get_json(
-            vault, secret_store.APPLE_URL_BAG)
-        self.assertEqual(saved["urls"], URLS)
-        self.assertGreater(saved["saved_at"], 123)
 
 
 class PortalTruncatedTest(unittest.TestCase):

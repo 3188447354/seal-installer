@@ -26,6 +26,9 @@ from typing import Any, Iterator
 # 保险库条目名
 PAIRING_RECORD = "pairing-record"
 APPLE_SESSION = "apple-session"
+# 登录过的 Apple ID 密码（加密保险库）：会话失效/重进安装器续签时
+# 自动重新登录，不再让用户输密码；删账号时一并删除。
+APPLE_PASSWORD = "apple-password"
 ANISETTE_ROUTE = "anisette-route"
 # Apple URL bag 缓存 {urls, saved_at}：端点本身不是秘密，但和
 # 会话同住保险库，省得再开一条明文状态文件路径。

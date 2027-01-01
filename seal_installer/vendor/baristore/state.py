@@ -106,6 +106,15 @@ def write_private(target, data):
         raise
 
 
+def read_json(target, keep=True):
+    """A JSON file's value, or None when it cannot be read."""
+    try:
+        with open(target, "rb") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
 def read_text(name, default=""):
     try:
         with open(path(name), encoding="utf-8") as f:
@@ -121,7 +130,7 @@ def read_text(name, default=""):
 # anisette servers the user added, and the sources whose news is off.
 DEFAULTS = {"theme": "system", "language": "", "oled": False,
             "main_profile": True, "setup_done": False, "anisette": "", "anisette_servers": [],
-            "proxy": "", "proxy_on": False}
+            "proxy": "", "proxy_on": False, "fallback_auto": True, "fallback_manual": False}
 
 _settings_lock = threading.Lock()
 

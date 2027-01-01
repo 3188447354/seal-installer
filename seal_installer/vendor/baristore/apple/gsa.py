@@ -9,52 +9,16 @@ import hashlib
 import hmac
 import json
 import os
-import plistlib
 import re
+import plistlib
 import threading
 import time
-import urllib.parse
 
 from .. import crypto, http, srp, state
 from ..log import line as log
 from . import anisette
 
 URL_BAG = "https://gsa.apple.com/grandslam/GsService2/lookup"
-# 缓存的 URL bag 一天内直接用、不再拉：端点极少变，而真机网络
-# 会把这份 XML 截断在半路（line 374 parse 失败连环登录失败）。
-# 过期先重拉，拉不到仍用旧缓存兜底。
-URL_BAG_CACHE_TTL = 86400
-# 无缓存且拉不到时的最后兜底：只用上面已有的 lookup 常量派生
-# gsService（SRP 登录/取 token 只需要它），其他 key 没有现成
-# 常量就不编造，缺了由 url() 明确报错。
-BUILTIN_URLS = {"gsService": URL_BAG.rsplit("/lookup", 1)[0]}
-
-
-def _clean_urls(urls):
-    """URL bag 里可信的条目：https 且 apple.com 域名，其余丢弃。
-    没有可用的 gsService 就整份不可用（返回 None）。"""
-    if not isinstance(urls, dict):
-        return None
-    clean = {}
-    for key, value in urls.items():
-        if not isinstance(key, str) or not isinstance(value, str):
-            continue
-        parsed = urllib.parse.urlsplit(value)
-        host = (parsed.hostname or "").lower()
-        if parsed.scheme == "https" and (
-                host == "apple.com" or host.endswith(".apple.com")):
-            clean[key] = value
-    return clean if "gsService" in clean else None
-
-
-def _cached_urls(cached_bag):
-    """(urls, saved_at)：接受 {"urls":..., "saved_at":...} 或裸 urls。"""
-    if isinstance(cached_bag, dict) and isinstance(
-            cached_bag.get("urls"), dict):
-        saved = cached_bag.get("saved_at")
-        return _clean_urls(cached_bag["urls"]), \
-            saved if isinstance(saved, (int, float)) else 0
-    return _clean_urls(cached_bag), 0
 
 
 def http_client():
@@ -69,15 +33,9 @@ class LoginError(Exception):
 
 
 class WrongPassword(LoginError):
-    """-20101 / -20970 / -22406, with Apple's own words. -22406 can also mean
+    """-20101 / -22406, with Apple's own words. -22406 can also mean
     Apple is throttling, or did not believe the anisette identity.
-
-    `stage` says where Apple answered it: "init" is before any password
-    proof was sent (Apple looked the account up and refused this
-    account+identity combination; another claim can be tried without
-    spending a password attempt), "complete" is after the SRP proof
-    (the proof itself was judged; retrying the same password under
-    another claim only risks a lock)."""
+    `stage`: "init" (before password proof) or "complete"."""
 
     def __init__(self, *args, stage=""):
         super().__init__(*args)
@@ -89,31 +47,45 @@ class WrongPassword(LoginError):
 
 
 class UnknownAccount(WrongPassword):
-    """-20970（上游 BariStore）：验密码前 Apple 就拒了——要么账号不存在，
-    要么这个客户端请求对所有账号都被拒。用 refuses_all() 区分。"""
+    """-20970, before the password is sent: Apple knows no account by this address, or refuses the request whatever the
+    address (RequestRefused)."""
+
+    def __str__(self):
+        return "Apple does not know this Apple ID (%s). Check the email address." % self.args[0]
 
 
 class RequestRefused(LoginError):
-    """-20970 且 refuses_all：Apple 拒的是客户端/身份，不是账号；
-    forget 换身份、轮换声明/服务器，不算密码尝试。"""
+    """-20970 for every address (`refuses_all`): Apple wants something else of the client, and the account is fine."""
+
+    def __str__(self):
+        return ("Apple refused the sign-in without looking at the Apple ID (%s). "
+                "Update Seal, or try again later." % self.args[0])
+
+
+# The app a sign-in comes from: since 2026-12-25 Apple answers a password exchange that names none with -20970, without
+# looking at the account (issues 118, 121; SideInstaller 2.7.1 found it). Any name does.
+APP = {"X-Apple-I-Client-Bundle-Id": "com.mjorb.seal", "X-Apple-Client-App-Name": "Seal"}
+
+# An address that cannot be an Apple ID (example.com is nobody's). Apple answers it with -1 once it looks for the
+# account, and with -20970 when it refused the request before.
+NOBODY = "nobody@example.com"
+
+# "Possible environment mismatch": Apple refuses most new identities made without a serial number so, for good and before
+# it looks at the account (anisette.new_serial). A sign-in offers up to IDENTITIES of them, 4 s each, on each of two
+# servers.
+MISMATCH = -29004
+IDENTITIES = 5
 
 
 class IdentityRefused(LoginError):
-    """Apple refused this anisette identity (-80045/-80046/-22410/-29004).
-    Upstream BariStore 1.6.7: since 2026-12-22 Apple refuses about
-    half of all new identities with -29004 "environment mismatch" for
-    good, before the password; another fresh identity has a new
-    chance. Cure is forget() (new keychain identifier + fresh ADI
-    provision), never re-provisioning under the refused identifier."""
+    """Apple refused this anisette identity (-80045/-80046/-23782/-22410/-29004)."""
 
-
-class LegacyMacRefused(IdentityRefused):
-    """-23782: Apple refused the advertised legacy (10.12.6) Mac identity
-    itself. Seal retries once declaring the compatible 13.6.7 Mac with
-    the same ADI/device; resetting the ADI would just rebuild the same
-    refused identity."""
+    def mismatch(self):
+        return self.args[0].startswith("%d " % MISMATCH)
 
     def __str__(self):
+        if self.mismatch():
+            return "Apple refused every new sign-in identity (%s). Your Apple ID is fine: try again later." % self.args[0]
         return "Apple refused the sign-in identity (%s)" % self.args[0]
 
 
@@ -145,6 +117,14 @@ class Other(LoginError):
     pass
 
 
+class IdentityLost(Other):
+    """anisette.IdentityLost, its `own` too."""
+
+    def __init__(self, message, own):
+        super().__init__(message)
+        self.own = own
+
+
 class Refused(Other):
     """Apple answered and refused (its Status, its token, HTTP 401)."""
 
@@ -156,20 +136,30 @@ class SessionEnded(LoginError):
         return "Apple ended the saved sign-in (%s). Sign in again in Options." % self.args[0]
 
 
+class SignInLost(SessionEnded):
+    """No anisette server takes the saved session's identity any more
+    (anisette.IdentityLost): as SessionEnded, Apple was not asked."""
+
+    def __str__(self):
+        return SIGN_IN_LOST
+
+
+SIGN_IN_LOST = "The saved sign-in no longer works. Sign in again in Options."
+
+
 def check(response, stage=""):
     status = response.get("Status") if isinstance(response.get("Status"), dict) else {}
     code = status.get("ec", 0) if isinstance(status.get("ec", 0), int) else 0
     if code == 0:
         return
     what = "%d %s" % (code, status.get("em") or "")
-    log("gsa: Apple answered %s%s" % (what, " at %s" % stage if stage else ""))
+    log("gsa: Apple answered %s" % what)
     if code == -20970:
         raise UnknownAccount(what, stage=stage)
     if code in (-20101, -22406):
         raise WrongPassword(what, stage=stage)
-    if code == -23782:
-        raise LegacyMacRefused(what)
-    if code in (-80045, -80046, -22410, -29004):   # -22410/-29004: ADI provisioned under another client info
+    # -22410: an identity provisioned under another client info; MISMATCH: most new ones.
+    if code in (-80045, -80046, -23782, -22410, MISMATCH):
         raise IdentityRefused(what)
     if code == -20209:
         raise Stop("Apple locked this Apple Account for security reasons (%s); unlock it at iforgot.apple.com" % what)
@@ -201,8 +191,7 @@ class UrlBagFailed(RuntimeError):
 
 
 class GsaResponseError(RuntimeError):
-    """A non-plist or HTTP-error GrandSlam response, with only safe
-    diagnostic fields (never the response body)."""
+    """Non-plist/HTTP-error GrandSlam response, safe diagnostics only."""
 
     def __init__(self, status, content_type, response_kind):
         self.status = status
@@ -223,38 +212,19 @@ def _response_kind(content_type, text):
     return "other"
 
 
-# 上游 BariStore：2026-12-25 起不表明应用身份的密码交换在
-# init 直接回 -20970。只在 init/complete 带 Seal 应用身份。
-APP = {"X-Apple-I-Client-Bundle-Id": "com.mjorb.seal",
-       "X-Apple-Client-App-Name": "Seal"}
-# -29004：Apple 拒绝多数新 anisette 身份且永久拒绝，换全新
-# 身份才有新机会。上游每台服务器最多试 20 个、最多两台。
-MISMATCH = -29004
-IDENTITIES = 5  # 对齐上游 BariStore：每台服务器最多 5 个新身份、最多两台
-
-
 class GrandSlam:
-    def __init__(self, server, adv, claim, cached_bag=None, on_bag=None):
+    def __init__(self, server, adv, claim):
         self.http = http_client()
         a = anisette.Anisette.for_claim(server, adv, claim)
         if a is None:
-            raise RuntimeError("登录服务器不能用这个身份登录")
+            raise RuntimeError("%s cannot sign in as %s" % (server, claim))
         self.anisette = a
         self.anisette_lock = threading.Lock()
         self.info = a.info
         self.recent = None
         self.failed_headers = None
-        cached, saved_at = _cached_urls(cached_bag)
-        if cached and time.time() - saved_at < URL_BAG_CACHE_TTL:
-            self.bag = cached
-            self.bag_source = "cache"
-            return
-        # Upstream fetch, verbatim: retry only the idempotent discovery
-        # request on HTTP 503, once; 429 stops. The installer's one
-        # addition is the cache/builtin fallback when the fetch fails
-        # (a truncated bag on the phone must not kill sign-in).
-        urls, last = None, None
         try:
+            # Retry only the idempotent discovery request. No credentials or OTPs.
             for attempt in range(2):
                 r = self.http.get(URL_BAG, headers=self.base_headers(False))
                 text = r.read()
@@ -269,33 +239,16 @@ class GrandSlam:
             if not r.ok:
                 raise http.HttpError("HTTP %d" % r.status)
             bag = plistlib.loads(text)
-            urls = _clean_urls(
-                bag.get("urls") if isinstance(bag, dict) else None)
-            if urls is None:
-                raise UrlBagFailed("Apple's URL bag has no urls")
-        except Stop:
+        except (UrlBagFailed, Stop):
             raise
+        except http.HttpError as e:
+            raise UrlBagFailed("gsa.apple.com: %s" % e) from e
         except Exception as e:
-            last = e
-        if urls is not None:
-            self.bag = urls
-            self.bag_source = "fetch"
-            if on_bag is not None:
-                try:
-                    on_bag(urls)
-                except Exception as e:
-                    log("gsa: url bag cache save failed: %s" % e)
-            return
-        if cached:
-            log("gsa: url bag fetch failed (%s); using cached urls" % last)
-            self.bag = cached
-            self.bag_source = "cache"
-            return
-        if isinstance(last, UrlBagFailed):
-            raise last
-        log("gsa: url bag fetch failed (%s); using builtin gsService" % last)
-        self.bag = dict(BUILTIN_URLS)
-        self.bag_source = "builtin"
+            raise UrlBagFailed("Apple's URL bag: %s" % e) from e
+        urls = bag.get("urls") if isinstance(bag, dict) else None
+        if not isinstance(urls, dict):
+            raise UrlBagFailed("Apple's URL bag has no urls")
+        self.bag = urls
 
     def base_headers(self, as_json):
         kind = "application/json" if as_json else "text/x-xml-plist"
@@ -304,18 +257,11 @@ class GrandSlam:
                              ("User-Agent", self.info["user_agent"]),
                              ("X-Xcode-Version", "27.0 (27A5218g)"),
                              ("X-Apple-App-Info", "com.apple.gs.xcode.auth")])
-        # 序列号不在基础头：上游每身份一个自己的序列号，只进
-        # provision 与 cpd（anisette.serial_pairs）；共用占位号
-        # C02000000000 自 2027-01-01 起被 Apple -20970 拒。
 
     def url(self, key):
         v = self.bag.get(key)
         if not isinstance(v, str):
             raise RuntimeError("Apple's URL bag has no %s" % key)
-        parsed = urllib.parse.urlsplit(v)
-        host = (parsed.hostname or "").lower()
-        if parsed.scheme != "https" or not (host == "apple.com" or host.endswith(".apple.com")):
-            raise RuntimeError("Apple's URL bag gave a non-Apple address for %s" % key)
         return v
 
     def plist_post(self, url, body, extra=None):
@@ -323,36 +269,35 @@ class GrandSlam:
         if extra:
             headers.update(extra)
         data = plistlib.dumps(body, fmt=plistlib.FMT_XML)
-        # Upstream retries a 429 after 2 s and 5 s; the installer keeps
-        # MJ's rule instead: a 429 stops this attempt at once (the user
-        # may retry immediately by hand, no cooldown). Everything else
-        # in this method is upstream verbatim.
-        try:
-            r = self.http.post(url, headers=headers, body=data)
-            text = r.read()
-        except http.HttpError as e:
-            raise RuntimeError(str(e)) from e
+        # A 429 is often momentary (iloader 2.3.4): ask again after 2 s and 5 s.
+        for delay in (2, 5, None):
+            try:
+                r = self.http.post(url, headers=headers, body=data)
+                text = r.read()
+            except http.HttpError as e:
+                raise RuntimeError(str(e)) from e
+            if r.status == 429 and delay is not None:
+                retry = r.headers.get("Retry-After", "")
+                if retry:
+                    if not re.fullmatch(r"[0-9]{1,3}", retry) or int(retry) > delay:
+                        raise RuntimeError("HTTP 429 from Apple. Try again later.")
+                log("gsa: 429 from Apple; asking again in %d s" % delay)
+                time.sleep(delay)
+                continue
+            break
         content_type = r.headers.get("Content-Type") or ""
         response_kind = _response_kind(content_type, text)
         if r.status in (429, 503):
-            log("gsa: HTTP %d content_type=%s response_kind=%s"
-                % (r.status, content_type or "unknown", response_kind))
             raise GsaResponseError(r.status, content_type, response_kind)
         if not r.ok:
             # GrandSlam explains some refusals (401) in a plist with a Status.
             d = bare_plist(text)
             if d and isinstance(d.get("Response"), dict) and "Status" in d["Response"]:
-                log("gsa: HTTP %d with a Status content_type=%s "
-                    "response_kind=%s"
-                    % (r.status, content_type or "unknown", response_kind))
+                log("gsa: HTTP %d with a Status" % r.status)
                 return d["Response"]
-            log("gsa: HTTP %d content_type=%s response_kind=%s"
-                % (r.status, content_type or "unknown", response_kind))
             raise GsaResponseError(r.status, content_type, response_kind)
         d = bare_plist(text)
         if d is None:
-            log("gsa: HTTP %d content_type=%s response_kind=%s"
-                % (r.status, content_type or "unknown", response_kind))
             raise GsaResponseError(r.status, content_type, response_kind)
         return d["Response"] if isinstance(d.get("Response"), dict) else d
 
@@ -429,9 +374,7 @@ def _session_hmac(key, label):
 
 
 def _gsa_failure(e):
-    """HTTP failures from gsa.apple.com: a 503 is Apple refusing the request
-    before it reads the anisette data, and a 429 left after the retries is
-    throttling, so no other server would do better."""
+    """Keep Apple service failures separate from identity and session errors."""
     text = str(e)
     if "HTTP 503" in text:
         return ServiceRefused("HTTP 503")
@@ -469,39 +412,31 @@ def _other(f, *args):
         return f(*args)
     except LoginError:
         raise
+    except anisette.IdentityLost as e:
+        raise IdentityLost(str(e), e.own) from e
     except Exception as e:
         raise Other(str(e)) from e
 
 
 def cpd(h):
-    """cpd 里也要带应用身份（capp/cbid），不能只带 HTTP 头：
-    上游 BariStore 当前版 init/complete/apptokens 都走这里，
-    缺 capp/cbid 时 Apple 在 init 直接回 -20970。"""
-    return dict(h.cpd(), capp=APP["X-Apple-Client-App-Name"],
-                cbid=APP["X-Apple-I-Client-Bundle-Id"])
-
-
-NOBODY = "nobody@example.com"
+    """What the requests to gsService say of the device (`h`) and, as Apple's own, of the app."""
+    return dict(h.cpd(), capp=APP["X-Apple-Client-App-Name"], cbid=APP["X-Apple-I-Client-Bundle-Id"])
 
 
 def init_request(h, client, email):
-    return request_body({"A2k": client.public(), "cpd": cpd(h), "o": "init",
-                         "ps": ["s2k", "s2k_fo"], "u": email})
+    return request_body({"A2k": client.public(), "cpd": cpd(h), "o": "init", "ps": ["s2k", "s2k_fo"], "u": email})
 
 
 def refuses_all(gs):
-    """上游 BariStore：用不存在的账号问 init，Apple 若仍回 -20970，
-    说明拒的是这个客户端/身份而非账号本身。"""
+    """Whether Apple answers this client with -20970 whoever signs in."""
     try:
-        reply = _post(gs, _other(gs.url, "gsService"),
-                      init_request(_other(gs.headers),
-                                   srp.Client(srp.GRANDSLAM), NOBODY), APP)
+        reply = _post(gs, _other(gs.url, "gsService"), init_request(_other(gs.headers), srp.Client(srp.GRANDSLAM), NOBODY),
+                      APP)
     except LoginError as e:
         log("gsa: could not ask whether Apple refuses every sign-in: %s" % e)
         return False
     status = reply.get("Status") if isinstance(reply.get("Status"), dict) else {}
-    log("gsa: Apple answers an address that is nobody's with %s"
-        % status.get("ec"))
+    log("gsa: Apple answers an address that is nobody's with %s" % status.get("ec"))
     return status.get("ec") == -20970
 
 
@@ -513,17 +448,14 @@ def srp_login(gs, email, password):
     headers = _other(gs.headers)
     client = srp.Client(srp.GRANDSLAM)
 
-    def init(h):
-        return init_request(h, client, email)
-
-    r1 = _post(gs, url, init(headers), APP)
+    r1 = _post(gs, url, init_request(headers, client, email), APP)
     # Windows-library servers get hsc 434 (-22421) on a machine's first
     # sign-in, with resync data for ADI; once applied, the same request works.
     sim = _resync_sim(r1)
     if sim is not None:
         log("gsa: Apple asked for an anisette resync (hsc 434)")
         headers = _other(gs.resync, sim)
-        r1 = _post(gs, url, init(headers), APP)
+        r1 = _post(gs, url, init_request(headers, client, email), APP)
     check(r1, "init")
 
     def data(d, k):
@@ -539,7 +471,6 @@ def srp_login(gs, email, password):
     if not isinstance(c, str):
         raise Other("no c")
     protocol = r1.get("sp") if isinstance(r1.get("sp"), str) else "s2k"
-    log("gsa: init ok, protocol %s, iterations %s" % (protocol, iterations))
     if protocol not in ("s2k", "s2k_fo"):
         raise Other("Apple asked for an unsupported protocol: %s" % protocol)
     digest = hashlib.sha256(password.encode()).digest()
@@ -826,7 +757,7 @@ def app_token(gs, account):
                         hashlib.sha256).digest()
     request = {"app": [app], "c": account.c, "checksum": checksum, "cpd": cpd(headers), "o": "apptokens",
                "u": account.adsid, "t": account.idms_token}
-    reply = _post(gs, _other(gs.url, "gsService"), request_body(request), APP)  # 上游 apptokens 也带应用身份头
+    reply = _post(gs, _other(gs.url, "gsService"), request_body(request), APP)
     check(reply)
     sealed = reply.get("et")
     if not isinstance(sealed, bytes):
@@ -884,7 +815,7 @@ def saved_route():
     """(server, claim, what it advertised or None) that signed in last, or
     None. A route from before 1.4.4 has two lines."""
     lines = [l.strip() for l in state.read_text("anisette-server").splitlines()]
-    if not lines or not lines[0] or lines[0] not in allowed_servers():
+    if not lines or not lines[0]:
         return None
     claim = lines[1] if len(lines) > 1 and lines[1] in anisette.CLAIMS else anisette.ADVERTISED
     adv = {"client_info": lines[2], "user_agent": lines[3] if len(lines) > 3 else ""} \
@@ -892,39 +823,33 @@ def saved_route():
     return lines[0], claim, adv
 
 
-def allowed_servers():
-    """The fixed server list (MJ, 2026-12-25): no chosen, added, saved
-    or live-list server ever expands this set."""
-    return list(anisette.SERVERS)
-
-
-def candidate_servers(client):
-    """Fixed list order (custom servers first, official last); a saved
-    route naming a removed server is ignored, and a saved route no
-    longer jumps the queue (2026-12-25: the saved official route is
-    exactly the identity Apple refuses at init)."""
-    return allowed_servers()
-
-
-def login(email, password, ask, status, store_client):
+def login(email, password, ask, status):
     """Signs in through every server and claim in turn until one works.
 
-    * HTTP 503 from Apple, or -80045/-80046/-23782/-22410: Apple refused that
+    * HTTP 503 from Apple, or an IdentityRefused: Apple refused that
       client or identity before looking at the password; the next claim or
       server is tried. A claim refused with 503 on two servers is skipped
       after that (SideInstaller's AppleRefusals).
     * No code (NoCode): the other claim is tried; that claim is not tried
       again on other servers (Apple decides it by the client).
     * -20101/-20970/-22406 (credentials) stop at once: more attempts with the
-      same password risk a lock.
+      same password risk a lock. A -20970 every address gets (RequestRefused)
+      is no such answer: as HTTP 503, with a new identity.
+    * An identity its own server refuses is made anew there, once.
+    * An identity Apple refuses with MISMATCH is made anew at once, there and
+      as the same client, up to IDENTITIES times; then one more server is
+      tried (a chosen server without fallback: twice as many there).
     * 429 and a locked account stop at once.
     * No URL bag from gsa.apple.com twice: Apple is not answering, which no
       other server changes (issue 53: "no anisette server answered" hid it)."""
     email = email.strip().lower()
-    last = Other("no anisette server answered")
-    refused, no_code, attempts, no_bag = [], [], 0, 0
+    last, silent = Other(anisette.NO_ANSWER), True
+    refused, no_code, attempts, no_bag, mismatched = [], [], 0, 0, 0
     route = saved_route()
-    for server in candidate_servers(store_client):
+    anisette.refresh_routes()
+    for server in anisette.attempts(route[0] if route else None):
+        if mismatched >= 2 * IDENTITIES or all(refused.count(c) >= 2 or c in no_code for c in anisette.CLAIMS):
+            break
         try:
             adv = anisette.advertised(http_client(), server)
         except RuntimeError as e:
@@ -933,36 +858,36 @@ def login(email, password, ask, status, store_client):
             # Apple's answer to an earlier one is kept (issue 40: the last
             # server's 502 was all a failed sign-in said).
             if not attempts:
-                last = Other(str(e))
+                silent = silent and isinstance(e, anisette.Unanswered)
+                last = Other(anisette.words(not silent))
+                last.__cause__ = e
             continue
-        # Advertised identity first, always. A saved compatible-mac route
-        # (that account needed Seal's -23782 retry) goes first on its
-        # server; compatible is never a blind first try elsewhere.
-        # Advertised first (official server already names a current
-        # Mac); upstream's current-Mac claim is the rotation after a
-        # refusal, provisioned under its own client info.
-        claims = list(anisette.CLAIMS)  # 上游顺序：current-mac, advertised
-        if route and route[0] == server and route[1] in claims:
-            claims.remove(route[1]); claims.insert(0, route[1])
-        elif route and route[0] == server and route[1] == anisette.COMPATIBLE_MAC \
-                and anisette.fits(adv, anisette.COMPATIBLE_MAC):
-            claims = [anisette.COMPATIBLE_MAC] + claims
-        for claim in claims:
+        claims, remade, kept = list(anisette.CLAIMS), set(), None
+        most = min(2 * IDENTITIES, mismatched + (IDENTITIES if len(anisette.routes()) > 1 else 2 * IDENTITIES))
+        if route and route[0] == server:
+            claims.remove(route[1])
+            claims.insert(0, route[1])
+        for at, claim in enumerate(claims):
+            again, kept = kept, None
             if refused.count(claim) >= 2 or claim in no_code or not anisette.fits(adv, claim):
                 continue
             try:
-                gs = GrandSlam(server, adv, claim)
+                # A new identity goes on with the same session: Apple's URL bag is not asked for again.
+                gs = again or GrandSlam(server, adv, claim)
             except UrlBagFailed as e:
                 log("gsa: %s" % e)
                 if not attempts:
                     last = Other(str(e))
+                if "HTTP 503" in str(e):
+                    raise Other(str(e)) from e
                 no_bag += 1
                 if no_bag >= 2:
                     raise last
                 continue
+            host = server.removeprefix("https://")
             attempts += 1
             status("Signing in to Apple" if attempts == 1 else "Signing in to Apple (attempt %d)" % attempts)
-            log("gsa: trying as %s (%s)" % (claim, gs.info["client_info"]))
+            log("gsa: trying %s as %s (%s)" % (host, claim, gs.info["client_info"]))
             try:
                 with gs.anisette_lock:
                     gs.anisette.renew_serial()
@@ -972,42 +897,46 @@ def login(email, password, ask, status, store_client):
                     if refuses_all(gs):
                         raise RequestRefused(e.args[0]) from e
                     raise
+                gs.route = (server, claim, adv)
                 _save_route(server, claim, adv)
                 return gs, account
             except RequestRefused as e:
-                log("gsa: as %s: refused before the account (%s)"
-                    % (claim, e.args[0]))
+                log("gsa: %s as %s: refused before the account (%s)" % (host, claim, e.args[0]))
                 with gs.anisette_lock:
                     gs.anisette.forget()
                 refused.append(claim)
                 last = e
             except ServiceRefused as e:
-                log("gsa: as %s: %s" % (claim, e.args[0]))
+                log("gsa: %s as %s: %s" % (host, claim, e.args[0]))
                 refused.append(claim)
                 last = e
             except NoCode as e:
-                log("gsa: as %s: Apple sent no code (%s)" % (claim, e.args[0]))
+                log("gsa: %s as %s: Apple sent no code (%s)" % (host, claim, e.args[0]))
                 no_code.append(claim)
                 last = e
-            except LegacyMacRefused as e:
-                log("gsa: as %s: legacy identity refused (%s)" % (claim, e.args[0]))
-                last = e
-                if claim == anisette.ADVERTISED and anisette.COMPATIBLE_MAC not in claims \
-                        and anisette.fits(adv, anisette.COMPATIBLE_MAC):
-                    claims.append(anisette.COMPATIBLE_MAC)
             except IdentityRefused as e:
-                log("gsa: as %s: identity refused (%s)" % (claim, e.args[0]))
+                log("gsa: %s as %s: identity refused (%s)" % (host, claim, e.args[0]))
                 with gs.anisette_lock:
-                    gs.anisette.forget()   # upstream: brand-new identity
+                    gs.anisette.forget()
                 last = e
-                if str(e.args[0]).startswith("-29004") \
-                        and claims.count(claim) < IDENTITIES:
-                    claims.append(claim)   # 上游：同服务器最多换 5 个新身份
+                if e.mismatch():
+                    mismatched += 1
+                    if mismatched >= most:
+                        break
+                    kept = gs
+                    claims.insert(at + 1, claim)
             except (WrongPassword, Stop, Cancelled):
                 raise
             except Other as e:
-                log("gsa: as %s: %s" % (claim, e))
+                log("gsa: %s as %s: %s" % (host, claim, e))
+                if isinstance(e, IdentityLost) and e.own and claim not in remade:
+                    with gs.anisette_lock:
+                        gs.anisette.forget()
+                    remade.add(claim)
+                    claims.append(claim)
                 last = e
+                if again:
+                    break       # the server stopped making identities: the next one
     raise last
 
 
@@ -1015,19 +944,31 @@ def resume():
     """Reuses the saved session: refreshes the Xcode token without a
     password, with the anisette identity that signed in (the token belongs
     to it; anisette.Anisette asks another server for its headers when its
-    own does not answer). SessionEnded when Apple refuses the session;
+    own does not answer). SessionEnded when Apple refuses the session,
+    SignInLost when no server takes that identity;
     RuntimeError when it could not be asked."""
     account = Account.load()
     if account is None:
         raise RuntimeError("not signed in")
-    server, claim, adv = saved_route() or (anisette.SERVERS[0], anisette.ADVERTISED, None)
+    server, claim, adv = saved_route() or (anisette.routes()[0], anisette.ADVERTISED, None)
     if adv is None:
-        adv = anisette.advertised_for(http_client(), server, claim)
+        try:
+            adv = anisette.advertised_for(http_client(), server, claim)
+        except anisette.IdentityLost as e:
+            raise SignInLost(str(e)) from e
     gs = GrandSlam(server, adv, claim)
     if not account.token_fresh():
+        if gs.anisette.adi_pb is None:
+            raise SignInLost("the identity it was made with is gone")
         try:
             try:
-                app_token(gs, account)
+                try:
+                    app_token(gs, account)
+                except UnknownAccount:
+                    if not gs.anisette.renew_serial():
+                        raise
+                    log("gsa: Apple no longer takes the serial number every sideloader sent: another, once more")
+                    app_token(gs, account)
             except ServiceRefused:
                 # A saved session uses one route. Retry only this token request.
                 log("gsa: HTTP 503 renewing the saved token, retrying once in 2 s")
@@ -1038,6 +979,8 @@ def resume():
                     raise RuntimeError("Apple sign-in is unavailable (HTTP 503). Try again later.") from e
         except (WrongPassword, IdentityRefused, Refused) as e:
             raise SessionEnded(e.args[0] if e.args else type(e).__name__) from e
+        except IdentityLost as e:
+            raise SignInLost(str(e)) from e
         except LoginError as e:
             raise RuntimeError(str(e)) from e
         try:
@@ -1045,7 +988,6 @@ def resume():
         except OSError:
             pass
     return gs, account
-
 
 def probe(server, claim):
     """Whether Apple takes `claim` through `server` right now, asked with a

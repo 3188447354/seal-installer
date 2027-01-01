@@ -32,12 +32,10 @@ def make_ctx(vault):
 
 
 class ServerListTest(unittest.TestCase):
-    def test_official_server_first(self):
-        # MJ 定：默认 Seal 官方在前，公共服务器后备。
+    def test_upstream_server_defaults(self):
         self.assertEqual(anisette.SERVERS, [
-            "https://ani.749863.xyz",
-            "https://mac-ani.jkcoxson.com",
             "https://ani.iloader.app",
+            "https://mac-ani.jkcoxson.com",
             "https://ani.sidestore.io",
             "https://ani.sidestore.app",
         ])
@@ -62,7 +60,9 @@ class FreshLoginThrottleTest(unittest.TestCase):
             calls.append(1)
             raise login_side_effect
 
-        with mock.patch.object(anisette, "advertised",
+        with mock.patch.object(anisette, "attempts",
+                               side_effect=lambda pref=None: iter(anisette.SERVERS)), \
+             mock.patch.object(anisette, "advertised",
                                return_value={"client_info": "<MacBookPro18,3> <Mac OS X;26.6;25F84>"}), \
              mock.patch.object(gsa, "GrandSlam", return_value=fake_gs), \
              mock.patch.object(gsa, "login_on", side_effect=login_on), \
@@ -98,11 +98,73 @@ class FreshLoginThrottleTest(unittest.TestCase):
 
 
 class PlistPost429Test(unittest.TestCase):
-    def test_429_not_retried(self):
+    def test_429_retried_upstream(self):
         src = __import__("inspect").getsource(gsa.GrandSlam.plist_post)
-        self.assertNotIn("asking again", src)
-        self.assertNotIn("r.status == 429 and delay", src)
+        self.assertIn("asking again", src)
+        self.assertIn("r.status == 429 and delay", src)
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SavedPasswordTest(unittest.TestCase):
+    """登录过的账号密码存保险库：重进续签自动重新登录，不输密码。"""
+
+    def _core_ctx(self, vault, ask_text):
+        core = orchestration.VendorCore.__new__(orchestration.VendorCore)
+        core._shared = {}
+        core._guard = lambda ctx: __import__("contextlib").nullcontext()
+        core._resume_session = lambda ctx: False
+        core._capture_team = lambda ctx: None
+        ctx = SimpleNamespace(
+            vault=vault, force_login=False, preset_email="a@b.com",
+            target_email="", preset_password=None, mode="refresh",
+            callbacks=SimpleNamespace(ask_text=ask_text),
+            event=lambda *a: None, gs=None, account=None, email="",
+            password=None, anisette_server="")
+        return core, ctx
+
+    def test_saved_password_used_and_resaved(self):
+        from seal_installer import accounts, secret_store
+        vault = FakeVault()
+        secret_store.vault_set_json(
+            vault, accounts.password_entry("a@b.com"),
+            {"password": "saved-pw"})
+        core, ctx = self._core_ctx(
+            vault, lambda prompt, secret: self.fail("不该问密码"))
+        seen = []
+        core._fresh_login = lambda c, e, p: seen.append((e, p))
+        core.login(ctx)
+        self.assertEqual(seen, [("a@b.com", "saved-pw")])
+
+    def test_typed_password_saved_for_next_time(self):
+        from seal_installer import accounts, secret_store
+        vault = FakeVault()
+        core, ctx = self._core_ctx(vault, lambda prompt, secret: "typed-pw")
+        core._fresh_login = lambda c, e, p: None
+        core.login(ctx)
+        saved = secret_store.vault_get_json(
+            vault, accounts.password_entry("a@b.com"))
+        self.assertEqual(saved["password"], "typed-pw")
+
+    def test_stale_saved_password_cleared_and_reasked(self):
+        from seal_installer import accounts, secret_store
+        vault = FakeVault()
+        secret_store.vault_set_json(
+            vault, accounts.password_entry("a@b.com"),
+            {"password": "old-pw"})
+        core, ctx = self._core_ctx(vault, lambda prompt, secret: "new-pw")
+        calls = []
+
+        def fresh(c, e, p):
+            calls.append(p)
+            if p == "old-pw":
+                raise orchestration.StepError(
+                    "login", "Apple ID 或密码不对，已停止。确认后重试。")
+        core._fresh_login = fresh
+        core.login(ctx)
+        self.assertEqual(calls, ["old-pw", "new-pw"])
+        saved = secret_store.vault_get_json(
+            vault, accounts.password_entry("a@b.com"))
+        self.assertEqual(saved["password"], "new-pw")

@@ -44,6 +44,10 @@ def session_entry(email: str) -> str:
     return secret_store.APPLE_SESSION + ":" + normalize_email(email)
 
 
+def password_entry(email: str) -> str:
+    return secret_store.APPLE_PASSWORD + ":" + normalize_email(email)
+
+
 def route_entry(email: str) -> str:
     return secret_store.ANISETTE_ROUTE + ":" + normalize_email(email)
 
@@ -382,7 +386,8 @@ class AccountRegistry:
         if email not in {normalize_email(e) for e in deleted}:
             deleted.append(email)
         for entry in (session_entry(email), route_entry(email),
-                      key_entry(email), cert_entry(email)):
+                      key_entry(email), cert_entry(email),
+                      password_entry(email)):
             self.vault.delete(entry)
         legacy_session = secret_store.vault_get_json(
             self.vault, secret_store.APPLE_SESSION)
