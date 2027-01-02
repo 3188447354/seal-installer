@@ -1,7 +1,7 @@
 {
   "manifest": {
     "schema": 1,
-    "sequence": 127,
+    "sequence": 128,
     "expires_at": "2027-04-01T16:03:33.064996+00:00",
     "installer": {
       "version": "0.2.39",
@@ -15,10 +15,10 @@
         "build": 120,
         "min_ios": "17.4",
         "bundle_id": "com.mjorb.seal",
-        "size": 33655261,
-        "sha256": "ebd21a2046ccd92919d8c111bda79156cc9f0164ea5d3f3e17044fdd59d75655",
+        "size": 34109115,
+        "sha256": "1b16fd4de9f3b388ceccaf816d5cfbc5ca5e426d80e91abd192aad306fe05b1c",
         "urls": [
-          "https://github.com/3188447354/seal-installer/releases/download/v0.2.32/Seal-1.2.0.ipa"
+          "https://github.com/3188447354/seal-installer/releases/download/seal-1.2.0-20270102/Seal-1.2.0.ipa"
         ],
         "extensions": [
           "com.mjorb.seal.LiveActivity",
@@ -29,5 +29,5 @@
     ]
   },
   "key_id": "seal-release-2",
-  "signature": "jOYExDWzvJPpTzk+d6ikSYA/eF5fNpWgDs08qI9zLV2KwuPtiYcypcKhy6akVbeH4LUDg98NqAgyozjvRAhIAQ=="
+  "signature": "xz4fncfbr6HWnIfRAYQtOo3M2wnLJvk5ucqFmHU8X5EW9kOCUamxLKkaCFeyEdc34E30r83Cl3tc/3BUkXGwDg=="
 }
